@@ -117,8 +117,8 @@ it.
 
 ## Open
 
-- 2026-12-16: names are still tags floating on the screen, placed for the old boxes. Labels on
-  the things themselves replace them next.
+- ~~2026-12-16: names are still tags floating on the screen, placed for the old boxes. Labels on
+  the things themselves replace them next.~~ **Resolved 2026-12-16**: see [names.md](names.md).
 - 2026-12-16: a shut rack is a dark cabinet with one lamp; it does not show how many of its
   pods are well.
 - 2026-12-16: things all face the front. There is no turning a shape yet.
