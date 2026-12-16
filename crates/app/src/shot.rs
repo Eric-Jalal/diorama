@@ -1,11 +1,12 @@
 use crate::app::App;
 use diorama_model::Source;
 use diorama_render::{Gpu, Offscreen, Renderer};
-use std::path::PathBuf;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 pub struct Shot {
-    pub path: PathBuf,
+    pub path: Option<PathBuf>,
+    pub bench: usize,
     pub size: [u32; 2],
     pub scale: f32,
     pub frames: usize,
@@ -19,9 +20,10 @@ pub struct Shot {
 }
 
 impl Shot {
-    pub fn to(path: PathBuf) -> Shot {
+    pub fn new() -> Shot {
         Shot {
-            path,
+            path: None,
+            bench: 0,
             size: [2400, 1500],
             scale: 2.0,
             frames: 90,
@@ -38,7 +40,7 @@ impl Shot {
 
 pub fn shoot(sources: Vec<Box<dyn Source>>, shot: &Shot) -> Result<(), String> {
     let gpu = Gpu::headless()?;
-    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, Offscreen::FORMAT, 4, 13.0 * shot.scale);
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, Offscreen::FORMAT, 13.0 * shot.scale);
     let mut app = App::new(renderer.font().clone(), sources);
     app.screen = shot.size.map(|side| side as f32);
     app.scale = shot.scale;
@@ -67,19 +69,41 @@ pub fn shoot(sources: Vec<Box<dyn Source>>, shot: &Shot) -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(2));
         app.tick(pace);
     }
-    let offscreen = Offscreen::new(&gpu.device, shot.size, 4);
-    renderer.load(&gpu.device, &gpu.queue, &app.frame);
-    let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    renderer.draw(&gpu.device, &gpu.queue, &mut encoder, &offscreen.target(), &app.eye(), 0);
-    gpu.queue.submit([encoder.finish()]);
-    let pixels = offscreen.read(&gpu.device, &gpu.queue);
-    if let Some(folder) = shot.path.parent().filter(|folder| !folder.as_os_str().is_empty()) {
+    let offscreen = Offscreen::new(&gpu.device, shot.size);
+    let draw = |renderer: &mut Renderer, app: &App| {
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        renderer.load(&gpu.device, &gpu.queue, &mut encoder, &app.frame);
+        renderer.draw(&gpu.device, &gpu.queue, &mut encoder, offscreen.view(), shot.size, &app.eye(), 0);
+        gpu.queue.submit([encoder.finish()]);
+    };
+    if shot.bench > 0 {
+        draw(&mut renderer, &app);
+        let start = Instant::now();
+        for _ in 0..shot.bench {
+            app.tick(pace);
+            draw(&mut renderer, &app);
+            gpu.device.poll(diorama_render::wgpu::PollType::wait_indefinitely()).map_err(|error| error.to_string())?;
+        }
+        let each = start.elapsed().as_secs_f64() * 1000.0 / shot.bench as f64;
+        let [wide, tall] = shot.size;
+        let solids = app.stage.solids();
+        println!("{wide}x{tall}, {solids} solids: {each:.2} ms a frame, {:.0} frames a second", 1000.0 / each);
+    }
+    draw(&mut renderer, &app);
+    match &shot.path {
+        Some(path) => save(path, shot.size, &offscreen.read(&gpu.device, &gpu.queue)),
+        None => Ok(()),
+    }
+}
+
+fn save(path: &Path, size: [u32; 2], pixels: &[u8]) -> Result<(), String> {
+    if let Some(folder) = path.parent().filter(|folder| !folder.as_os_str().is_empty()) {
         std::fs::create_dir_all(folder).map_err(|error| format!("{}: {error}", folder.display()))?;
     }
-    let file = std::fs::File::create(&shot.path).map_err(|error| format!("{}: {error}", shot.path.display()))?;
-    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), shot.size[0], shot.size[1]);
+    let file = std::fs::File::create(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), size[0], size[1]);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     let mut writer = encoder.write_header().map_err(|error| error.to_string())?;
-    writer.write_image_data(&pixels).map_err(|error| error.to_string())
+    writer.write_image_data(pixels).map_err(|error| error.to_string())
 }

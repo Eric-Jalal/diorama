@@ -42,6 +42,16 @@ impl Camera {
         self.now.distance
     }
 
+    /// What the eye looks at, on the ground.
+    pub fn focus(&self) -> Vec3 {
+        Vec3::new(self.now.target.x, 0.0, self.now.target.z)
+    }
+
+    /// How far around the focus the eye can see things worth a shadow.
+    pub fn span(&self) -> f32 {
+        (self.now.distance * 1.25).min(self.reach * 1.2).max(2.0)
+    }
+
     pub fn focal(&self, height: f32) -> f32 {
         height / (2.0 * (self.field / 2.0).tan())
     }

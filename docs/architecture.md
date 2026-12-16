@@ -101,8 +101,14 @@ in   {"ask":"open","key":"dc/rack1/h7"}
 - A frame is solids (instanced shapes with a colour, a load gauge and a status glow), lines
   (curves a fixed number of pixels wide, with dashes that travel), and quads (text and panels,
   on the screen or pinned to a point in the world).
-- It draws into whatever target it is given and keeps a uniform slot per eye, so a window, an
-  image and the two eyes of a headset are the same to it.
+- ~~It draws into whatever target it is given and keeps a uniform slot per eye, so a window, an
+  image and the two eyes of a headset are the same to it.~~ **Obsolete since 2026-12-16**: see
+  the next two lines.
+- 2026-12-16: it draws onto whatever picture it is handed, and keeps for each eye its own
+  layers (the lit scene, its depth, its shade and its glare), so a window, an image and the two
+  eyes of a headset are still the same to it.
+- 2026-12-16: a frame is lit: shadows from a key light, high dynamic range, ambient occlusion,
+  glare from what glows, and a finish that keeps hue. See [graphics/light.md](graphics/light.md).
 - Text is the engine's own: one font atlas, one pipeline. There is no interface toolkit.
 
 ## The Kubernetes source
