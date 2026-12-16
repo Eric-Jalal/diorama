@@ -1,0 +1,9 @@
+[package]
+name = "diorama-layout"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+diorama-model.workspace = true
+glam.workspace = true
