@@ -191,7 +191,9 @@ impl Layout {
 
     fn arrange(&mut self, kids: &[usize], floored: bool) -> Plan {
         let unit = kids.iter().map(|&kid| self.items[kid].size.x.min(self.items[kid].size.z)).fold(f32::MAX, f32::min);
-        let (gap, pad) = (0.3 * unit, 0.4 * unit);
+        let widest = kids.iter().map(|&kid| self.items[kid].radius()).fold(0.0, f32::max);
+        let gap = if floored { 0.3 * unit } else { (0.3 * unit).max(0.3 * widest) };
+        let pad = 0.4 * unit;
         let floor = if floored { 0.06 * unit } else { 0.0 };
         let ground = self.on_plane(kids, 0);
         let (mut inner, height) = self.shelve(&ground, gap, floor);
