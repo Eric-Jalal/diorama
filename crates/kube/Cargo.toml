@@ -1,0 +1,8 @@
+[package]
+name = "diorama-kube"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+diorama-model.workspace = true
