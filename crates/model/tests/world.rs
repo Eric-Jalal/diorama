@@ -159,3 +159,26 @@ fn the_worst_status_wins() {
     assert_eq!(Status::Ok.worst(Status::Done), Status::Ok);
     assert_eq!(Status::Progressing.worst(Status::Unknown), Status::Progressing);
 }
+
+#[test]
+fn one_world_can_be_turned_into_another() {
+    let mut wanted = cluster();
+    wanted.apply(Delta::Kind(Kind::new("node").shape(Shape::Hexagon)));
+    wanted.apply(Delta::remove("c/n2"));
+    wanted.apply(Delta::remove("c/p1/proxy"));
+    put(&mut wanted, Entity::new("c/n1", "node").inside("c").status(Status::Warn));
+    put(&mut wanted, Entity::new("c/n3", "node").inside("c"));
+    wanted.apply(Delta::Link(Relation::new("c/n1", "c/n3", "peers")));
+
+    let mut world = cluster();
+    world.apply(Delta::Link(Relation::new("c/n1", "c/n2", "peers")));
+    let steps = world.toward(&wanted);
+    assert_eq!(steps.len(), 7, "{steps:?}");
+    world.apply_all(steps);
+    assert_eq!(keys(world.entities()), keys(wanted.entities()));
+    assert_eq!(world.get("c/n1").unwrap().status, Status::Warn);
+    assert_eq!(world.kind("node").shape, Shape::Hexagon);
+    assert_eq!(world.relations().collect::<Vec<_>>(), wanted.relations().collect::<Vec<_>>());
+    assert!(world.toward(&wanted).is_empty());
+    assert_eq!(World::new().toward(&World::new()), []);
+}
