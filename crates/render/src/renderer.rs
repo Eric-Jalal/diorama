@@ -1,17 +1,18 @@
 use crate::draw::{SceneBlock, Sun, ViewBlock};
 use crate::kit::{self, BLOCK, COMPARE, DEPTH, Depth, LIT, PICTURE, Recipe, SAMPLES, SHADE, SMOOTH, depths, wash};
 use crate::layers::{Layers, Layouts};
-use crate::mesh::{Meshes, Vertex};
-use crate::{Atlas, Eye, Font, Frame, Line, Look, Quad, SHAPES, Solid};
+use crate::mesh::Vertex;
+use crate::shapes::{MESHES, Shapes};
+use crate::{Atlas, Eye, Font, Frame, Line, Look, Quad, Solid};
 use bytemuck::Pod;
 use std::mem::size_of;
-use std::ops::Range;
 use wgpu::util::DeviceExt;
 
 const SHADOW: u32 = 4096;
 const LIGHT: &str = include_str!("shaders/light.wgsl");
 const SCREEN: &str = include_str!("shaders/screen.wgsl");
 const SEEN: &str = include_str!("shaders/depth.wgsl");
+const PLACE: &str = include_str!("shaders/place.wgsl");
 const GLARE: &str = include_str!("shaders/glare.wgsl");
 
 /// Draws a frame: shadows once, then each eye through light, shade and glare onto its picture.
@@ -29,8 +30,8 @@ pub struct Renderer {
     eyes: Vec<Held>,
     pipes: Pipes,
     corners: wgpu::Buffer,
-    ranges: Vec<Range<u32>>,
-    solids: [Stream; SHAPES],
+    shapes: Shapes,
+    solids: Vec<Stream>,
     lines: Stream,
     quads: Stream,
 }
@@ -115,9 +116,9 @@ fn pipes(device: &wgpu::Device, layouts: &Layouts, format: wgpu::TextureFormat) 
             attributes,
         })
     };
-    let corner = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32];
+    let corner = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x2, 4 => Uint32];
     let solid =
-        wgpu::vertex_attr_array![3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4];
+        wgpu::vertex_attr_array![5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4, 9 => Float32x4];
     let line = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4];
     let quad = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4];
     let corners = Some(wgpu::VertexBufferLayout {
@@ -175,7 +176,7 @@ fn pipes(device: &wgpu::Device, layouts: &Layouts, format: wgpu::TextureFormat) 
     Pipes {
         shadow: Recipe {
             label: "shadow",
-            sources: &[include_str!("shaders/shadow.wgsl")],
+            sources: &[PLACE, include_str!("shaders/shadow.wgsl")],
             paints: None,
             layout: &layouts.cast,
             buffers: &shapes,
@@ -193,7 +194,7 @@ fn pipes(device: &wgpu::Device, layouts: &Layouts, format: wgpu::TextureFormat) 
         sky: scene("sky", include_str!("shaders/sky.wgsl"), &[], backdrop, None, None),
         solid: scene(
             "solid",
-            include_str!("shaders/solid.wgsl"),
+            &format!("{PLACE}\n{}", include_str!("shaders/solid.wgsl")),
             &shapes,
             Depth::tested(true),
             None,
@@ -282,10 +283,10 @@ impl Renderer {
         let layouts = layouts(device);
         let cast = kit::uniform(device, "cast", size_of::<[[f32; 4]; 4]>());
         let casting = kit::group(device, &layouts.cast, &[cast.as_entire_binding()]);
-        let meshes = Meshes::build();
+        let shapes = Shapes::build();
         let corners = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("shapes"),
-            contents: bytemuck::cast_slice(&meshes.vertices),
+            contents: bytemuck::cast_slice(&shapes.vertices),
             usage: wgpu::BufferUsages::VERTEX,
         });
         Renderer {
@@ -302,8 +303,8 @@ impl Renderer {
             layouts,
             eyes: Vec::new(),
             corners,
-            ranges: meshes.ranges,
-            solids: std::array::from_fn(|_| Stream::new(device)),
+            shapes,
+            solids: (0..MESHES).map(|_| Stream::new(device)).collect(),
             lines: Stream::new(device),
             quads: Stream::new(device),
         }
@@ -346,10 +347,10 @@ impl Renderer {
 
     fn shapes(&self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_vertex_buffer(0, self.corners.slice(..));
-        for (stream, range) in self.solids.iter().zip(&self.ranges) {
+        for (mesh, stream) in self.solids.iter().enumerate() {
             if stream.count > 0 {
                 pass.set_vertex_buffer(1, stream.buffer.slice(..));
-                pass.draw(range.clone(), 0..stream.count);
+                pass.draw(self.shapes.range(mesh), 0..stream.count);
             }
         }
     }

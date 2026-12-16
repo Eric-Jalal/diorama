@@ -1,74 +1,156 @@
-struct Corner {
-    @location(0) position: vec3<f32>,
-    @location(1) normal: vec3<f32>,
-    @location(2) edged: f32,
-}
-
-struct Solid {
-    @location(3) center: vec4<f32>,
-    @location(4) size: vec4<f32>,
-    @location(5) color: vec4<f32>,
-    @location(6) glow: vec4<f32>,
-    @location(7) mark: vec4<f32>,
-}
-
 struct Out {
     @builtin(position) clip: vec4<f32>,
     @location(0) world: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) local: vec3<f32>,
-    @location(3) @interpolate(flat) size: vec4<f32>,
-    @location(4) @interpolate(flat) color: vec4<f32>,
-    @location(5) @interpolate(flat) glow: vec4<f32>,
-    @location(6) @interpolate(flat) gauge: vec2<f32>,
+    @location(3) along: vec2<f32>,
+    @location(4) @interpolate(flat) paint: u32,
+    @location(5) @interpolate(flat) color: vec4<f32>,
+    @location(6) @interpolate(flat) glow: vec4<f32>,
+    @location(7) @interpolate(flat) mark: vec4<f32>,
+    @location(8) @interpolate(flat) state: vec2<f32>,
 }
+
+const METAL: u32 = 2u;
+const LAMP: u32 = 3u;
+const GAUGE: u32 = 4u;
+const RIB: u32 = 5u;
+const VENT: u32 = 6u;
+const GLASS: u32 = 7u;
+const FLOOR: u32 = 8u;
+const PLATE: u32 = 9u;
+const ACCENT: u32 = 10u;
+const TRAY: u32 = 11u;
+const SCALED: u32 = 256u;
 
 @vertex
 fn vertex(corner: Corner, solid: Solid) -> Out {
     var out: Out;
-    out.world = solid.center.xyz + corner.position * solid.size.xyz;
+    out.local = reach(corner, solid);
+    out.world = solid.center.xyz + out.local;
     out.clip = view.project * vec4<f32>(out.world, 1.0);
-    out.normal = corner.normal / max(solid.size.xyz, vec3<f32>(1e-5));
-    out.local = corner.position;
-    out.size = vec4<f32>(solid.size.xyz, corner.edged);
-    out.color = vec4<f32>(solid.color.rgb, solid.mark.x);
+    out.normal = corner.normal;
+    if (corner.paint & SCALED) != 0u {
+        out.normal = corner.normal / max(solid.size.xyz, vec3<f32>(1e-5));
+    }
+    out.along = corner.along;
+    out.paint = corner.paint & 255u;
+    out.color = solid.color;
     out.glow = solid.glow;
-    out.gauge = vec2<f32>(solid.center.w, solid.size.w);
+    out.mark = solid.mark;
+    out.state = vec2<f32>(solid.size.w, solid.center.w);
     return out;
+}
+
+// How much of a pattern of this pitch can be shown: all of it when it is wide on the screen,
+// none when it would only shimmer.
+fn shown(grain: f32, pitch: f32) -> f32 {
+    return 1.0 - smoothstep(0.22, 0.55, grain / pitch);
 }
 
 @fragment
 fn fragment(in: Out) -> @location(0) vec4<f32> {
-    let normal = normalize(in.normal);
+    var normal = normalize(in.normal);
     let gaze = normalize(view.eye.xyz - in.world);
+    let grain = fwidth(in.local);
+    let ground = fwidth(in.world.xz);
+    let load = in.state.x;
+    let unit = in.state.y;
+    let beat = select(1.0, 0.55 + 0.45 * sin(view.eye.w * in.mark.z), in.mark.z > 0.0);
+    let own = in.color.rgb;
+    let status = in.glow.rgb;
 
-    let face = (0.5 - abs(in.local)) * in.size.xyz;
-    let edge = max(min(face.x, face.y), min(max(face.x, face.y), face.z));
-    let thin = edge / max(fwidth(edge), 1e-6);
-    let line = (1.0 - smoothstep(0.5, 1.6, thin)) * in.size.w;
-
-    var tint = in.color.rgb;
+    var tint = own;
+    var rough = 0.55;
+    var metal = 0.0;
     var lamp = vec3<f32>(0.0);
-    let load = in.gauge.x;
-    if load >= 0.0 && abs(normal.y) < 0.5 {
-        let height = in.local.y + 0.5;
-        let filled = 1.0 - smoothstep(load - 0.01, load + 0.01, height);
-        let mark = 1.0 - smoothstep(0.0, 0.035, abs(height - load));
-        let hot = vec3<f32>(0.85, 0.2, 0.05);
-        tint = mix(tint * 0.42, mix(tint * 1.12, hot, smoothstep(0.82, 0.97, load) * 0.75), filled);
-        lamp += vec3<f32>(0.3) * mark;
+    var stained = 1.0;
+    switch in.paint {
+        case METAL: {
+            tint = vec3<f32>(0.6, 0.62, 0.65);
+            rough = 0.3;
+            metal = 0.9;
+            stained = 0.0;
+        }
+        case LAMP: {
+            tint = vec3<f32>(0.012);
+            rough = 0.2;
+            lamp = status * in.glow.a * beat * 3.6;
+            stained = 0.0;
+        }
+        case GAUGE: {
+            tint = vec3<f32>(0.01);
+            rough = 0.3;
+            stained = 0.0;
+            if load >= 0.0 {
+                let hot = mix(vec3<f32>(0.12, 0.7, 1.0), vec3<f32>(1.0, 0.22, 0.04), smoothstep(0.6, 0.95, load));
+                let lit = 1.0 - step(load, in.along.x);
+                lamp = hot * lit * 1.9;
+                tint = mix(hot * 0.05, tint, lit);
+            }
+        }
+        case RIB: {
+            let sideways = abs(normal.x) > 0.5;
+            let place = select(in.local.x, in.local.z, sideways);
+            let run = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), sideways);
+            let pitch = 0.105 * unit;
+            let fine = shown(select(grain.x, grain.z, sideways), pitch);
+            let turn = place / pitch * 6.2831853;
+            normal = normalize(normal + run * sin(turn) * 0.6 * fine);
+            tint = own * (1.0 - 0.16 * fine * (0.5 - 0.5 * cos(turn)));
+        }
+        case VENT: {
+            let flat = abs(normal.y) > 0.5;
+            let place = select(in.local.y, in.local.z, flat);
+            let pitch = 0.085 * unit;
+            let fine = shown(select(grain.y, grain.z, flat), pitch);
+            let slat = step(0.5, fract(place / pitch));
+            tint = mix(vec3<f32>(0.016), mix(vec3<f32>(0.004), vec3<f32>(0.032), slat), fine);
+            rough = 0.45;
+            stained = 0.0;
+        }
+        case GLASS: {
+            tint = mix(vec3<f32>(0.01), own, 0.2);
+            rough = 0.06;
+            stained = 0.3;
+        }
+        case FLOOR: {
+            rough = 0.7;
+            stained = 0.0;
+            if normal.y > 0.5 {
+                let pitch = 2.0 * unit;
+                let cell = in.world.xz / pitch;
+                let wide = ground / pitch;
+                let near = abs(fract(cell - 0.5) - 0.5) / max(wide, vec2<f32>(1e-6));
+                let line = (1.0 - min(min(near.x, near.y), 1.0)) * (1.0 - smoothstep(0.15, 0.5, max(wide.x, wide.y)));
+                tint = own * (1.0 - 0.4 * line);
+            }
+        }
+        case PLATE: {
+            tint = own * 0.16 + vec3<f32>(0.004);
+            rough = 0.6;
+            stained = 0.35;
+        }
+        case ACCENT: {
+            let bright = mix(own / max(max(own.r, own.g), max(own.b, 1e-4)), vec3<f32>(1.0), 0.25);
+            let shone = mix(bright, status, min(in.glow.a * in.mark.w, 1.0));
+            tint = shone * 0.2;
+            lamp = shone * 1.5;
+            stained = 0.0;
+        }
+        case TRAY: {
+            tint = own * 0.5;
+            rough = 0.6;
+        }
+        default: {
+        }
     }
+    let strength = in.glow.a * in.mark.w * beat * stained;
+    tint = mix(tint, status, 0.5 * strength);
+    lamp += status * strength * 0.22;
 
-    let beat = select(1.0, 0.55 + 0.45 * sin(view.eye.w * in.gauge.y), in.gauge.y > 0.0);
-    let strength = in.glow.a * beat;
-    tint = mix(tint, in.glow.rgb, 0.55 * strength);
-    lamp += in.glow.rgb * strength * (0.3 + 4.0 * line);
-
-    var color = shaded(tint, normal, gaze, in.world, 0.55, 0.0) * (1.0 + 0.35 * line) + lamp;
-
-    let chosen = step(0.5, in.color.a);
-    let rim = pow(1.0 - max(dot(normal, gaze), 0.0), 2.0);
-    let outline = (1.0 - smoothstep(1.6, 3.4, thin)) * in.size.w;
-    color = mix(color, scene.accent.rgb * 1.8, chosen * max(outline, rim * 0.35));
+    var color = shaded(tint, normal, gaze, in.world, rough, metal) + lamp;
+    let rim = pow(1.0 - max(dot(normal, gaze), 0.0), 2.5);
+    color += scene.accent.rgb * rim * in.mark.x * 0.45;
     return vec4<f32>(hazed(color, in.world), 1.0);
 }

@@ -1,19 +1,40 @@
+use crate::shapes::{MESHES, mesh_of};
 use bytemuck::{Pod, Zeroable};
+use diorama_model::Shape;
 use glam::{Mat4, Vec3};
 
-pub const SHAPES: usize = 5;
-
+/// One thing to draw: a shape at a place, in a colour, with a lamp.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct Solid {
     pub center: [f32; 3],
-    pub load: f32,
+    /// The measure the shape's details are drawn to.
+    pub unit: f32,
     pub size: [f32; 3],
-    pub pulse: f32,
+    /// How full its gauge is, from 0 to 1; below 0, the gauge is dark.
+    pub load: f32,
     pub color: [f32; 4],
+    /// The colour of its lamp, and how strongly it is lit.
     pub glow: [f32; 4],
-    /// `[chosen, floats, 0, 0]`: a chosen solid is outlined; one that floats casts no shadow.
+    /// `[chosen, floats, pulse, stain]`: a chosen solid has a lit rim; one that floats casts no
+    /// shadow; a pulse above zero makes the lamp beat at that rate; stain is how far the lamp's
+    /// colour takes over the body.
     pub mark: [f32; 4],
+}
+
+impl Solid {
+    pub fn new(center: [f32; 3], size: [f32; 3], color: [f32; 3]) -> Solid {
+        let unit = size[0].min(size[1]).min(size[2]);
+        Solid {
+            center,
+            unit,
+            size,
+            load: -1.0,
+            color: [color[0], color[1], color[2], 1.0],
+            glow: [0.0; 4],
+            mark: [0.0; 4],
+        }
+    }
 }
 
 #[repr(C)]
@@ -55,15 +76,26 @@ impl Default for Light {
     }
 }
 
-#[derive(Default)]
+/// What is to be drawn: the solids of each mesh, lines, and quads.
 pub struct Frame {
-    pub solids: [Vec<Solid>; SHAPES],
+    pub solids: Vec<Vec<Solid>>,
     pub lines: Vec<Line>,
     pub quads: Vec<Quad>,
     pub light: Light,
 }
 
+impl Default for Frame {
+    fn default() -> Self {
+        Frame { solids: vec![Vec::new(); MESHES], lines: Vec::new(), quads: Vec::new(), light: Light::default() }
+    }
+}
+
 impl Frame {
+    /// Adds a thing of this shape, drawn closed or open.
+    pub fn solid(&mut self, shape: Shape, open: bool, solid: Solid) {
+        self.solids[mesh_of(shape, open)].push(solid);
+    }
+
     pub fn clear(&mut self) {
         self.solids.iter_mut().for_each(Vec::clear);
         self.lines.clear();
@@ -72,9 +104,17 @@ impl Frame {
 
     pub fn curve(&mut self, start: Vec3, end: Vec3, lift: f32, pieces: usize, style: Line) {
         let peak = (start + end) / 2.0 + Vec3::Y * lift;
+        self.cable(start, (peak - start) * (2.0 / 3.0), end, (peak - end) * (2.0 / 3.0), pieces, style);
+    }
+
+    /// A line that leaves `start` heading `leave` and arrives at `end` from `arrive`, as a cable
+    /// leaves one socket and enters another.
+    pub fn cable(&mut self, start: Vec3, leave: Vec3, end: Vec3, arrive: Vec3, pieces: usize, style: Line) {
+        let (first, second) = (start + leave, end + arrive);
         let along = |step: usize| {
             let part = step as f32 / pieces as f32;
-            start.lerp(peak, part).lerp(peak.lerp(end, part), part)
+            let (a, b, c) = (start.lerp(first, part), first.lerp(second, part), second.lerp(end, part));
+            a.lerp(b, part).lerp(b.lerp(c, part), part)
         };
         let mut travelled = 0.0;
         for step in 0..pieces {
