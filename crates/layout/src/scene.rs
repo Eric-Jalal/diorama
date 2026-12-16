@@ -85,8 +85,12 @@ impl Scene {
         scene
     }
 
+    pub fn index(&self, item: usize) -> Option<usize> {
+        self.slots.get(item).filter(|&&slot| slot != HIDDEN).map(|&slot| slot as usize)
+    }
+
     pub fn solid(&self, item: usize) -> Option<&Solid> {
-        self.slots.get(item).filter(|&&slot| slot != HIDDEN).map(|&slot| &self.solids[slot as usize])
+        self.index(item).map(|slot| &self.solids[slot])
     }
 
     pub fn shown(&self, layout: &Layout, mut item: usize) -> usize {
@@ -97,6 +101,13 @@ impl Scene {
             }
         }
         item
+    }
+
+    pub fn hides(&self, eye: Vec3, point: Vec3, own: usize) -> bool {
+        let reach = eye.distance(point);
+        let direction = (point - eye) / reach.max(1e-6);
+        let nearer = |solid: &Solid| cross(eye, direction, solid).is_some_and(|distance| distance < reach * 0.995);
+        self.solids.iter().any(|solid| solid.item != own && nearer(solid))
     }
 
     pub fn pick(&self, origin: Vec3, direction: Vec3) -> Option<Hit> {

@@ -1,0 +1,459 @@
+use crate::camera::Camera;
+use crate::feeds::Feeds;
+use crate::hud::{Hud, Pointer};
+use crate::stage::{Edges, Sight, Stage};
+use diorama_model::{Key, Request, Source};
+use diorama_render::{Eye, Font, Frame, Painter};
+use glam::Vec3;
+
+const HINT: &str = "drag orbit · right-drag pan · scroll zoom · click select · double-click dive · / search · n next trouble · e edges · esc back";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Press {
+    Back,
+    Enter,
+    Erase,
+    Move(f32, f32),
+    Letter(char),
+}
+
+pub struct App {
+    pub stage: Stage,
+    pub camera: Camera,
+    pub hud: Hud,
+    pub feeds: Feeds,
+    pub frame: Frame,
+    pub screen: [f32; 2],
+    pub scale: f32,
+    pub cursor: [f32; 2],
+    painter: Painter,
+    time: f32,
+    homed: bool,
+    asked: f32,
+    pace: f32,
+}
+
+impl App {
+    pub fn new(font: Font, sources: Vec<Box<dyn Source>>) -> App {
+        App {
+            stage: Stage::new(),
+            camera: Camera::new(),
+            hud: Hud::default(),
+            feeds: Feeds::start(sources),
+            frame: Frame::default(),
+            screen: [1280.0, 800.0],
+            scale: 1.0,
+            cursor: [-1.0, -1.0],
+            painter: Painter::new(font),
+            time: 0.0,
+            homed: false,
+            asked: 0.0,
+            pace: 1.0 / 60.0,
+        }
+    }
+
+    pub fn tick(&mut self, dt: f32) {
+        self.time += dt;
+        self.pace += (dt - self.pace) * 0.05;
+        for (key, detail) in self.feeds.drain(&mut self.stage.world) {
+            if self.stage.selected.as_deref() == Some(key.as_str()) {
+                self.hud.detail = Some((key, detail));
+            }
+        }
+        self.camera.step(dt);
+        self.stage.update(dt, self.camera.position());
+        if !self.homed && !self.stage.is_empty() {
+            self.homed = true;
+            self.home();
+            self.camera.settle();
+            self.stage.update(0.0, self.camera.position());
+        }
+        self.camera.world(self.stage.reach().1);
+        self.asked += dt;
+        if self.asked > 4.0 {
+            self.asked = 0.0;
+            if let Some(key) = self.stage.selected.clone() {
+                self.feeds.ask(Request::Detail { key });
+            }
+        }
+        self.stage.hovered = match self.on_stage() {
+            true => self.under().map(|(key, _)| key),
+            false => None,
+        };
+
+        self.frame.clear();
+        self.painter.clear();
+        let sight = Sight {
+            eye: self.camera.position(),
+            project: self.eye().project,
+            screen: self.screen,
+            focal: self.camera.focal(self.screen[1]),
+            scale: self.scale,
+        };
+        self.stage.draw(&mut self.frame, &mut self.painter, &sight);
+        let note = format!("{HINT}     {:.0} fps · {} solids", 1.0 / self.pace.max(1e-4), self.stage.solids());
+        let pointer = Pointer { screen: self.screen, scale: self.scale, cursor: self.cursor };
+        self.hud.paint(&mut self.painter, &self.stage, &self.feeds, &pointer, &note);
+        std::mem::swap(&mut self.frame.quads, &mut self.painter.quads);
+    }
+
+    pub fn eye(&self) -> Eye {
+        self.camera.eye(self.screen, self.time)
+    }
+
+    pub fn home(&mut self) {
+        let (center, reach) = self.stage.reach();
+        self.camera.frame(center, reach * 0.78);
+    }
+
+    fn on_stage(&self) -> bool {
+        let inside = (0..2).all(|axis| self.cursor[axis] >= 0.0 && self.cursor[axis] < self.screen[axis]);
+        inside && !self.hud.covers(self.cursor)
+    }
+
+    fn under(&self) -> Option<(Key, Vec3)> {
+        let (origin, direction) = self.camera.ray(self.cursor, self.screen);
+        self.stage.pick(origin, direction)
+    }
+
+    fn ground(&self) -> Option<Vec3> {
+        let (origin, direction) = self.camera.ray(self.cursor, self.screen);
+        (direction.y < -1e-4).then(|| origin - direction * (origin.y / direction.y))
+    }
+
+    pub fn choose(&mut self, key: Option<Key>, fly: bool) {
+        self.hud.forget();
+        self.asked = 0.0;
+        self.stage.selected = key.clone();
+        let Some(key) = key else {
+            return;
+        };
+        if let (true, Some((center, radius))) = (fly, self.stage.place(&key)) {
+            self.camera.frame(center, radius * 2.0);
+        }
+        self.feeds.ask(Request::Detail { key });
+    }
+
+    pub fn dive(&mut self, key: Key) {
+        self.stage.pin(&key);
+        self.choose(Some(key.clone()), false);
+        if let Some((center, radius)) = self.stage.place(&key) {
+            let room = if self.stage.world.child_count(&key) > 0 { 1.05 } else { 3.2 };
+            self.camera.frame(center, radius * room);
+        }
+        self.feeds.ask(Request::Open { key });
+    }
+
+    pub fn back(&mut self) {
+        if self.hud.search.take().is_some() {
+            return;
+        }
+        match self.stage.selected.clone() {
+            Some(key) => {
+                self.stage.unpin(&key);
+                let parent = self.stage.world.parent(&key).map(|parent| parent.key.clone());
+                match parent {
+                    Some(parent) => self.choose(Some(parent), true),
+                    None => {
+                        self.choose(None, false);
+                        self.home();
+                    }
+                }
+            }
+            None => self.home(),
+        }
+    }
+
+    pub fn click(&mut self, twice: bool) {
+        if let Some(key) = self.hud.click(self.cursor) {
+            self.hud.search = None;
+            self.choose(Some(key), true);
+        } else if self.on_stage() {
+            match (self.under(), twice) {
+                (Some((key, _)), true) => self.dive(key),
+                (Some((key, _)), false) => self.choose(Some(key), false),
+                (None, false) => self.choose(None, false),
+                (None, true) => {}
+            }
+        }
+    }
+
+    pub fn drag(&mut self, across: f32, down: f32, pan: bool) {
+        match pan {
+            true => self.camera.pan(across, down, self.screen[1]),
+            false => self.camera.orbit(across, down),
+        }
+    }
+
+    pub fn zoom(&mut self, factor: f32) {
+        if self.on_stage() {
+            let toward = self.under().map(|(_, point)| point).or_else(|| self.ground());
+            self.camera.zoom(factor, toward);
+        }
+    }
+
+    pub fn slide(&mut self, across: f32, down: f32) {
+        match self.hud.covers(self.cursor) {
+            true => self.hud.wheel(-down),
+            false => self.camera.pan(across, down, self.screen[1]),
+        }
+    }
+
+    pub fn press(&mut self, press: Press) {
+        if let Some(query) = &mut self.hud.search {
+            match press {
+                Press::Letter(letter) => query.push(letter),
+                Press::Erase => {
+                    query.pop();
+                }
+                Press::Enter => {
+                    let first = self.hud.first.clone();
+                    self.hud.search = None;
+                    if first.is_some() {
+                        self.choose(first, true);
+                    }
+                }
+                Press::Back => self.hud.search = None,
+                Press::Move(..) => {}
+            }
+            return;
+        }
+        let stride = 70.0 * self.scale;
+        match press {
+            Press::Back => self.back(),
+            Press::Move(across, down) => self.camera.pan(-across * stride, -down * stride, self.screen[1]),
+            Press::Letter('/') => self.hud.search = Some(String::new()),
+            Press::Letter('h') => self.home(),
+            Press::Letter('f') => match self.stage.selected.clone() {
+                Some(key) => self.choose(Some(key), true),
+                None => self.home(),
+            },
+            Press::Letter('e') => {
+                self.stage.edges = match self.stage.edges {
+                    Edges::All => Edges::Chosen,
+                    Edges::Chosen => Edges::Hidden,
+                    Edges::Hidden => Edges::All,
+                }
+            }
+            Press::Letter('n') => self.trouble(),
+            Press::Letter('+' | '=') => self.camera.zoom(0.8, None),
+            Press::Letter('-') => self.camera.zoom(1.25, None),
+            Press::Enter => {
+                if let Some(key) = self.stage.selected.clone() {
+                    self.dive(key);
+                }
+            }
+            Press::Letter(_) | Press::Erase => {}
+        }
+    }
+
+    fn trouble(&mut self) {
+        let troubled = self.stage.troubles();
+        let at = self.stage.selected.as_ref().and_then(|key| troubled.iter().position(|other| other == key));
+        let next = at.map_or(0, |at| (at + 1) % troubled.len().max(1));
+        if let Some(key) = troubled.get(next) {
+            self.choose(Some(key.clone()), true);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use diorama_kube::{NODE, POD, Sim};
+    use diorama_model::{Delta, Status};
+    use diorama_render::Atlas;
+    use std::time::Duration;
+
+    fn run(app: &mut App, frames: usize) {
+        (0..frames).for_each(|_| app.tick(1.0 / 30.0));
+    }
+
+    fn app(warm: usize) -> App {
+        let sim = Sim::new("demo", 6, 7).warmed(warm).every(Duration::from_secs(3600));
+        let mut app = App::new(Atlas::build(26.0).font, vec![Box::new(sim)]);
+        (app.screen, app.scale) = ([1600.0, 1000.0], 2.0);
+        assert!(app.feeds.wait(&mut app.stage.world, Duration::from_secs(10)));
+        run(&mut app, 60);
+        app
+    }
+
+    fn keys(app: &App, kind: &str) -> Vec<Key> {
+        app.stage.world.entities().filter(|entity| entity.kind == kind).map(|entity| entity.key.clone()).collect()
+    }
+
+    fn point_at(app: &mut App, key: &str) -> bool {
+        let (center, _) = app.stage.place(key).unwrap();
+        let seen = app.eye().project.project_point3(center);
+        app.cursor = [(seen.x * 0.5 + 0.5) * app.screen[0], (0.5 - seen.y * 0.5) * app.screen[1]];
+        app.tick(1.0 / 30.0);
+        app.stage.hovered.as_deref() == Some(key)
+    }
+
+    fn a_pod_in_sight(app: &mut App) -> Key {
+        let pods = keys(app, POD);
+        pods.into_iter().find(|pod| point_at(app, pod)).expect("some pod can be pointed at")
+    }
+
+    #[test]
+    fn the_first_world_is_framed_whole() {
+        let mut app = app(0);
+        assert!(app.stage.solids() > 6, "{} solids", app.stage.solids());
+        assert!(app.stage.selected.is_none() && app.stage.hovered.is_none());
+        for node in keys(&app, NODE) {
+            let (center, _) = app.stage.place(&node).unwrap();
+            let seen = app.eye().project.project_point3(center);
+            assert!(seen.x.abs() < 1.0 && seen.y.abs() < 1.0, "{node} is off screen at {seen}");
+        }
+        run(&mut app, 5);
+        assert!(app.frame.quads.len() > 20 && !app.frame.solids[0].is_empty());
+    }
+
+    #[test]
+    fn pointing_hovers_and_a_click_selects() {
+        let mut app = app(0);
+        let pod = a_pod_in_sight(&mut app);
+        app.click(false);
+        assert_eq!(app.stage.selected.as_deref(), Some(pod.as_str()));
+        run(&mut app, 3);
+        let chosen = app.frame.solids.iter().flatten().filter(|solid| solid.color[3] > 1.5).count();
+        assert_eq!(chosen, 1, "exactly the selected thing is outlined");
+    }
+
+    #[test]
+    fn details_arrive_for_what_is_selected() {
+        let mut app = app(0);
+        let pod = a_pod_in_sight(&mut app);
+        app.click(false);
+        for _ in 0..200 {
+            std::thread::sleep(Duration::from_millis(5));
+            app.tick(1.0 / 30.0);
+            if app.hud.detail.is_some() {
+                break;
+            }
+        }
+        assert_eq!(app.hud.detail.as_ref().map(|(key, _)| key.as_str()), Some(pod.as_str()));
+        app.choose(None, false);
+        assert!(app.hud.detail.is_none());
+    }
+
+    #[test]
+    fn a_double_click_dives_in_and_escape_climbs_out() {
+        let mut app = app(0);
+        let pod = a_pod_in_sight(&mut app);
+        let before = app.stage.solids();
+        app.click(true);
+        run(&mut app, 60);
+        assert_eq!(app.stage.selected.as_deref(), Some(pod.as_str()));
+        assert!(app.stage.solids() > before, "the pod opened: {} then {}", before, app.stage.solids());
+        let node = app.stage.world.parent(&pod).unwrap().key.clone();
+        let cluster = app.stage.world.parent(&node).unwrap().key.clone();
+        app.press(Press::Back);
+        assert_eq!(app.stage.selected.as_deref(), Some(node.as_str()));
+        app.press(Press::Back);
+        assert_eq!(app.stage.selected.as_deref(), Some(cluster.as_str()));
+        app.press(Press::Back);
+        assert!(app.stage.selected.is_none());
+        app.press(Press::Back);
+        assert!(app.stage.selected.is_none());
+    }
+
+    #[test]
+    fn a_click_on_nothing_lets_go() {
+        let mut app = app(0);
+        let pod = a_pod_in_sight(&mut app);
+        app.click(false);
+        app.cursor = [3.0, 520.0];
+        app.tick(1.0 / 30.0);
+        assert!(app.under().is_none() && app.stage.hovered.is_none());
+        app.click(true);
+        assert_eq!(app.stage.selected.as_deref(), Some(pod.as_str()), "a double click on nothing changes nothing");
+        app.click(false);
+        assert!(app.stage.selected.is_none());
+    }
+
+    #[test]
+    fn search_finds_and_enter_goes_there() {
+        let mut app = app(0);
+        app.press(Press::Letter('/'));
+        "kafkq".chars().for_each(|letter| app.press(Press::Letter(letter)));
+        app.press(Press::Erase);
+        app.press(Press::Letter('a'));
+        assert_eq!(app.hud.search.as_deref(), Some("kafka"));
+        app.press(Press::Letter('h'));
+        app.press(Press::Erase);
+        run(&mut app, 2);
+        let first = app.hud.first.clone().expect("something is called kafka");
+        assert_eq!(app.stage.world.get(&first).unwrap().name, "kafka");
+        app.press(Press::Enter);
+        assert!(app.hud.search.is_none());
+        assert_eq!(app.stage.selected, Some(first));
+
+        app.press(Press::Letter('/'));
+        app.press(Press::Letter('z'));
+        app.press(Press::Back);
+        assert!(app.hud.search.is_none() && app.stage.selected.is_some());
+    }
+
+    #[test]
+    fn n_walks_through_what_is_wrong_worst_first() {
+        let mut app = app(0);
+        app.press(Press::Letter('n'));
+        assert!(app.stage.selected.is_none(), "nothing is wrong yet");
+        let (pods, nodes) = (keys(&app, POD), keys(&app, NODE));
+        for (key, status) in [(&nodes[1], Status::Warn), (&pods[4], Status::Error), (&pods[2], Status::Error)] {
+            let mut entity = app.stage.world.get(key).unwrap().clone();
+            entity.status = status;
+            app.stage.world.apply(Delta::Put(entity));
+        }
+        run(&mut app, 10);
+        let troubled = app.stage.troubles();
+        assert_eq!(troubled, [pods[2].clone(), pods[4].clone(), nodes[1].clone()]);
+        for expected in [&pods[2], &pods[4], &nodes[1], &pods[2]] {
+            app.press(Press::Letter('n'));
+            assert_eq!(app.stage.selected.as_ref(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn a_link_in_the_card_leads_to_that_thing() {
+        let mut app = app(0);
+        let pod = keys(&app, POD).remove(0);
+        app.choose(Some(pod.clone()), true);
+        run(&mut app, 3);
+        let node = app.stage.world.parent(&pod).unwrap().key.clone();
+        let spots =
+            (0..200).flat_map(|row| (0..40).map(move |column| [900.0 + column as f32 * 17.0, row as f32 * 5.0]));
+        let link = spots
+            .clone()
+            .find(|&spot| app.hud.click(spot).as_ref() == Some(&node))
+            .expect("the card links to the node");
+        assert!(app.hud.covers(link));
+        app.cursor = link;
+        app.zoom(0.5);
+        app.click(false);
+        assert_eq!(app.stage.selected, Some(node));
+    }
+
+    #[test]
+    fn keys_move_the_camera_and_switch_the_edges() {
+        let mut app = app(0);
+        let before = app.camera.position();
+        app.press(Press::Move(1.0, 0.0));
+        app.press(Press::Letter('-'));
+        run(&mut app, 30);
+        assert!(app.camera.position().distance(before) > 1.0);
+        let lines = app.frame.lines.len();
+        assert!(lines > 0);
+        app.press(Press::Letter('e'));
+        run(&mut app, 2);
+        assert_eq!(app.frame.lines.len(), 0, "with nothing chosen, only chosen edges means none");
+        app.press(Press::Letter('e'));
+        app.press(Press::Letter('e'));
+        run(&mut app, 2);
+        assert_eq!(app.frame.lines.len(), lines);
+        app.press(Press::Letter('h'));
+        run(&mut app, 90);
+        assert!(app.camera.position().distance(before) < 1.5);
+    }
+}

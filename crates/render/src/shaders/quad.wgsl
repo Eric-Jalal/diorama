@@ -29,21 +29,16 @@ fn vertex(@builtin(vertex_index) index: u32, quad: Quad) -> Out {
     out.color = quad.color;
     out.style = quad.style;
     var origin = quad.anchor.xy;
-    var depth = 0.0;
     if quad.anchor.w > 0.5 {
-        let toward = view.eye.xyz - quad.anchor.xyz;
-        let lifted = quad.anchor.xyz + normalize(toward) * min(length(toward) * 0.04 + 0.05, length(toward) * 0.5);
         let spot = view.project * vec4<f32>(quad.anchor.xyz, 1.0);
-        let front = view.project * vec4<f32>(lifted, 1.0);
         if spot.w <= 1e-4 {
             out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
             return out;
         }
         origin = round((spot.xy / spot.w * vec2<f32>(0.5, -0.5) + 0.5) * view.screen.xy);
-        depth = clamp(front.z / front.w, 0.0, 1.0);
     }
     let pixel = origin + quad.frame.xy + out.local;
-    out.clip = vec4<f32>(pixel.x / view.screen.x * 2.0 - 1.0, 1.0 - pixel.y / view.screen.y * 2.0, depth, 1.0);
+    out.clip = vec4<f32>(pixel.x / view.screen.x * 2.0 - 1.0, 1.0 - pixel.y / view.screen.y * 2.0, 0.0, 1.0);
     return out;
 }
 

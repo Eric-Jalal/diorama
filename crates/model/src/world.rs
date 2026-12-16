@@ -94,13 +94,13 @@ impl World {
         if words.is_empty() {
             return Vec::new();
         }
-        let mut found: Vec<(u8, &Entity)> = self
+        let mut found: Vec<(u8, usize, &Entity)> = self
             .entities
             .values()
-            .filter_map(|entity| rank(entity, &query, &words).map(|rank| (rank, entity)))
+            .filter_map(|entity| Some((rank(entity, &query, &words)?, self.ancestors(&entity.key).count(), entity)))
             .collect();
-        found.sort_by(|a, b| (a.0, a.1.name.len(), &a.1.key).cmp(&(b.0, b.1.name.len(), &b.1.key)));
-        found.into_iter().take(limit).map(|(_, entity)| entity).collect()
+        found.sort_by(|a, b| (a.0, a.1, a.2.name.len(), &a.2.key).cmp(&(b.0, b.1, b.2.name.len(), &b.2.key)));
+        found.into_iter().take(limit).map(|(_, _, entity)| entity).collect()
     }
 
     fn define(&mut self, kind: Kind) -> bool {
