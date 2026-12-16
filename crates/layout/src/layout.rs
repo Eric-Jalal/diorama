@@ -380,7 +380,7 @@ impl Layout {
 
     fn cell(&self, members: &[usize]) -> Vec2 {
         let size = members.iter().fold(Vec3::ZERO, |size, &member| size.max(self.items[member].size));
-        Vec2::new(size.x, size.z) * 1.3
+        Vec2::new(size.x * 1.4, size.z * 1.7)
     }
 }
 

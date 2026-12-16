@@ -62,8 +62,8 @@ impl Shape {
     /// The others are drawn open as a plain floor under their children.
     pub const fn fit(self) -> Option<Fit> {
         match self {
-            Shape::Rack => Some(Fit { floor: 0.06, rim: 0.1, head: 0.27, apron: 0.0 }),
-            Shape::Unit => Some(Fit { floor: 0.07, rim: 0.07, head: 0.1, apron: 0.0 }),
+            Shape::Rack => Some(Fit { floor: 0.06, rim: 0.1, head: 0.46, apron: 0.0 }),
+            Shape::Unit => Some(Fit { floor: 0.07, rim: 0.07, head: 0.34, apron: 0.0 }),
             Shape::Hall => Some(Fit { floor: 0.5, rim: 3.0, head: 0.0, apron: 3.6 }),
             _ => None,
         }
