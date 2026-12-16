@@ -1,12 +1,12 @@
+use crate::lettering::{Inks, letter, most};
 use diorama_layout::{Item, Layout, Lod, Scene};
 use diorama_model::{Arrange, Key, Status, World};
-use diorama_render::{Frame, Line, Painter, Solid, hex, linear};
+use diorama_render::{Frame, Lies, Line, Painter, Script, Solid, hex, linear, plate};
 
 const CALM: u32 = 0x35D07F;
-use glam::{Mat4, Vec3};
+use glam::Vec3;
 use std::collections::{HashMap, HashSet};
 
-const TAGS: usize = 140;
 const PIECES: usize = 14;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -24,20 +24,14 @@ pub struct Shown {
     pub open: bool,
 }
 
+/// How the eye sees: where it is, which way is right and up for it, how many pixels a thing one
+/// unit long covers at one unit's distance, and the scale of the screen.
 pub struct Sight {
     pub eye: Vec3,
-    pub project: Mat4,
-    pub screen: [f32; 2],
+    pub right: Vec3,
+    pub up: Vec3,
     pub focal: f32,
     pub scale: f32,
-}
-
-impl Sight {
-    pub fn pixel(&self, point: Vec3) -> Option<[f32; 2]> {
-        let seen = self.project * point.extend(1.0);
-        (seen.w > 1e-4)
-            .then(|| [(seen.x / seen.w * 0.5 + 0.5) * self.screen[0], (0.5 - seen.y / seen.w * 0.5) * self.screen[1]])
-    }
 }
 
 pub struct Stage {
@@ -228,7 +222,7 @@ impl Stage {
         (center, Vec3::new(shown.size.x, floor, shown.size.z), floor)
     }
 
-    pub fn draw(&self, frame: &mut Frame, painter: &mut Painter, sight: &Sight) {
+    pub fn draw(&self, frame: &mut Frame, painter: &mut Painter, script: &Script, sight: &Sight) {
         for shown in &self.shown {
             let item = self.layout.item(shown.item);
             let (center, size, unit) = Stage::drawn(item, shown);
@@ -247,9 +241,47 @@ impl Stage {
             };
             frame.solid(item.shape, shown.open, solid);
         }
+        self.names(frame, script, sight);
         self.lines(frame, sight);
         self.brackets(frame, sight);
         self.tags(painter, sight);
+    }
+
+    /// Writes on every thing what kind of thing it is and its name, on the plate its shape gives
+    /// it. A name whose letters would be too small to read is left out: one is too far away.
+    fn names(&self, frame: &mut Frame, script: &Script, sight: &Sight) {
+        let (least, full) = (7.0 * sight.scale, 10.0 * sight.scale);
+        for shown in &self.shown {
+            let item = self.layout.item(shown.item);
+            let (center, size, unit) = Stage::drawn(item, shown);
+            let plate = plate(item.shape, shown.open);
+            let board = plate.board(center, size, unit, sight.eye, sight.right, sight.up);
+            let away = board.middle() - sight.eye;
+            let distance = away.length().max(1e-4);
+            let facing = board.facing().dot(-away / distance);
+            let alone = plate.lies != Lies::Face;
+            let most = most(alone, board.wide, board.tall);
+            let letters = most * board.tall * sight.focal / distance;
+            let clear = |low: f32, high: f32, value: f32| ((value - low) / (high - low)).clamp(0.0, 1.0);
+            let alpha = clear(least, full, letters) * clear(0.08, 0.3, facing);
+            if alpha <= 0.02 {
+                continue;
+            }
+            let body = linear(item.color);
+            let bright = 0.5 / body.iter().copied().fold(0.08, f32::max);
+            let chip =
+                if self.marked(item).0 { hex(0xDDFD02) } else { body.map(|part| (part * bright.max(1.0)).min(1.0)) };
+            let floats = plate.lies == Lies::Board;
+            let inks = Inks {
+                name: [0.93, 0.95, 0.97, alpha],
+                chip: faded(chip, alpha),
+                kind: [0.012, 0.014, 0.02, alpha],
+                backing: floats.then_some([0.012, 0.014, 0.02, 0.74 * alpha]),
+                centred: alone,
+                most,
+            };
+            letter(frame, script, &board, &item.kind.to_uppercase(), &item.label, &inks);
+        }
     }
 
     /// Corner brackets around what is chosen and, fainter, around what is pointed at.
@@ -359,60 +391,23 @@ impl Stage {
         }
     }
 
+    /// A tag on the screen for what is chosen and for what is pointed at, readable from any
+    /// distance: its kind and its name.
     fn tags(&self, painter: &mut Painter, sight: &Sight) {
-        let mut wanted: Vec<(f32, usize)> = Vec::new();
-        for (at, shown) in self.shown.iter().enumerate() {
-            let (chosen, pointed) = self.marked(self.layout.item(shown.item));
-            let wide = shown.size.x.max(shown.size.z) / shown.center.distance(sight.eye).max(1e-3) * sight.focal;
-            if chosen || pointed {
-                wanted.push((f32::MAX, at));
-            } else if wide > 64.0 * sight.scale
-                && !self.scene.hides(sight.eye, self.pin_of(shown, sight.eye), shown.item)
-            {
-                wanted.push((wide, at));
-            }
-        }
-        wanted.sort_by(|a, b| b.0.total_cmp(&a.0));
         let size = 0.82;
-        let mut taken: Vec<[f32; 4]> = Vec::new();
-        for &(rank, at) in wanted.iter().take(TAGS) {
-            let shown = &self.shown[at];
+        for shown in &self.shown {
             let item = self.layout.item(shown.item);
-            let (chosen, _) = self.marked(item);
-            let mut text: String = item.label.chars().take(30).collect();
-            if item.label.chars().count() > 30 {
-                text.push('…');
-            }
-            if !item.children.is_empty() && !shown.open {
-                text = format!("{text} ·{}", item.inside);
-            }
-            let (ink, paper) = match (chosen, shown.open) {
-                (true, _) => ([0.0, 0.0, 0.0, 1.0], faded(hex(0xDDFD02), 0.95)),
-                (false, true) => (faded(hex(0xAAB2C0), 1.0), faded(hex(0x0C0E12), 0.62)),
-                (false, false) => (faded(hex(0xF2F4F7), 1.0), faded(hex(0x0C0E12), 0.8)),
-            };
-            let tall = painter.font.line * size;
-            let rise = match shown.open {
-                true => -(tall + 8.0 * sight.scale),
-                false => 7.0 * sight.scale,
-            };
-            let pin = self.pin_of(shown, sight.eye);
-            let Some(spot) = sight.pixel(pin) else {
-                continue;
-            };
-            let wide = painter.font.width(&text, size) + painter.font.advance * 2.0;
-            let area = [spot[0] - wide / 2.0, spot[1] - rise - tall * 1.2, wide, tall * 1.4];
-            let crowded = |other: &[f32; 4]| {
-                area[0] < other[0] + other[2]
-                    && other[0] < area[0] + area[2]
-                    && area[1] < other[1] + other[3]
-                    && other[1] < area[1] + area[3]
-            };
-            if rank < f32::MAX && taken.iter().any(crowded) {
+            let (chosen, pointed) = self.marked(item);
+            if !chosen && !pointed {
                 continue;
             }
-            taken.push(area);
-            painter.tag(pin, rise, &text, size, ink, paper);
+            let name: String = item.label.chars().take(40).collect();
+            let text = format!("{} · {name}", item.kind);
+            let (ink, paper) = match chosen {
+                true => ([0.0, 0.0, 0.0, 1.0], faded(hex(0xDDFD02), 0.95)),
+                false => (faded(hex(0xF2F4F7), 1.0), faded(hex(0x0C0E12), 0.86)),
+            };
+            painter.tag(self.pin_of(shown, sight.eye), 9.0 * sight.scale, &text, size, ink, paper);
         }
     }
 }
