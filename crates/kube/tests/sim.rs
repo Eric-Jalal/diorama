@@ -145,3 +145,14 @@ fn it_runs_as_a_source_and_stops_when_nobody_listens() {
     drop(inbox);
     thread.join().unwrap();
 }
+
+#[test]
+fn a_cluster_can_stand_inside_a_thing_of_another_source() {
+    let mut world = World::new();
+    world.apply_all(Sim::new("dev", 2, 3).inside("net/dev/apps").start());
+    assert_eq!(world.get("k8s/dev").unwrap().parent.as_deref(), Some("net/dev/apps"));
+    assert_eq!(world.roots().count(), 1, "until the subnet is described, the cluster stands on the ground");
+    let mut alone = World::new();
+    alone.apply_all(Sim::new("dev", 2, 3).start());
+    assert_eq!(alone.get("k8s/dev").unwrap().parent, None);
+}

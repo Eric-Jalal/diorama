@@ -1,6 +1,8 @@
+mod fixed;
 mod lines;
 mod pipe;
 
+pub use fixed::Fixed;
 pub use lines::Lines;
 pub use pipe::Pipe;
 

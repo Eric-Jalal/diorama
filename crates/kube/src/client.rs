@@ -28,6 +28,8 @@ pub struct Options {
     pub context: String,
     pub kubeconfig: Option<PathBuf>,
     pub namespace: Option<String>,
+    /// The key of a thing, described by another source, that the cluster stands in: a subnet.
+    pub inside: Option<String>,
 }
 
 pub struct Cluster {
@@ -511,6 +513,10 @@ impl Cluster {
             .attr("version", version.git_version)
             .attr("platform", version.platform)
             .attr("namespace", self.options.namespace.clone().unwrap_or_default());
+        let cluster = match &self.options.inside {
+            Some(home) => cluster.inside(home),
+            None => cluster,
+        };
         let mut state = State::new(keys.clone(), cluster);
         let mut batch = state.start();
         let live = Event::State { source: name.clone(), state: SourceState::Live };

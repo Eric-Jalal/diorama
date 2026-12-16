@@ -20,20 +20,24 @@ impl Lines {
     }
 
     fn world(&self) -> Result<World, String> {
-        let text = std::fs::read_to_string(&self.path).map_err(|error| error.to_string())?;
-        let mut world = World::new();
-        for (number, line) in text.lines().enumerate() {
-            match read(line) {
-                Line::Delta(delta) => {
-                    world.apply(delta);
-                }
-                Line::Nothing => {}
-                Line::Event(_) => return Err(format!("line {} is an event; a file holds only changes", number + 1)),
-                Line::Unread(why) => return Err(format!("line {}: {why}", number + 1)),
-            }
-        }
-        Ok(world)
+        written(&std::fs::read_to_string(&self.path).map_err(|error| error.to_string())?)
     }
+}
+
+/// The world that lines of text describe, or the first line that is not a change.
+pub(crate) fn written(text: &str) -> Result<World, String> {
+    let mut world = World::new();
+    for (number, line) in text.lines().enumerate() {
+        match read(line) {
+            Line::Delta(delta) => {
+                world.apply(delta);
+            }
+            Line::Nothing => {}
+            Line::Event(_) => return Err(format!("line {} is an event; a file holds only changes", number + 1)),
+            Line::Unread(why) => return Err(format!("line {}: {why}", number + 1)),
+        }
+    }
+    Ok(world)
 }
 
 impl Source for Lines {

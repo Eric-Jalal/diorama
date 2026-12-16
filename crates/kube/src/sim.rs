@@ -121,6 +121,7 @@ pub struct Sim {
     due: Vec<(u64, Due)>,
     sets: Vec<String>,
     warm: usize,
+    home: Option<Key>,
 }
 
 impl Sim {
@@ -146,7 +147,14 @@ impl Sim {
             due: Vec::new(),
             sets,
             warm: 0,
+            home: None,
         }
+    }
+
+    /// Stands the cluster inside a thing another source describes: a subnet of a network.
+    pub fn inside(mut self, home: impl Into<Key>) -> Sim {
+        self.home = Some(home.into());
+        self
     }
 
     pub fn warmed(mut self, steps: usize) -> Sim {
@@ -166,6 +174,10 @@ impl Sim {
             .status(Status::Ok)
             .attr("version", "v1.34.2")
             .attr("provider", "simulated");
+        let cluster = match &self.home {
+            Some(home) => cluster.inside(home.clone()),
+            None => cluster,
+        };
         out.push(Delta::Put(cluster));
         for node in 0..self.nodes.len() {
             out.push(Delta::Put(self.node(node)));
