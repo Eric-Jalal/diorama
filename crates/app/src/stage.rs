@@ -1,6 +1,8 @@
 use diorama_layout::{Item, Layout, Lod, Scene};
-use diorama_model::{Key, Status, World};
+use diorama_model::{Arrange, Key, Status, World};
 use diorama_render::{Frame, Line, Painter, Solid, hex, linear};
+
+const CALM: u32 = 0x35D07F;
 use glam::{Mat4, Vec3};
 use std::collections::{HashMap, HashSet};
 
@@ -195,89 +197,154 @@ impl Stage {
         }
     }
 
-    fn glow(&self, item: &Item, open: bool) -> ([f32; 4], f32) {
-        let (_, pointed) = self.marked(item);
-        let own = tint(item.status).map(|color| (color, 1.0, item.status));
-        let inside = || tint(item.worst).filter(|_| !open).map(|color| (color, 0.75, item.worst));
+    /// The lamp of a thing: its colour and strength, how fast it beats, and how far it stains the
+    /// body. A thing that is well shows a calm lamp and keeps its own colour; trouble takes the
+    /// body over. A closed thing shows the worst of what is inside it.
+    fn lamp(&self, item: &Item, open: bool) -> ([f32; 4], f32, f32) {
+        let own = tint(item.status).map(|color| (color, item.status, 1.0));
+        let inside = || tint(item.worst).filter(|_| !open).map(|color| (color, item.worst, 0.55));
         match own.or_else(inside) {
-            Some((color, strength, status)) => {
-                let pulse = match status {
-                    Status::Error => 5.0,
-                    Status::Progressing => 3.0,
-                    _ => 0.0,
+            Some((color, status, stain)) => {
+                let (pulse, deep) = match status {
+                    Status::Error => (5.0, 1.0),
+                    Status::Progressing => (3.0, 0.6),
+                    _ => (0.0, 0.8),
                 };
-                (faded(color, strength), pulse)
+                (faded(color, 1.0), pulse, stain * deep)
             }
-            None if pointed => ([1.0, 1.0, 1.0, 0.22], 0.0),
-            None => ([0.0; 4], 0.0),
+            None if item.status == Status::Ok => (faded(hex(CALM), 0.4), 0.0, 0.0),
+            None => ([0.0; 4], 0.0, 0.0),
         }
+    }
+
+    /// The box a thing is drawn in. A shape with a frame is drawn whole when open; a plain thing
+    /// that is open is only its floor, and the floor's thickness is the unit of its details.
+    fn drawn(item: &Item, shown: &Shown) -> (Vec3, Vec3, f32) {
+        if !shown.open || item.shape.fit().is_some() {
+            return (shown.center, shown.size, item.unit);
+        }
+        let floor = item.floor.min(shown.size.y);
+        let center = shown.center - Vec3::Y * (shown.size.y - floor) / 2.0;
+        (center, Vec3::new(shown.size.x, floor, shown.size.z), floor)
     }
 
     pub fn draw(&self, frame: &mut Frame, painter: &mut Painter, sight: &Sight) {
         for shown in &self.shown {
             let item = self.layout.item(shown.item);
-            let shade = match (shown.open, item.status) {
-                (true, _) => 0.7,
-                (false, Status::Done) => 0.45,
-                (false, _) => 1.0,
-            };
-            let (glow, pulse) = self.glow(item, shown.open);
-            let shape = if shown.open { 0 } else { item.shape as usize };
-            let chosen = self.marked(item).0 as u8 as f32;
-            let floats = (item.plane > 0) as u8 as f32;
-            frame.solids[shape].push(Solid {
-                center: shown.center.into(),
+            let (center, size, unit) = Stage::drawn(item, shown);
+            let (glow, pulse, stain) = self.lamp(item, shown.open);
+            let (chosen, pointed) = self.marked(item);
+            let rim = if chosen { 1.0 } else { pointed as u8 as f32 * 0.35 };
+            let pale = if item.status == Status::Done && !shown.open { 0.45 } else { 1.0 };
+            let solid = Solid {
+                center: center.into(),
+                unit,
+                size: size.into(),
                 load: if shown.open { -1.0 } else { item.load.unwrap_or(-1.0) },
-                size: shown.size.into(),
-                pulse,
-                color: faded(linear(item.color).map(|part| part * shade), 1.0),
+                color: faded(linear(item.color).map(|part| part * pale), 1.0),
                 glow,
-                mark: [chosen, floats, 0.0, 0.0],
-            });
+                mark: [rim, (item.plane > 0) as u8 as f32, pulse, stain],
+            };
+            frame.solid(item.shape, shown.open, solid);
         }
         self.lines(frame, sight);
+        self.brackets(frame, sight);
         self.tags(painter, sight);
     }
 
-    fn anchor(&self, item: usize) -> Option<Vec3> {
-        let shown = self.shown.get(self.scene.index(item)?)?;
-        let lift = if self.layout.item(item).plane > 0 { 0.0 } else { shown.size.y / 2.0 };
-        Some(shown.center + Vec3::Y * lift)
+    /// Corner brackets around what is chosen and, fainter, around what is pointed at.
+    fn brackets(&self, frame: &mut Frame, sight: &Sight) {
+        for shown in &self.shown {
+            let (chosen, pointed) = self.marked(self.layout.item(shown.item));
+            if !chosen && !pointed {
+                continue;
+            }
+            let color = if chosen { faded(hex(0xDDFD02).map(|part| part * 2.6), 1.0) } else { [1.0, 1.0, 1.0, 0.55] };
+            let width = if chosen { 2.4 } else { 1.4 } * sight.scale;
+            let grown = shown.size + Vec3::splat(0.04 * shown.size.min_element());
+            let arm = grown * 0.16;
+            for corner in 0..8u32 {
+                let side = Vec3::new((corner & 1) as f32, ((corner >> 1) & 1) as f32, ((corner >> 2) & 1) as f32) - 0.5;
+                let at = shown.center + side * grown;
+                for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+                    let end = at - axis * side.signum() * arm;
+                    frame.lines.push(Line { start: at.into(), end: end.into(), color, width, ..Default::default() });
+                }
+            }
+        }
+    }
+
+    /// Where a link meets a thing, and the way it leaves it: down from what floats, up from a
+    /// floor or a top, and out of the face of a unit that sits in a rack.
+    fn socket(&self, index: usize) -> Option<(Vec3, Vec3)> {
+        let shown = self.shown.get(self.scene.index(index)?)?;
+        let item = self.layout.item(index);
+        if item.plane > 0 {
+            return Some((shown.center, Vec3::NEG_Y));
+        }
+        if shown.open {
+            let (center, size, _) = Stage::drawn(item, shown);
+            let floor = if item.shape.fit().is_some() { item.floor } else { size.y };
+            return Some((center - Vec3::Y * (size.y / 2.0 - floor), Vec3::Y));
+        }
+        let port = Vec3::from(item.shape.port());
+        Some((shown.center + port * shown.size, port.normalize_or_zero()))
+    }
+
+    /// Where a quiet link ends: at the top of the rack a unit sits in, so the faces of the racks
+    /// stay clear. Only a link of what is chosen runs all the way to the unit.
+    fn feed(&self, index: usize) -> Option<(usize, (Vec3, Vec3))> {
+        let mut rack = self.layout.item(index).parent;
+        while let Some(at) = rack {
+            let item = self.layout.item(at);
+            if item.arrange == Arrange::Stack {
+                let shown = self.shown.get(self.scene.index(at)?)?;
+                return Some((at, (shown.center + Vec3::Y * shown.size.y / 2.0, Vec3::Y)));
+            }
+            rack = item.parent;
+        }
+        Some((index, self.socket(index)?))
     }
 
     fn lines(&self, frame: &mut Frame, sight: &Sight) {
         if self.edges == Edges::Hidden {
             return;
         }
-        let quiet = faded(hex(0x7C8AA5), 0.24);
+        let quiet = faded(hex(0x8C9AB5), 0.22);
         let bright = faded(hex(0xDDFD02).map(|part| part * 2.4), 0.95);
+        let mut drawn = HashSet::new();
         let mut lit = Vec::new();
         for edge in &self.scene.edges {
-            let (Some(start), Some(end)) = (self.anchor(edge.from), self.anchor(edge.to)) else {
-                continue;
-            };
             let chosen = [edge.from, edge.to]
                 .iter()
                 .any(|&end| self.within(end, &self.selected) || self.within(end, &self.hovered));
-            let lift = Vec3::new(end.x - start.x, 0.0, end.z - start.z).length() * 0.18 + 0.2;
             if chosen {
-                lit.push((start, end, lift, edge.count));
+                if let (Some(start), Some(end)) = (self.socket(edge.from), self.socket(edge.to)) {
+                    lit.push((start, end, edge.count));
+                }
             } else if self.edges == Edges::All {
-                let style = Line { color: quiet, width: 1.2 * sight.scale, ..Default::default() };
-                frame.curve(start, end, lift, PIECES, style);
+                let (Some((from, start)), Some((to, end))) = (self.feed(edge.from), self.feed(edge.to)) else {
+                    continue;
+                };
+                if from != to && drawn.insert((from, to)) {
+                    let style = Line { color: quiet, width: 1.2 * sight.scale, ..Default::default() };
+                    Stage::cable(frame, start, end, style);
+                }
             }
         }
-        for (start, end, lift, count) in lit {
-            let dash = ((start + end) / 2.0).distance(sight.eye) * 0.04;
+        for (start, end, count) in lit {
+            let dash = ((start.0 + end.0) / 2.0).distance(sight.eye) * 0.04;
             let width = (2.2 + (count as f32).ln()) * sight.scale;
-            frame.curve(
-                start,
-                end,
-                lift,
-                PIECES,
-                Line { color: bright, width, dash, speed: dash * 1.6, ..Default::default() },
-            );
+            let style = Line { color: bright, width, dash, speed: dash * 1.6, ..Default::default() };
+            Stage::cable(frame, start, end, style);
         }
+    }
+
+    /// A cable hangs from what is above it and comes a short way out of a face before it turns.
+    fn cable(frame: &mut Frame, start: (Vec3, Vec3), end: (Vec3, Vec3), style: Line) {
+        let apart = start.0.distance(end.0);
+        let slack = |way: Vec3| if way.y.abs() > 0.5 { 0.35 * apart + 0.15 } else { (0.1 * apart).clamp(0.25, 0.8) };
+        frame.cable(start.0, start.1 * slack(start.1), end.0, end.1 * slack(end.1), PIECES, style);
     }
 
     fn pin_of(&self, shown: &Shown, eye: Vec3) -> Vec3 {

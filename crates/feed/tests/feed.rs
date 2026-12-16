@@ -168,6 +168,17 @@ fn the_lines_the_documents_show_are_lines_the_engine_reads() {
         serde_json::from_str::<Request>(ask).unwrap_or_else(|error| panic!("{ask}: {error}"));
     }
 
+    let shapes = std::fs::read_to_string(root.join("docs/graphics/shapes.md")).unwrap();
+    let kinds: Vec<&str> = shapes.lines().filter(|line| line.starts_with(r#"{"op":"#)).collect();
+    assert_eq!(kinds.len(), 3, "the shapes are shown on three kinds");
+    for line in kinds {
+        let Line::Delta(delta) = read(line) else { panic!("the guide shows a line that is not a change: {line}") };
+        world.apply(delta);
+    }
+    assert_eq!(world.kind("node").shape, diorama_model::Shape::Rack);
+    assert_eq!(world.kind("node").arrange, diorama_model::Arrange::Stack);
+    assert_eq!(world.kind("pod").arrange, diorama_model::Arrange::Row);
+
     let bastion = std::fs::read_to_string(root.join("examples/bastion/access.jsonl")).unwrap();
     let mut world = World::new();
     for line in bastion.lines() {

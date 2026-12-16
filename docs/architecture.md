@@ -38,9 +38,16 @@ The first four have no idea what Kubernetes is, and build for a headset as they 
 - An **entity** has a key, a kind, a name, an optional parent, a status, an optional load from
   0 to 1, and free attributes. Parents make the tree: cluster, node, pod, container.
 - A **relation** is a directed link of some kind between two keys.
-- A **kind** says how its entities are mapped into space: shape (`box`, `cylinder`, `sphere`,
+- ~~A **kind** says how its entities are mapped into space: shape (`box`, `cylinder`, `sphere`,
   `octahedron`, `hexagon`), size, colour, the attribute its entities are grouped and coloured by,
-  the plane it hovers on, the order among siblings, and how near the eye must be before it opens.
+  the plane it hovers on, the order among siblings, and how near the eye must be before it opens.~~
+  **Obsolete since 2026-12-16**: there are more shapes, and a kind also says how it arranges its
+  children; see the next line.
+- 2026-12-16: a **kind** says how its entities are mapped into space: its shape (the plain solids
+  above, and `rack`, `unit`, `crate`, `clip`, `card`, `hall`, `hub`, `gate`), how it arranges what
+  is inside it (`floor`, `stack`, `row`), size, colour, the attribute its entities are grouped
+  and coloured by, the plane it hovers on, the order among siblings, and how near the eye must be
+  before it opens. See [graphics/shapes.md](graphics/shapes.md).
   A kind is data. A source may define or redefine one at any time; an unknown kind is a plain box.
 - **Status** is one of `unknown`, `done`, `ok`, `progressing`, `warn`, `error`. A closed parent
   shows the worst status inside it.
@@ -85,6 +92,10 @@ in   {"ask":"open","key":"dc/rack1/h7"}
 ## The layout
 
 - Children stand on their parent's floor, packed in shelves, in a stable order.
+- 2026-12-16: shelves are one of three arrangements. A kind may instead stack its children in
+  columns, all made the same size (the units of a rack), or set them in a row with their faces
+  flush (the containers of a pod). On a floor, what is taller than it is deep gets an aisle in
+  front of it, so a row of racks does not hide the next.
 - A kind with a plane above 0 hovers over its parent, and takes the free place nearest to the
   middle of what it is linked to: a service hangs over its own pods.
 - **Opening changes what is drawn and never where.** A closed thing takes exactly the room its
@@ -98,6 +109,8 @@ in   {"ask":"open","key":"dc/rack1/h7"}
 
 ## The renderer
 
+- 2026-12-16: a solid is a shape from a set built in code, drawn at any size with its details
+  kept: see [graphics/shapes.md](graphics/shapes.md).
 - A frame is solids (instanced shapes with a colour, a load gauge and a status glow), lines
   (curves a fixed number of pixels wide, with dashes that travel), and quads (text and panels,
   on the screen or pinned to a point in the world).
@@ -121,6 +134,7 @@ Load is CPU used over what was asked for, from the metrics API when the cluster 
 
 - Deployments, jobs, volumes, claims and config as entities.
 - Traffic that really flowed (a mesh or eBPF source would add it as relations).
-- Other arrangements than shelves; bundled routes; exit animations.
+- ~~Other arrangements than shelves;~~ (**done 2026-12-16**: stacks and rows) bundled routes; exit
+  animations.
 - Rebuilding only the changed branch of the layout.
 - A socket between a machine with credentials and a viewer elsewhere.

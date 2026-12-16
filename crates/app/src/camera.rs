@@ -24,7 +24,7 @@ pub struct Camera {
 
 impl Camera {
     pub fn new() -> Camera {
-        let pose = Pose { target: Vec3::ZERO, distance: 40.0, turn: 0.6, tilt: 0.72 };
+        let pose = Pose { target: Vec3::ZERO, distance: 40.0, turn: 0.5, tilt: 0.56 };
         Camera { now: pose, aim: pose, field: 0.75, reach: 100.0 }
     }
 

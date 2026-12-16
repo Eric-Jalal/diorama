@@ -1,5 +1,5 @@
 use diorama_layout::{Item, Layout, Lod, Scene};
-use diorama_model::{Delta, Entity, Kind, Relation, Shape, Status, World};
+use diorama_model::{Arrange, Delta, Entity, Kind, Relation, Shape, Status, World};
 use glam::Vec3;
 use std::collections::HashSet;
 
@@ -203,9 +203,12 @@ fn opening_changes_what_is_drawn_and_never_where() {
     let open = Scene::build(&layout, &everything_open(&layout));
     let (shut, tray) = (closed.solid(index).unwrap(), open.solid(index).unwrap());
     assert!(!shut.open && tray.open);
-    assert_eq!((shut.size.x, shut.size.z), (tray.size.x, tray.size.z));
-    assert_eq!((shut.center.x, shut.center.z), (tray.center.x, tray.center.z));
-    assert!(tray.size.y < shut.size.y);
+    assert_eq!((shut.center, shut.size), (tray.center, tray.size), "open or shut, it is the same box");
+    assert_eq!(shut.grip(), (shut.center, shut.size), "a shut thing is met anywhere on it");
+    let (floor, reach) = tray.grip();
+    assert!(reach.y < shut.size.y / 2.0, "an open thing is met only on its floor: {reach}");
+    let foot = tray.center.y - tray.size.y / 2.0;
+    assert!((floor.y - reach.y / 2.0 - foot).abs() < 1e-5, "which lies at its foot");
     assert_eq!(closed.solids.len(), 1 + 3);
     assert_eq!(open.solids.len(), layout.len());
 }
@@ -307,4 +310,119 @@ fn a_large_cluster_is_mapped_whole_and_drawn_in_part() {
     lod.update(&layout, node.center + Vec3::Y * 4.0, &HashSet::new());
     let near = Scene::build(&layout, &lod).solids.len();
     assert!(near > far && near < layout.len() / 4, "{near} solids from close by");
+}
+
+/// A hall of racks: each node a rack of pods, each pod a row of containers and a sidecar.
+fn hall(nodes: usize, pods: usize) -> World {
+    let mut world = World::new();
+    world.apply_all([
+        Delta::Kind(Kind::new("cluster").shape(Shape::Hall).size(12.0, 0.4, 12.0)),
+        Delta::Kind(Kind::new("node").shape(Shape::Rack).arrange(Arrange::Stack).size(1.9, 3.2, 1.3)),
+        Delta::Kind(Kind::new("pod").shape(Shape::Unit).arrange(Arrange::Row).size(1.3, 0.5, 1.15)),
+        Delta::Kind(Kind::new("container").shape(Shape::Crate).size(0.8, 0.36, 0.96)),
+        Delta::Kind(Kind::new("sidecar").shape(Shape::Clip).size(0.44, 0.27, 0.72).order(1)),
+        Delta::Put(Entity::new("c", "cluster")),
+    ]);
+    for node in 0..nodes {
+        let rack = format!("c/n{node:02}");
+        put(&mut world, Entity::new(&rack, "node").inside("c"));
+        for pod in 0..pods + node {
+            let unit = format!("{rack}/p{pod:02}");
+            put(&mut world, Entity::new(&unit, "pod").inside(&rack));
+            put(&mut world, Entity::new(format!("{unit}/app"), "container").inside(&unit));
+            if pod % 2 == 1 {
+                put(&mut world, Entity::new(format!("{unit}/mesh"), "sidecar").inside(&unit));
+            }
+        }
+    }
+    world
+}
+
+#[test]
+fn the_units_of_a_rack_are_alike_one_above_the_other_and_inside_its_frame() {
+    let layout = Layout::build(&hall(1, 11));
+    let rack = layout.get("c/n00").unwrap();
+    let units: Vec<&Item> = rack.children.iter().map(|&unit| layout.item(unit)).collect();
+    assert_eq!(units.len(), 11);
+    assert!(units.iter().all(|unit| unit.size == units[0].size), "every unit is the size of the largest");
+    let columns: HashSet<i32> = units.iter().map(|unit| (unit.center.x * 100.0).round() as i32).collect();
+    assert_eq!(columns.len(), 2, "eleven units make a column of eight and a second one");
+    for (below, above) in units.iter().zip(&units[1..]).filter(|(below, above)| below.center.x == above.center.x) {
+        assert!(above.min().y > below.max().y, "units of a column do not touch");
+        assert_eq!(above.center.z, below.center.z);
+    }
+    let head = rack.max().y - units.iter().map(|unit| unit.max().y).fold(f32::MIN, f32::max);
+    assert!(head > 0.2 * 1.3, "there is room above the top unit for the rack's name: {head}");
+    for unit in &units {
+        assert!(unit.min().x > rack.min().x && unit.max().x < rack.max().x);
+        assert!(unit.min().z > rack.min().z && unit.max().z < rack.max().z);
+        assert!(unit.min().y >= rack.min().y + rack.floor - 1e-5);
+    }
+}
+
+#[test]
+fn a_row_keeps_each_thing_its_own_size_with_faces_flush() {
+    let layout = Layout::build(&hall(1, 2));
+    let (app, mesh) = (layout.get("c/n00/p01/app").unwrap(), layout.get("c/n00/p01/mesh").unwrap());
+    assert_eq!(app.size, Vec3::new(0.8, 0.36, 0.96));
+    assert_eq!(mesh.size, Vec3::new(0.44, 0.27, 0.72));
+    assert!(mesh.min().x > app.max().x, "the sidecar stands to the right of what it serves");
+    assert!(mesh.min().x - app.max().x < 0.1, "and close to it");
+    assert!((mesh.max().z - app.max().z).abs() < 1e-5, "their faces are flush");
+    assert!((mesh.min().y - app.min().y).abs() < 1e-5, "and they stand on the same floor");
+    let unit = layout.get("c/n00/p01").unwrap();
+    assert!(unit.min().x < app.min().x && unit.max().x > mesh.max().x);
+}
+
+#[test]
+fn racks_in_a_hall_are_equally_tall_and_rows_leave_an_aisle() {
+    let layout = Layout::build(&hall(9, 2));
+    let racks: Vec<&Item> = (0..9).map(|node| layout.get(&format!("c/n{node:02}")).unwrap()).collect();
+    assert!(racks.iter().all(|rack| rack.size.y == racks[0].size.y), "a full rack and a half-empty one are as tall");
+    assert!(layout.get("c/n08/p09").is_some() && layout.get("c/n00/p02").is_none());
+    let mut rows: Vec<f32> = racks.iter().map(|rack| rack.center.z).collect();
+    rows.sort_by(f32::total_cmp);
+    rows.dedup();
+    assert!(rows.len() > 1, "nine racks stand in more than one row");
+    let between = rows[1] - rows[0] - racks[0].size.z;
+    assert!(between >= 0.8 * racks[0].size.y - 1e-4, "an aisle of {between} for racks {} tall", racks[0].size.y);
+    for (at, one) in racks.iter().enumerate() {
+        assert!(racks[at + 1..].iter().all(|other| apart(one, other)));
+    }
+}
+
+#[test]
+fn a_hall_keeps_room_in_front_for_its_name() {
+    let layout = Layout::build(&hall(4, 3));
+    let hall = layout.get("c").unwrap();
+    let racks: Vec<&Item> = hall.children.iter().map(|&rack| layout.item(rack)).collect();
+    let front = hall.max().z - racks.iter().map(|rack| rack.max().z).fold(f32::MIN, f32::max);
+    let back = racks.iter().map(|rack| rack.min().z).fold(f32::MAX, f32::min) - hall.min().z;
+    assert!(front > back + 1.0, "the front has an apron: {front} in front, {back} behind");
+    assert_eq!(hall.floor, 0.5 * 0.4);
+}
+
+#[test]
+fn a_link_meets_a_unit_on_its_face_and_a_rack_on_its_top() {
+    let mut world = hall(2, 2);
+    world.apply(Delta::Kind(Kind::new("service").shape(Shape::Hub).size(1.5, 0.55, 1.5).plane(1)));
+    put(&mut world, Entity::new("c/svc", "service").inside("c"));
+    link(&mut world, "c/svc", "c/n00/p01");
+    let layout = Layout::build(&world);
+    let (unit, rack) = (layout.find("c/n00/p01").unwrap(), layout.find("c/n00").unwrap());
+
+    let mut lod = Lod::new();
+    lod.update(&layout, Vec3::splat(9000.0), &["c", "c/n00"].map(String::from).into());
+    let scene = Scene::build(&layout, &lod);
+    let edge = scene.edges.iter().find(|edge| edge.to == unit).unwrap();
+    let item = layout.item(unit);
+    assert_eq!(edge.end, Vec3::new(item.center.x, item.center.y, item.max().z), "the middle of the unit's face");
+
+    lod.update(&layout, Vec3::splat(9000.0), &["c".to_string()].into());
+    let scene = Scene::build(&layout, &lod);
+    let edge = scene.edges.iter().find(|edge| edge.to == rack).unwrap();
+    let item = layout.item(rack);
+    assert_eq!(edge.end, Vec3::new(item.center.x, item.max().y, item.center.z), "the top of the shut rack");
+    let service = layout.get("c/svc").unwrap();
+    assert!(service.min().y > item.max().y, "the hub hovers over the racks");
 }

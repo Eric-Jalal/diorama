@@ -1,3 +1,4 @@
+use diorama_model::Shape;
 use diorama_render::{Eye, Frame, Gpu, Light, Line, Offscreen, Painter, Renderer, Solid, hex};
 use glam::Vec3;
 use std::path::Path;
@@ -5,8 +6,7 @@ use std::path::Path;
 const SIZE: [u32; 2] = [960, 600];
 
 fn solid(center: [f32; 3], size: [f32; 3], color: u32) -> Solid {
-    let [red, green, blue] = hex(color);
-    Solid { center, load: -1.0, size, pulse: 0.0, color: [red, green, blue, 1.0], glow: [0.0; 4], mark: [0.0; 4] }
+    Solid::new(center, size, hex(color))
 }
 
 fn eye(position: Vec3, target: Vec3) -> Eye {
@@ -47,14 +47,29 @@ fn a_frame_is_drawn_off_screen_and_read_back() {
     };
     let mut renderer = Renderer::new(&gpu.device, &gpu.queue, Offscreen::FORMAT, 26.0);
     let mut frame = Frame::default();
-    frame.solids[0].push(solid([0.0, 0.1, 0.0], [14.0, 0.2, 9.0], 0x2A2F3A));
-    frame.solids[0].push(solid([-4.0, 1.2, 0.0], [2.0, 2.0, 2.0], 0x6F7C91));
-    frame.solids[0].push(Solid { load: 0.7, ..solid([-1.0, 1.2, 0.0], [2.0, 2.0, 2.0], 0x6F7C91) });
-    frame.solids[0].push(Solid { glow: [1.0, 0.05, 0.05, 1.0], ..solid([2.0, 1.2, 0.0], [2.0, 2.0, 2.0], 0x6F7C91) });
-    frame.solids[1].push(solid([5.0, 1.2, 0.0], [2.0, 2.0, 2.0], 0x4E8B7A));
-    frame.solids[2].push(solid([-4.0, 5.0, 0.0], [1.6, 1.6, 1.6], 0x7A6FD0));
-    frame.solids[3].push(solid([0.0, 5.0, 0.0], [1.6, 1.6, 1.6], 0xD08A4E));
-    frame.solids[4].push(solid([4.0, 5.0, 0.0], [1.8, 1.0, 1.8], 0x4E9FD0));
+    let lit = |load: f32, glow: [f32; 4], stain: f32, solid: Solid| Solid {
+        load,
+        glow,
+        mark: [0.0, 0.0, 0.0, stain],
+        ..solid
+    };
+    frame.solid(Shape::Hall, true, Solid { unit: 0.4, ..solid([0.0, 0.1, 0.0], [14.0, 0.2, 9.0], 0x2A2F3A) });
+    frame.solid(Shape::Box, false, solid([-4.0, 1.2, 0.0], [2.0, 2.0, 2.0], 0x6F7C91));
+    frame.solid(
+        Shape::Unit,
+        false,
+        lit(0.7, [0.1, 0.9, 0.4, 0.6], 0.0, solid([-1.0, 0.8, 0.0], [2.4, 1.0, 2.0], 0x6F7C91)),
+    );
+    frame.solid(
+        Shape::Crate,
+        false,
+        lit(-1.0, [1.0, 0.05, 0.05, 1.0], 1.0, solid([2.0, 1.2, 0.0], [2.0, 2.0, 2.0], 0x6F7C91)),
+    );
+    frame.solid(Shape::Cylinder, false, solid([5.0, 1.2, 0.0], [2.0, 2.0, 2.0], 0x4E8B7A));
+    let floats = |solid: Solid| Solid { mark: [0.0, 1.0, 0.0, 0.0], ..solid };
+    frame.solid(Shape::Sphere, false, floats(solid([-4.0, 5.0, 0.0], [1.6, 1.6, 1.6], 0x7A6FD0)));
+    frame.solid(Shape::Gate, false, floats(solid([0.0, 5.0, 0.0], [1.9, 1.7, 0.6], 0xD08A4E)));
+    frame.solid(Shape::Hub, false, floats(Solid { unit: 0.6, ..solid([4.0, 5.0, 0.0], [1.8, 0.7, 1.8], 0x4E9FD0) }));
     let [red, green, blue] = hex(0xDDFD02);
     let style = Line { color: [red, green, blue, 0.9], width: 3.0, dash: 1.2, speed: 1.0, ..Default::default() };
     frame.curve(Vec3::new(-4.0, 4.2, 0.0), Vec3::new(-4.0, 2.2, 0.0), 0.0, 8, style);
@@ -106,7 +121,7 @@ fn two_eyes_are_drawn_in_one_frame_and_each_sees_its_own_view() {
     };
     let mut renderer = Renderer::new(&gpu.device, &gpu.queue, Offscreen::FORMAT, 26.0);
     let mut frame = Frame::default();
-    frame.solids[0].push(solid([0.0, 1.0, 0.0], [2.0, 2.0, 2.0], 0xE8EAED));
+    frame.solid(Shape::Box, false, solid([0.0, 1.0, 0.0], [2.0, 2.0, 2.0], 0xE8EAED));
 
     let (left, right) = (Offscreen::new(&gpu.device, SIZE), Offscreen::new(&gpu.device, SIZE));
     let (apart, target) = (Vec3::X * 0.6, Vec3::new(0.0, 1.0, 0.0));

@@ -4,26 +4,45 @@ use std::collections::BTreeMap;
 
 const HIDDEN: u32 = u32::MAX;
 
+/// A thing as it is shown: its whole box, and whether it is open.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Solid {
     pub item: usize,
     pub center: Vec3,
     pub size: Vec3,
     pub open: bool,
+    floor: f32,
 }
 
 impl Solid {
     fn of(index: usize, item: &Item, open: bool) -> Solid {
-        if open {
-            let size = Vec3::new(item.size.x, item.floor, item.size.z);
-            Solid { item: index, center: item.base() + Vec3::Y * item.floor / 2.0, size, open }
-        } else {
-            Solid { item: index, center: item.center, size: item.size, open }
-        }
+        Solid { item: index, center: item.center, size: item.size, open, floor: item.floor }
     }
 
+    /// The box a ray can meet: all of it when closed, only its floor when open, so that what is
+    /// inside an open thing can be reached.
+    pub fn grip(&self) -> (Vec3, Vec3) {
+        if !self.open {
+            return (self.center, self.size);
+        }
+        let low = self.center.y - self.size.y / 2.0;
+        (
+            Vec3::new(self.center.x, low + self.floor / 2.0, self.center.z),
+            Vec3::new(self.size.x, self.floor, self.size.z),
+        )
+    }
+
+    /// Where a link meets it: the middle of what floats, the floor of what is open, and otherwise
+    /// the port its shape names (the face of a unit in a rack, the top of most things).
     pub fn anchor(&self, item: &Item) -> Vec3 {
-        if item.plane > 0 { self.center } else { self.center + Vec3::Y * self.size.y / 2.0 }
+        if item.plane > 0 {
+            return self.center;
+        }
+        if self.open {
+            let (center, size) = self.grip();
+            return center + Vec3::Y * size.y / 2.0;
+        }
+        self.center + Vec3::from(item.shape.port()) * self.size
     }
 }
 
@@ -121,8 +140,9 @@ impl Scene {
 
 fn cross(origin: Vec3, direction: Vec3, solid: &Solid) -> Option<f32> {
     let inverse = direction.recip();
-    let low = (solid.center - solid.size / 2.0 - origin) * inverse;
-    let high = (solid.center + solid.size / 2.0 - origin) * inverse;
+    let (center, size) = solid.grip();
+    let low = (center - size / 2.0 - origin) * inverse;
+    let high = (center + size / 2.0 - origin) * inverse;
     let enter = low.min(high).max_element().max(0.0);
     let leave = low.max(high).min_element();
     (leave >= enter).then_some(enter)

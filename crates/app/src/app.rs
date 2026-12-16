@@ -307,7 +307,7 @@ mod tests {
             assert!(seen.x.abs() < 1.0 && seen.y.abs() < 1.0, "{node} is off screen at {seen}");
         }
         run(&mut app, 5);
-        assert!(app.frame.quads.len() > 20 && !app.frame.solids[0].is_empty());
+        assert!(app.frame.quads.len() > 20 && app.frame.solids.iter().any(|solids| !solids.is_empty()));
     }
 
     #[test]

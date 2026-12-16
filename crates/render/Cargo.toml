@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+diorama-model.workspace = true
 bytemuck = { version = "1", features = ["derive"] }
 fontdue = "0.9"
 glam = { workspace = true, features = ["bytemuck"] }

@@ -567,6 +567,7 @@ name = "diorama-render"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "diorama-model",
  "fontdue",
  "glam",
  "png",

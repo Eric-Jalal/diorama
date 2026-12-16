@@ -1,140 +1,379 @@
+//! The kit shapes are built with.
+//!
+//! A shape is drawn at any size, so each of its points has two parts: an `anchor` inside the unit
+//! cube, which is stretched to the size of the thing, and an `offset` in units, which is not. A post
+//! at a corner is anchored to the corner and offset inward by its thickness: however wide the rack
+//! becomes, the post stays as thick.
+
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 use std::f32::consts::{PI, TAU};
-use std::ops::Range;
+
+/// What a surface is made of. The numbers are the ones `solid.wgsl` switches on.
+pub mod paint {
+    /// The thing's own colour.
+    pub const BODY: u32 = 0;
+    /// Brushed metal.
+    pub const METAL: u32 = 2;
+    /// A lamp in the colour of the thing's status.
+    pub const LAMP: u32 = 3;
+    /// A bar that fills with the thing's load.
+    pub const GAUGE: u32 = 4;
+    /// The thing's colour, corrugated.
+    pub const RIB: u32 = 5;
+    /// Dark slats.
+    pub const VENT: u32 = 6;
+    /// Dark and glossy.
+    pub const GLASS: u32 = 7;
+    /// The thing's colour, tiled.
+    pub const FLOOR: u32 = 8;
+    /// A matt black plate, for a name.
+    pub const PLATE: u32 = 9;
+    /// A light in the thing's own colour.
+    pub const ACCENT: u32 = 10;
+    /// The thing's colour, darker.
+    pub const TRAY: u32 = 11;
+    /// Set on a vertex whose normal must follow the thing's size (round shapes that are stretched).
+    pub const SCALED: u32 = 256;
+}
 
 #[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub struct Vertex {
-    position: [f32; 3],
-    normal: [f32; 3],
-    edged: f32,
+    pub anchor: [f32; 3],
+    pub offset: [f32; 3],
+    pub normal: [f32; 3],
+    pub along: [f32; 2],
+    pub paint: u32,
+}
+
+#[cfg(test)]
+impl Vertex {
+    /// Where the vertex is for a thing of this size and unit, from the thing's centre.
+    pub fn at(&self, size: Vec3, unit: f32) -> Vec3 {
+        Vec3::from(self.anchor) * size + Vec3::from(self.offset) * unit
+    }
+}
+
+/// A point of a shape.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct P {
+    pub anchor: Vec3,
+    pub offset: Vec3,
+}
+
+/// A point anchored at `anchor` (each part between -0.5 and 0.5) and moved by `offset` units.
+pub const fn p(anchor: [f32; 3], offset: [f32; 3]) -> P {
+    P { anchor: Vec3::from_array(anchor), offset: Vec3::from_array(offset) }
+}
+
+/// The size normals and windings are worked out at.
+const REFERENCE: Vec3 = Vec3::splat(6.0);
+
+impl P {
+    fn at(self) -> Vec3 {
+        self.anchor * REFERENCE + self.offset
+    }
+
+    fn moved(self, by: Vec3) -> P {
+        P { anchor: self.anchor, offset: self.offset + by }
+    }
 }
 
 #[derive(Default)]
-pub struct Meshes {
+pub struct Mesh {
     pub vertices: Vec<Vertex>,
-    pub ranges: Vec<Range<u32>>,
+    paint: u32,
+    /// The axis a gauge fills along.
+    axis: usize,
 }
 
-impl Meshes {
-    pub fn build() -> Meshes {
-        let mut meshes = Meshes::default();
-        meshes.shape(cuboid);
-        meshes.shape(|mesh| prism(mesh, 28, true));
-        meshes.shape(sphere);
-        meshes.shape(octahedron);
-        meshes.shape(|mesh| prism(mesh, 6, false));
-        meshes
+impl Mesh {
+    pub fn paint(&mut self, paint: u32) -> &mut Mesh {
+        self.paint = paint;
+        self
     }
 
-    fn shape(&mut self, build: impl FnOnce(&mut Meshes)) {
-        let start = self.vertices.len() as u32;
-        build(self);
-        self.ranges.push(start..self.vertices.len() as u32);
+    pub fn along(&mut self, axis: usize) -> &mut Mesh {
+        self.axis = axis;
+        self
     }
 
-    fn triangle(&mut self, corners: [Vec3; 3], smooth: Option<[Vec3; 3]>, edged: f32) {
+    /// A triangle that faces `toward`; `normals` are given for a smooth surface.
+    fn triangle(&mut self, corners: [(P, f32); 3], toward: Vec3, normals: Option<[Vec3; 3]>) {
         let [a, mut b, mut c] = corners;
-        let mut normals = smooth;
-        let mut face = (b - a).cross(c - a);
+        let mut normals = normals;
+        let mut face = (b.0.at() - a.0.at()).cross(c.0.at() - a.0.at());
         if face.length_squared() < 1e-12 {
             return;
         }
-        if face.dot(a + b + c) < 0.0 {
+        if face.dot(toward) < 0.0 {
             (b, c) = (c, b);
             face = -face;
             normals = normals.map(|[first, second, third]| [first, third, second]);
         }
-        let flat = face.normalize();
-        let normals = normals.unwrap_or([flat; 3]);
-        for (position, normal) in [a, b, c].into_iter().zip(normals) {
-            self.vertices.push(Vertex { position: position.into(), normal: normal.into(), edged });
+        let normals = normals.unwrap_or([face.normalize(); 3]);
+        for ((point, along), normal) in [a, b, c].into_iter().zip(normals) {
+            self.vertices.push(Vertex {
+                anchor: point.anchor.into(),
+                offset: point.offset.into(),
+                normal: normal.into(),
+                along: [along, 0.0],
+                paint: self.paint,
+            });
         }
     }
 
-    fn quad(&mut self, corners: [Vec3; 4], smooth: Option<[Vec3; 4]>, edged: f32) {
+    fn quad(&mut self, corners: [(P, f32); 4], toward: Vec3, normals: Option<[Vec3; 4]>) {
         let [a, b, c, d] = corners;
-        self.triangle([a, b, c], smooth.map(|[na, nb, nc, _]| [na, nb, nc]), edged);
-        self.triangle([a, c, d], smooth.map(|[na, _, nc, nd]| [na, nc, nd]), edged);
+        self.triangle([a, b, c], toward, normals.map(|[na, nb, nc, _]| [na, nb, nc]));
+        self.triangle([a, c, d], toward, normals.map(|[na, _, nc, nd]| [na, nc, nd]));
     }
-}
 
-fn cuboid(mesh: &mut Meshes) {
-    for (normal, across, up) in [
-        (Vec3::X, Vec3::Y, Vec3::Z),
-        (Vec3::NEG_X, Vec3::Y, Vec3::Z),
-        (Vec3::Y, Vec3::Z, Vec3::X),
-        (Vec3::NEG_Y, Vec3::Z, Vec3::X),
-        (Vec3::Z, Vec3::X, Vec3::Y),
-        (Vec3::NEG_Z, Vec3::X, Vec3::Y),
-    ] {
-        let corner = |x: f32, y: f32| (normal + across * x + up * y) * 0.5;
-        mesh.quad([corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)], None, 1.0);
-    }
-}
-
-fn prism(mesh: &mut Meshes, sides: usize, round: bool) {
-    let rim = |side: usize, y: f32| {
-        let angle = side as f32 / sides as f32 * TAU;
-        Vec3::new(angle.cos() * 0.5, y, angle.sin() * 0.5)
-    };
-    let outward = |side: usize| rim(side, 0.0).normalize();
-    for side in 0..sides {
-        let next = (side + 1) % sides;
-        let smooth = round.then(|| [outward(side), outward(next), outward(next), outward(side)]);
-        mesh.quad([rim(side, -0.5), rim(next, -0.5), rim(next, 0.5), rim(side, 0.5)], smooth, 0.0);
-        for y in [-0.5, 0.5] {
-            mesh.triangle([Vec3::Y * y, rim(side, y), rim(next, y)], None, 0.0);
-        }
-    }
-}
-
-fn sphere(mesh: &mut Meshes) {
-    let (rings, sides) = (14, 28);
-    let point = |ring: usize, side: usize| {
-        let (tilt, turn) = (ring as f32 / rings as f32 * PI, side as f32 / sides as f32 * TAU);
-        Vec3::new(tilt.sin() * turn.cos(), tilt.cos(), tilt.sin() * turn.sin()) * 0.5
-    };
-    for ring in 0..rings {
-        for side in 0..sides {
-            let corners = [point(ring, side), point(ring, side + 1), point(ring + 1, side + 1), point(ring + 1, side)];
-            mesh.quad(corners, Some(corners.map(|corner| corner.normalize())), 0.0);
-        }
-    }
-}
-
-fn octahedron(mesh: &mut Meshes) {
-    for x in [-0.5, 0.5] {
-        for y in [-0.5, 0.5] {
-            for z in [-0.5, 0.5] {
-                mesh.triangle([Vec3::X * x, Vec3::Y * y, Vec3::Z * z], None, 0.0);
+    /// A box with square edges between two points, given in either order.
+    pub fn slab(&mut self, one: P, other: P) -> &mut Mesh {
+        let (low, high) = ordered(one, other);
+        let filled = self.axis;
+        let corner = |pick: [usize; 3]| {
+            let part = |axis: usize, of: fn(P) -> Vec3| [of(low)[axis], of(high)[axis]][pick[axis]];
+            let point = P {
+                anchor: Vec3::new(part(0, |p| p.anchor), part(1, |p| p.anchor), part(2, |p| p.anchor)),
+                offset: Vec3::new(part(0, |p| p.offset), part(1, |p| p.offset), part(2, |p| p.offset)),
+            };
+            (point, pick[filled] as f32)
+        };
+        for axis in 0..3 {
+            let (second, third) = ((axis + 1) % 3, (axis + 2) % 3);
+            for side in 0..2 {
+                let at = |one: usize, other: usize| {
+                    let mut pick = [0; 3];
+                    (pick[axis], pick[second], pick[third]) = (side, one, other);
+                    pick
+                };
+                let corners = [at(0, 0), at(1, 0), at(1, 1), at(0, 1)].map(corner);
+                let mut toward = Vec3::ZERO;
+                toward[axis] = if side == 0 { -1.0 } else { 1.0 };
+                self.quad(corners, toward, None);
             }
         }
+        self
     }
+
+    /// A box whose edges are cut off by `cut` units, so that every edge catches the light.
+    pub fn bevel(&mut self, one: P, other: P, cut: f32) -> &mut Mesh {
+        let (low, high) = ordered(one, other);
+        let filled = self.axis;
+        let sign = |pick: usize| if pick == 0 { -1.0 } else { 1.0 };
+        // The corner `pick` as it lies on the face across `axis`: moved inward along the other two.
+        let on = |pick: [usize; 3], axis: usize| {
+            let part = |at: usize, of: fn(P) -> Vec3| [of(low)[at], of(high)[at]][pick[at]];
+            let mut point = P {
+                anchor: Vec3::new(part(0, |p| p.anchor), part(1, |p| p.anchor), part(2, |p| p.anchor)),
+                offset: Vec3::new(part(0, |p| p.offset), part(1, |p| p.offset), part(2, |p| p.offset)),
+            };
+            for other in (0..3).filter(|&other| other != axis) {
+                point.offset[other] -= sign(pick[other]) * cut;
+            }
+            (point, pick[filled] as f32)
+        };
+        let picks = |fixed: &[(usize, usize)]| {
+            let mut found = Vec::new();
+            for bits in 0..8usize {
+                let pick = [bits & 1, (bits >> 1) & 1, (bits >> 2) & 1];
+                if fixed.iter().all(|&(axis, side)| pick[axis] == side) {
+                    found.push(pick);
+                }
+            }
+            found
+        };
+        for axis in 0..3 {
+            for side in 0..2 {
+                let around = picks(&[(axis, side)]);
+                let corners = [around[0], around[1], around[3], around[2]].map(|pick| on(pick, axis));
+                let mut toward = Vec3::ZERO;
+                toward[axis] = sign(side);
+                self.quad(corners, toward, None);
+            }
+        }
+        for (first, second) in [(0, 1), (1, 2), (0, 2)] {
+            for bits in 0..4usize {
+                let sides = [(first, bits & 1), (second, bits >> 1)];
+                let ends = picks(&sides);
+                let corners = [on(ends[0], first), on(ends[1], first), on(ends[1], second), on(ends[0], second)];
+                let mut toward = Vec3::ZERO;
+                (toward[first], toward[second]) = (sign(sides[0].1), sign(sides[1].1));
+                self.quad(corners, toward, None);
+            }
+        }
+        for pick in picks(&[]) {
+            let toward = Vec3::new(sign(pick[0]), sign(pick[1]), sign(pick[2]));
+            self.triangle([on(pick, 0), on(pick, 1), on(pick, 2)], toward, None);
+        }
+        self
+    }
+
+    /// A round bar between two points, `radius` units thick.
+    pub fn rod(&mut self, start: P, end: P, radius: f32, sides: usize) -> &mut Mesh {
+        let axis = (end.at() - start.at()).normalize();
+        let aside = axis.any_orthonormal_vector();
+        let across = axis.cross(aside);
+        let spoke = |side: usize| {
+            let (sin, cos) = (side as f32 / sides as f32 * TAU).sin_cos();
+            aside * cos + across * sin
+        };
+        for side in 0..sides {
+            let (here, next) = (spoke(side), spoke(side + 1));
+            let rim = |point: P, out: Vec3| (point.moved(out * radius), 0.0);
+            let corners = [rim(start, here), rim(start, next), rim(end, next), rim(end, here)];
+            self.quad(corners, here + next, Some([here, next, next, here]));
+            self.triangle([(start, 0.0), rim(start, here), rim(start, next)], -axis, None);
+            self.triangle([(end, 0.0), rim(end, here), rim(end, next)], axis, None);
+        }
+        self
+    }
+
+    /// The wall between two rings.
+    pub fn band(&mut self, low: &[P], high: &[P], smooth: bool) -> &mut Mesh {
+        let out = |point: P| Vec3::new(point.anchor.x, 0.0, point.anchor.z).normalize();
+        for side in 0..low.len() {
+            let next = (side + 1) % low.len();
+            let corners = [low[side], low[next], high[next], high[side]];
+            let normals = smooth.then(|| corners.map(out));
+            self.quad(corners.map(|corner| (corner, 0.0)), out(low[side]) + out(low[next]), normals);
+        }
+        self
+    }
+
+    /// The flat end of a ring.
+    pub fn cap(&mut self, ring: &[P], up: bool) -> &mut Mesh {
+        let sum = ring.iter().fold((Vec3::ZERO, Vec3::ZERO), |sum, point| (sum.0 + point.anchor, sum.1 + point.offset));
+        let middle = P { anchor: sum.0 / ring.len() as f32, offset: sum.1 / ring.len() as f32 };
+        for side in 0..ring.len() {
+            let corners = [middle, ring[side], ring[(side + 1) % ring.len()]];
+            self.triangle(corners.map(|corner| (corner, 0.0)), if up { Vec3::Y } else { Vec3::NEG_Y }, None);
+        }
+        self
+    }
+
+    /// A ball that fills the box.
+    pub fn ball(&mut self) -> &mut Mesh {
+        let (rings, sides) = (16, 32);
+        let point = |ring: usize, side: usize| {
+            let (tilt, turn) = (ring as f32 / rings as f32 * PI, side as f32 / sides as f32 * TAU);
+            Vec3::new(tilt.sin() * turn.cos(), tilt.cos(), tilt.sin() * turn.sin()) * 0.5
+        };
+        for ring in 0..rings {
+            for side in 0..sides {
+                let corners =
+                    [point(ring, side), point(ring, side + 1), point(ring + 1, side + 1), point(ring + 1, side)];
+                let middle = corners.iter().sum::<Vec3>();
+                let placed = corners.map(|corner| (P { anchor: corner, offset: Vec3::ZERO }, 0.0));
+                self.quad(placed, middle, Some(corners.map(|corner| corner.normalize())));
+            }
+        }
+        self
+    }
+
+    /// Eight faces, a point on each axis.
+    pub fn gem(&mut self) -> &mut Mesh {
+        for x in [-0.5, 0.5] {
+            for y in [-0.5, 0.5] {
+                for z in [-0.5, 0.5] {
+                    let corners = [Vec3::X * x, Vec3::Y * y, Vec3::Z * z];
+                    let placed = corners.map(|corner| (P { anchor: corner, offset: Vec3::ZERO }, 0.0));
+                    self.triangle(placed, Vec3::new(x, y, z), None);
+                }
+            }
+        }
+        self
+    }
+}
+
+/// Two opposite corners of a box as its low corner and its high corner.
+fn ordered(one: P, other: P) -> (P, P) {
+    let (first, second) = (one.at(), other.at());
+    let corner = |low: bool| {
+        let mut point = one;
+        for axis in 0..3 {
+            if (first[axis] <= second[axis]) != low {
+                (point.anchor[axis], point.offset[axis]) = (other.anchor[axis], other.offset[axis]);
+            }
+        }
+        point
+    };
+    (corner(true), corner(false))
+}
+
+/// A ring of points around the upright axis: at height `anchor` of the box plus `lift` units, on the
+/// rim of the box moved outward by `out` units.
+pub fn ring(sides: usize, anchor: f32, lift: f32, out: f32) -> Vec<P> {
+    (0..sides)
+        .map(|side| {
+            let (sin, cos) = (side as f32 / sides as f32 * TAU).sin_cos();
+            P { anchor: Vec3::new(cos * 0.5, anchor, sin * 0.5), offset: Vec3::new(cos * out, lift, sin * out) }
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shapes::{MESHES, Shapes};
 
     #[test]
-    fn every_shape_is_closed_fits_the_unit_cube_and_faces_outward() {
-        let meshes = Meshes::build();
-        assert_eq!(meshes.ranges.len(), 5);
-        for range in &meshes.ranges {
-            let vertices = &meshes.vertices[range.start as usize..range.end as usize];
-            assert!(vertices.len() >= 24 && vertices.len().is_multiple_of(3));
-            for triangle in vertices.chunks(3) {
-                let [a, b, c] = [0, 1, 2].map(|at| Vec3::from(triangle[at].position));
-                assert!((b - a).cross(c - a).dot(a + b + c) > 0.0);
-                for vertex in triangle {
-                    assert!(Vec3::from(vertex.position).abs().max_element() <= 0.5 + 1e-5);
-                    assert!((Vec3::from(vertex.normal).length() - 1.0).abs() < 1e-4);
-                    assert!(Vec3::from(vertex.normal).dot((b - a).cross(c - a)) > 0.0);
+    fn every_shape_faces_outward_at_any_size_and_keeps_to_its_box() {
+        let shapes = Shapes::build();
+        for mesh in 0..MESHES {
+            let range = shapes.range(mesh);
+            let vertices = &shapes.vertices[range.start as usize..range.end as usize];
+            assert!(
+                vertices.len() >= 24 && vertices.len().is_multiple_of(3),
+                "mesh {mesh}: {} vertices",
+                vertices.len()
+            );
+            for (size, unit) in
+                [(Vec3::splat(6.0), 1.0), (Vec3::new(9.0, 3.0, 5.0), 0.5), (Vec3::new(2.0, 7.0, 3.0), 0.3)]
+            {
+                for triangle in vertices.chunks(3) {
+                    let [a, b, c] = [0, 1, 2].map(|at| triangle[at].at(size, unit));
+                    let face = (b - a).cross(c - a);
+                    for vertex in triangle {
+                        let stretched = vertex.paint & paint::SCALED != 0;
+                        let normal = Vec3::from(vertex.normal) / if stretched { size } else { Vec3::ONE };
+                        assert!(
+                            (Vec3::from(vertex.normal).length() - 1.0).abs() < 1e-3,
+                            "mesh {mesh}: a normal is not of length one"
+                        );
+                        assert!(normal.dot(face) > 0.0, "mesh {mesh}: a face looks inward at size {size}");
+                        let reach = vertex.at(size, unit).abs() - size / 2.0;
+                        assert!(reach.max_element() <= 0.65 * unit, "mesh {mesh}: a point is {reach} outside its box");
+                    }
                 }
             }
         }
-        assert_eq!(meshes.ranges[0].len(), 36);
+    }
+
+    #[test]
+    fn a_detail_keeps_its_size_when_the_thing_is_stretched() {
+        let mut mesh = Mesh::default();
+        mesh.slab(p([-0.5, -0.5, -0.5], [0.0; 3]), p([-0.5, 0.5, -0.5], [0.1, 0.0, 0.1]));
+        let wide = |size: Vec3| {
+            let across: Vec<f32> = mesh.vertices.iter().map(|vertex| vertex.at(size, 2.0).x).collect();
+            across.iter().copied().fold(f32::MIN, f32::max) - across.iter().copied().fold(f32::MAX, f32::min)
+        };
+        assert!((wide(Vec3::new(4.0, 4.0, 4.0)) - 0.2).abs() < 1e-5);
+        assert!((wide(Vec3::new(40.0, 9.0, 4.0)) - 0.2).abs() < 1e-5, "a post is as thick in a wide rack");
+        let tall =
+            mesh.vertices.iter().map(|vertex| vertex.at(Vec3::new(4.0, 9.0, 4.0), 2.0).y).fold(f32::MIN, f32::max);
+        assert_eq!(tall, 4.5, "and as tall as the rack");
+    }
+
+    #[test]
+    fn a_gauge_runs_from_nothing_to_full_along_its_axis() {
+        let mut mesh = Mesh::default();
+        mesh.along(1).slab(p([0.0, -0.5, 0.0], [0.0; 3]), p([0.0, 0.5, 0.0], [0.1, 0.0, 0.1]));
+        for vertex in &mesh.vertices {
+            assert_eq!(vertex.along[0], if vertex.anchor[1] < 0.0 { 0.0 } else { 1.0 });
+        }
     }
 }

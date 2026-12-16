@@ -60,7 +60,7 @@ pub fn shoot(sources: Vec<Box<dyn Source>>, shot: &Shot) -> Result<(), String> {
         }
     }
     if shot.turn.is_some() || shot.tilt.is_some() {
-        let (turn, tilt) = (shot.turn.unwrap_or(34.0), shot.tilt.unwrap_or(41.0));
+        let (turn, tilt) = (shot.turn.unwrap_or(29.0), shot.tilt.unwrap_or(32.0));
         app.camera.turn_to(turn.to_radians(), tilt.to_radians());
     }
     app.camera.zoom(1.0 / shot.zoom.max(0.01), None);
