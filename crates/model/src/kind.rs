@@ -26,6 +26,20 @@ pub enum Shape {
     Hub,
     /// A gate: two posts and a lintel, lit inside.
     Gate,
+    /// A piece of ground inside a low wall: a network one must be let into.
+    Plot,
+    /// A piece of open ground with a marked edge: a network anyone stands on.
+    Plaza,
+    /// A keep with battlements: the one guarded way in.
+    Tower,
+    /// A globe on a stand: somewhere out in the world.
+    Globe,
+    /// Three discs, one on the other: a store of data.
+    Drum,
+    /// A laptop, open: a person's own machine.
+    Laptop,
+    /// A cloud: something somebody else runs.
+    Cloud,
 }
 
 /// The room a shape keeps around what stands inside it, each as a part of the kind's smallest side.
@@ -39,10 +53,12 @@ pub struct Fit {
     pub head: f32,
     /// The room in front of its children, for a name on the floor.
     pub apron: f32,
+    /// How far apart its children stand, as a multiple of the usual gap.
+    pub apart: f32,
 }
 
 impl Shape {
-    pub const ALL: [Shape; 13] = [
+    pub const ALL: [Shape; 20] = [
         Shape::Box,
         Shape::Cylinder,
         Shape::Sphere,
@@ -56,15 +72,30 @@ impl Shape {
         Shape::Hall,
         Shape::Hub,
         Shape::Gate,
+        Shape::Plot,
+        Shape::Plaza,
+        Shape::Tower,
+        Shape::Globe,
+        Shape::Drum,
+        Shape::Laptop,
+        Shape::Cloud,
     ];
+
+    /// Whether the shape is a piece of ground that marks off a network: what is inside it is in one
+    /// zone, and a link that leaves it crosses a boundary.
+    pub const fn bounds(self) -> bool {
+        matches!(self, Shape::Plot | Shape::Plaza)
+    }
 
     /// The shapes whose open form spans their whole box (a frame, a tray, a floor with a border).
     /// The others are drawn open as a plain floor under their children.
     pub const fn fit(self) -> Option<Fit> {
         match self {
-            Shape::Rack => Some(Fit { floor: 0.06, rim: 0.1, head: 0.46, apron: 0.0 }),
-            Shape::Unit => Some(Fit { floor: 0.07, rim: 0.07, head: 0.34, apron: 0.0 }),
-            Shape::Hall => Some(Fit { floor: 0.5, rim: 3.0, head: 0.0, apron: 3.6 }),
+            Shape::Rack => Some(Fit { floor: 0.06, rim: 0.1, head: 0.46, apron: 0.0, apart: 1.0 }),
+            Shape::Unit => Some(Fit { floor: 0.07, rim: 0.07, head: 0.34, apron: 0.0, apart: 1.0 }),
+            Shape::Hall => Some(Fit { floor: 0.5, rim: 3.0, head: 0.0, apron: 3.6, apart: 1.0 }),
+            Shape::Plot => Some(Fit { floor: 0.5, rim: 4.5, head: 0.0, apron: 6.0, apart: 4.0 }),
+            Shape::Plaza => Some(Fit { floor: 0.5, rim: 3.5, head: 0.0, apron: 6.0, apart: 4.0 }),
             _ => None,
         }
     }
@@ -77,6 +108,21 @@ impl Shape {
             _ => [0.0, 0.5, 0.0],
         }
     }
+}
+
+/// How the links of a kind are drawn. A relation's kind is looked up like any other kind.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Line {
+    /// A thin quiet thread, lit when one of its ends is chosen.
+    #[default]
+    Thread,
+    /// A cable in the kind's colour, always drawn.
+    Cable,
+    /// A thick pipe with something flowing in it: a connection between networks.
+    Pipe,
+    /// A dashed pipe: a tunnel through a network that is not one's own.
+    Tunnel,
 }
 
 /// How a kind sets out what is inside it.
@@ -99,6 +145,8 @@ pub struct Kind {
     pub shape: Shape,
     #[serde(default)]
     pub arrange: Arrange,
+    #[serde(default)]
+    pub line: Line,
     #[serde(default = "unit")]
     pub size: [f32; 3],
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -125,6 +173,7 @@ impl Kind {
             name,
             shape: Shape::Box,
             arrange: Arrange::Floor,
+            line: Line::Thread,
             size: [1.0; 3],
             color: None,
             group_by: None,
@@ -145,6 +194,11 @@ impl Kind {
 
     pub fn arrange(mut self, arrange: Arrange) -> Self {
         self.arrange = arrange;
+        self
+    }
+
+    pub fn line(mut self, line: Line) -> Self {
+        self.line = line;
         self
     }
 
