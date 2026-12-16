@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+diorama-feed.workspace = true
 diorama-kube.workspace = true
 diorama-layout.workspace = true
 diorama-model.workspace = true

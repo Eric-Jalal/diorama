@@ -6,6 +6,7 @@ mod shot;
 mod stage;
 mod window;
 
+use diorama_feed::{Lines, Pipe};
 use diorama_kube::{Cluster, Options, Sim};
 use diorama_model::{Delta, Source, World};
 use feeds::Feeds;
@@ -29,6 +30,10 @@ diorama: a cluster mapped into space
     --namespace NAME           only this namespace
                                diorama only reads: get, list, watch and logs
 
+  --file FILE.jsonl            a world written down as lines of JSON; read again whenever the file changes
+  --feed COMMAND               a program that writes such lines as its world changes, and may be asked for details
+                               both may be given more than once, and beside --kube
+
   --dump SECONDS               print the world as lines of JSON after watching this long, and stop
 
   --shot FILE.png              draw one frame to a file instead of opening a window
@@ -40,6 +45,7 @@ diorama: a cluster mapped into space
     --search TEXT              leave the search open with this typed
     --turn DEG --tilt DEG      where the camera stands (34, 41)
     --zoom X                   how much closer than the whole view (1)
+    --wait SECONDS             give slow sources this long first (0)
 ";
 
 struct Plan {
@@ -47,6 +53,8 @@ struct Plan {
     seed: u64,
     warm: usize,
     clusters: Vec<String>,
+    files: Vec<PathBuf>,
+    feeds: Vec<String>,
     kubeconfig: Option<PathBuf>,
     namespace: Option<String>,
     dump: Option<f32>,
@@ -55,14 +63,21 @@ struct Plan {
 
 impl Plan {
     fn sources(&self) -> Vec<Box<dyn Source>> {
-        if self.clusters.is_empty() {
+        if self.clusters.is_empty() && self.files.is_empty() && self.feeds.is_empty() {
             return vec![Box::new(Sim::new("demo", self.nodes, self.seed).warmed(self.warm))];
         }
         let cluster = |context: &String| -> Box<dyn Source> {
             let (kubeconfig, namespace) = (self.kubeconfig.clone(), self.namespace.clone());
             Box::new(Cluster::new(Options { context: context.clone(), kubeconfig, namespace }))
         };
-        self.clusters.iter().map(cluster).collect()
+        let file = |path: &PathBuf| -> Box<dyn Source> { Box::new(Lines::new(path)) };
+        let feed = |command: &String| -> Box<dyn Source> { Box::new(Pipe::new(command)) };
+        self.clusters
+            .iter()
+            .map(cluster)
+            .chain(self.files.iter().map(file))
+            .chain(self.feeds.iter().map(feed))
+            .collect()
     }
 }
 
@@ -103,6 +118,8 @@ fn plan(mut words: impl Iterator<Item = String>) -> Result<Option<Plan>, String>
         seed: 7,
         warm: 0,
         clusters: Vec::new(),
+        files: Vec::new(),
+        feeds: Vec::new(),
         kubeconfig: None,
         namespace: None,
         dump: None,
@@ -117,6 +134,8 @@ fn plan(mut words: impl Iterator<Item = String>) -> Result<Option<Plan>, String>
             "--seed" => plan.seed = number(&word, words.next())?,
             "--warm" => plan.warm = number(&word, words.next())?,
             "--kube" => plan.clusters.push(number(&word, words.next())?),
+            "--file" => plan.files.push(number::<String>(&word, words.next())?.into()),
+            "--feed" => plan.feeds.push(number(&word, words.next())?),
             "--kubeconfig" => plan.kubeconfig = Some(number::<String>(&word, words.next())?.into()),
             "--namespace" => plan.namespace = Some(number(&word, words.next())?),
             "--dump" => plan.dump = Some(number(&word, words.next())?),
@@ -139,6 +158,7 @@ fn plan(mut words: impl Iterator<Item = String>) -> Result<Option<Plan>, String>
             "--turn" => shot.turn = Some(number(&word, words.next())?),
             "--tilt" => shot.tilt = Some(number(&word, words.next())?),
             "--zoom" => shot.zoom = number(&word, words.next())?,
+            "--wait" => shot.wait = number(&word, words.next())?,
             other => return Err(format!("{other} is not something diorama knows; try --help")),
         }
     }
@@ -199,6 +219,15 @@ mod tests {
         let names: Vec<String> = plan.sources().iter().map(|source| source.name()).collect();
         assert_eq!(names, ["prod", "staging"]);
         assert_eq!(super::plan(words("--kube")).err().unwrap(), "--kube needs a value");
+    }
+
+    #[test]
+    fn files_and_programs_are_sources_too() {
+        let line =
+            ["--file", "examples/bastion/access.jsonl", "--feed", "python3 examples/docker/feed.py", "--kube", "prod"];
+        let plan = plan(line.into_iter().map(String::from)).unwrap().unwrap();
+        let names: Vec<String> = plan.sources().iter().map(|source| source.name()).collect();
+        assert_eq!(names, ["prod", "access.jsonl", "feed.py"]);
     }
 
     #[test]
