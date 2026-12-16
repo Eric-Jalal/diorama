@@ -16,7 +16,7 @@ const SPACE: &str = "namespace";
 pub fn kinds() -> Vec<Delta> {
     [
         Kind::new(CLUSTER).size(12.0, 0.4, 12.0).color(0x252A33).open_at(0.02),
-        Kind::new(NODE).size(4.0, 0.5, 4.0).color(0x3A4252).order(1),
+        Kind::new(NODE).size(4.0, 0.5, 4.0).color(0x3A4252).order(1).open_at(0.045),
         Kind::new(PENDING).size(3.0, 0.3, 3.0).color(0x4A3F26),
         Kind::new(POD).size(1.3, 1.1, 1.3).group_by(SPACE),
         Kind::new(CONTAINER).group_by(SPACE),

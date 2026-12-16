@@ -120,6 +120,7 @@ pub struct Sim {
     pods: BTreeMap<Key, Pod>,
     due: Vec<(u64, Due)>,
     sets: Vec<String>,
+    warm: usize,
 }
 
 impl Sim {
@@ -144,7 +145,13 @@ impl Sim {
             pods: BTreeMap::new(),
             due: Vec::new(),
             sets,
+            warm: 0,
         }
+    }
+
+    pub fn warmed(mut self, steps: usize) -> Sim {
+        self.warm = steps;
+        self
     }
 
     pub fn every(mut self, period: Duration) -> Sim {
@@ -469,7 +476,11 @@ impl Source for Sim {
 
     fn run(mut self: Box<Self>, port: Port) {
         let name = Source::name(&*self);
-        if !port.state(&name, SourceState::Live) || !port.send(self.start()) {
+        let mut world = self.start();
+        for _ in 0..self.warm {
+            world.extend(self.step());
+        }
+        if !port.state(&name, SourceState::Live) || !port.send(world) {
             return;
         }
         let mut next = Instant::now() + self.period;
