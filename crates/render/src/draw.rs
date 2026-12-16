@@ -1,3 +1,4 @@
+use crate::Script;
 use crate::shapes::{MESHES, mesh_of};
 use bytemuck::{Pod, Zeroable};
 use diorama_model::Shape;
@@ -51,6 +52,46 @@ pub struct Line {
     pub spare: f32,
 }
 
+/// One quad in the world: a letter, or a plate with round corners behind letters.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct Label {
+    pub corner: [f32; 3],
+    pub wide: f32,
+    pub right: [f32; 3],
+    pub tall: f32,
+    pub up: [f32; 3],
+    /// The radius of a plate's corners; below zero, the quad is a letter.
+    pub round: f32,
+    pub window: [f32; 4],
+    pub color: [f32; 4],
+}
+
+/// A rectangle in the world to write on: its lower left corner, and which way is right and up.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Board {
+    pub corner: Vec3,
+    pub right: Vec3,
+    pub up: Vec3,
+    pub wide: f32,
+    pub tall: f32,
+}
+
+impl Board {
+    pub fn at(&self, x: f32, y: f32) -> Vec3 {
+        self.corner + self.right * x + self.up * y
+    }
+
+    pub fn middle(&self) -> Vec3 {
+        self.at(self.wide / 2.0, self.tall / 2.0)
+    }
+
+    /// The way the writing faces.
+    pub fn facing(&self) -> Vec3 {
+        self.right.cross(self.up)
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct Quad {
@@ -79,6 +120,7 @@ impl Default for Light {
 /// What is to be drawn: the solids of each mesh, lines, and quads.
 pub struct Frame {
     pub solids: Vec<Vec<Solid>>,
+    pub labels: Vec<Label>,
     pub lines: Vec<Line>,
     pub quads: Vec<Quad>,
     pub light: Light,
@@ -86,7 +128,13 @@ pub struct Frame {
 
 impl Default for Frame {
     fn default() -> Self {
-        Frame { solids: vec![Vec::new(); MESHES], lines: Vec::new(), quads: Vec::new(), light: Light::default() }
+        Frame {
+            solids: vec![Vec::new(); MESHES],
+            labels: Vec::new(),
+            lines: Vec::new(),
+            quads: Vec::new(),
+            light: Light::default(),
+        }
     }
 }
 
@@ -96,7 +144,54 @@ impl Frame {
         self.solids[mesh_of(shape, open)].push(solid);
     }
 
+    /// A plate on a board. `area` is its left, its bottom, its width and its height on the board.
+    pub fn plate(&mut self, board: &Board, area: [f32; 4], round: f32, color: [f32; 4]) {
+        self.labels.push(Label {
+            corner: board.at(area[0], area[1]).into(),
+            wide: area[2],
+            right: board.right.into(),
+            tall: area[3],
+            up: board.up.into(),
+            round: round.max(0.0),
+            window: [0.0; 4],
+            color,
+        });
+    }
+
+    /// Writes on a board, the pen starting on the baseline at `x`, `y`, each em `em` long. Returns
+    /// where the pen ends.
+    #[allow(clippy::too_many_arguments)]
+    pub fn write(
+        &mut self,
+        script: &Script,
+        board: &Board,
+        x: f32,
+        y: f32,
+        em: f32,
+        text: &str,
+        color: [f32; 4],
+    ) -> f32 {
+        let mut pen = x;
+        for letter in text.chars() {
+            if let Some(found) = script.letter(letter) {
+                self.labels.push(Label {
+                    corner: board.at(pen + found.low[0] * em, y + found.low[1] * em).into(),
+                    wide: found.size[0] * em,
+                    right: board.right.into(),
+                    tall: found.size[1] * em,
+                    up: board.up.into(),
+                    round: -1.0,
+                    window: found.window,
+                    color,
+                });
+            }
+            pen += script.advance(letter) * em;
+        }
+        pen
+    }
+
     pub fn clear(&mut self) {
+        self.labels.clear();
         self.solids.iter_mut().for_each(Vec::clear);
         self.lines.clear();
         self.quads.clear();
@@ -291,6 +386,29 @@ mod tests {
         assert!(frame.lines[7].end[1] > 1.9);
         frame.clear();
         assert!(frame.lines.is_empty());
+    }
+
+    #[test]
+    fn writing_on_a_board_is_a_quad_a_letter_along_its_baseline() {
+        let script = crate::Field::build().script;
+        let board = Board { corner: Vec3::new(1.0, 2.0, 3.0), right: Vec3::X, up: Vec3::Y, wide: 4.0, tall: 1.0 };
+        assert_eq!((board.middle(), board.facing()), (Vec3::new(3.0, 2.5, 3.0), Vec3::Z));
+        let mut frame = Frame::default();
+        let end = frame.write(&script, &board, 0.5, 0.25, 0.4, "pod a", [1.0; 4]);
+        assert_eq!(frame.labels.len(), 4, "a space is no quad");
+        assert!((end - 0.5 - script.width("pod a") * 0.4).abs() < 1e-5);
+        assert!(
+            frame
+                .labels
+                .iter()
+                .all(|label| label.round < 0.0 && label.corner[2] == 3.0 && label.right == [1.0, 0.0, 0.0])
+        );
+        assert!(frame.labels.windows(2).all(|pair| pair[1].corner[0] > pair[0].corner[0]));
+        frame.plate(&board, [0.0, 0.0, 4.0, 1.0], 0.2, [0.0, 0.0, 0.0, 0.5]);
+        let plate = frame.labels[4];
+        assert_eq!((plate.corner, plate.wide, plate.tall, plate.round), ([1.0, 2.0, 3.0], 4.0, 1.0, 0.2));
+        frame.clear();
+        assert!(frame.labels.is_empty());
     }
 
     #[test]
