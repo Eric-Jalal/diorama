@@ -1,6 +1,6 @@
 use crate::lettering::{Inks, letter, most};
 use diorama_layout::{Item, Layout, Lod, Scene};
-use diorama_model::{Arrange, Key, Status, World};
+use diorama_model::{Arrange, Key, Line as Drawn, Status, World};
 use diorama_render::{Frame, Lies, Line, Painter, Script, Solid, hex, linear, plate};
 
 const CALM: u32 = 0x35D07F;
@@ -338,30 +338,74 @@ impl Stage {
         Some((index, self.socket(index)?))
     }
 
+    /// Whether a link leaves one network for another without being a connection anyone declared:
+    /// its ends stand on different pieces of ground, and its kind says nothing of how it is drawn.
+    fn strays(&self, from: usize, to: usize, wire: usize) -> bool {
+        self.layout.wire(wire).line == Drawn::Thread && self.layout.item(from).zone != self.layout.item(to).zone
+    }
+
+    /// How many links stray across a boundary.
+    pub fn stray(&self) -> usize {
+        self.layout.links().iter().filter(|&&(from, to, wire)| self.strays(from, to, wire)).count()
+    }
+
     fn lines(&self, frame: &mut Frame, sight: &Sight) {
-        if self.edges == Edges::Hidden {
-            return;
-        }
         let quiet = faded(hex(0x8C9AB5), 0.22);
         let bright = faded(hex(0xDDFD02).map(|part| part * 2.4), 0.95);
+        let alarm = faded(hex(0xFF5A1F).map(|part| part * 2.6), 0.97);
         let mut drawn = HashSet::new();
         let mut lit = Vec::new();
         for edge in &self.scene.edges {
             let chosen = [edge.from, edge.to]
                 .iter()
                 .any(|&end| self.within(end, &self.selected) || self.within(end, &self.hovered));
-            if chosen {
-                if let (Some(start), Some(end)) = (self.socket(edge.from), self.socket(edge.to)) {
-                    lit.push((start, end, edge.count));
+            let wire = self.layout.wire(edge.wire);
+            let ends = || Some((self.socket(edge.from)?, self.socket(edge.to)?));
+            let color = |fade: f32| {
+                let own = wire.color.map_or(hex(0x9FB0CC), linear);
+                faded(own.map(|part| part * if chosen { 2.6 } else { 1.5 }), fade)
+            };
+            match wire.line {
+                Drawn::Thread if self.strays(edge.from, edge.to, edge.wire) => {
+                    if let Some((start, end)) = ends() {
+                        let dash = 0.03 * ((start.0 + end.0) / 2.0).distance(sight.eye);
+                        let width = 3.4 * sight.scale;
+                        let style = Line { color: alarm, width, dash, speed: dash * 0.8, ..Default::default() };
+                        Stage::cable(frame, start, end, style);
+                    }
                 }
-            } else if self.edges == Edges::All {
-                let (Some((from, start)), Some((to, end))) = (self.feed(edge.from), self.feed(edge.to)) else {
-                    continue;
-                };
-                if from != to && drawn.insert((from, to)) {
-                    let style = Line { color: quiet, width: 1.2 * sight.scale, ..Default::default() };
-                    Stage::cable(frame, start, end, style);
+                Drawn::Thread if chosen => lit.extend(ends().map(|(start, end)| (start, end, edge.count))),
+                Drawn::Thread if self.edges == Edges::All => {
+                    let (Some((from, start)), Some((to, end))) = (self.feed(edge.from), self.feed(edge.to)) else {
+                        continue;
+                    };
+                    if from != to && drawn.insert((from, to)) {
+                        let style = Line { color: quiet, width: 1.2 * sight.scale, ..Default::default() };
+                        Stage::cable(frame, start, end, style);
+                    }
                 }
+                Drawn::Thread => {}
+                Drawn::Cable if self.edges != Edges::Hidden => {
+                    if let Some((start, end)) = ends() {
+                        let width = if chosen { 3.0 } else { 1.8 } * sight.scale;
+                        Stage::cable(frame, start, end, Line { color: color(0.85), width, ..Default::default() });
+                    }
+                }
+                Drawn::Pipe | Drawn::Tunnel if self.edges != Edges::Hidden => {
+                    if let Some((start, end)) = ends() {
+                        let tunnel = wire.line == Drawn::Tunnel;
+                        let style = Line {
+                            color: color(0.95),
+                            width: if tunnel { 0.3 } else { 0.42 },
+                            dash: if tunnel { 0.9 } else { 3.2 },
+                            speed: if tunnel { 0.5 } else { 2.6 },
+                            form: if tunnel { 2.0 } else { 1.0 },
+                            ..Default::default()
+                        };
+                        Stage::cable(frame, start, end, style);
+                    }
+                }
+                _ => {}
             }
         }
         for (start, end, count) in lit {
@@ -375,7 +419,13 @@ impl Stage {
     /// A cable hangs from what is above it and comes a short way out of a face before it turns.
     fn cable(frame: &mut Frame, start: (Vec3, Vec3), end: (Vec3, Vec3), style: Line) {
         let apart = start.0.distance(end.0);
-        let slack = |way: Vec3| if way.y.abs() > 0.5 { 0.35 * apart + 0.15 } else { (0.1 * apart).clamp(0.25, 0.8) };
+        let slack = |way: Vec3| {
+            if way.y.abs() > 0.5 {
+                (0.3 * apart + 0.15).min(0.12 * apart + 2.2)
+            } else {
+                (0.1 * apart).clamp(0.25, 0.8)
+            }
+        };
         frame.cable(start.0, start.1 * slack(start.1), end.0, end.1 * slack(end.1), PIECES, style);
     }
 

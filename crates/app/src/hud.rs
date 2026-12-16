@@ -31,7 +31,7 @@ pub struct Hud {
     scroll: f32,
     zones: Vec<([f32; 4], Key)>,
     panels: Vec<[f32; 4]>,
-    tally: (u64, usize, usize),
+    tally: (u64, usize, usize, usize),
 }
 
 fn ink(color: u32, alpha: f32) -> [f32; 4] {
@@ -131,17 +131,31 @@ impl Hud {
     fn title(&mut self, painter: &mut Painter, stage: &Stage, feeds: &Feeds, at: [f32; 2], pad: f32, step: f32) {
         if self.tally.0 != stage.world.revision() || stage.world.revision() == 0 {
             let count = |status| stage.world.entities().filter(|entity| entity.status == status).count();
-            self.tally = (stage.world.revision(), count(Status::Error), count(Status::Warn));
+            self.tally = (stage.world.revision(), count(Status::Error), count(Status::Warn), stage.stray());
         }
+        let told = |state: &SourceState| match state {
+            SourceState::Connecting => ("connecting".to_string(), ink(0x4DA3FF, 1.0)),
+            SourceState::Live => ("live".to_string(), ink(0x38D39F, 1.0)),
+            SourceState::Failed { reason } => (fit(reason, 60), ink(0xFF4433, 1.0)),
+        };
         let mut parts: Vec<(String, [f32; 4])> = vec![("diorama".into(), ink(0xDDFD02, 1.0))];
-        for (name, state) in &feeds.states {
-            let (word, color) = match state {
-                SourceState::Connecting => ("connecting".to_string(), ink(0x4DA3FF, 1.0)),
-                SourceState::Live => ("live".to_string(), ink(0x38D39F, 1.0)),
-                SourceState::Failed { reason } => (fit(reason, 60), ink(0xFF4433, 1.0)),
+        let named: usize = feeds.states.iter().map(|(name, _)| name.chars().count() + 12).sum();
+        if named > 46 {
+            let worst = |state: &&(String, SourceState)| match state.1 {
+                SourceState::Failed { .. } => 0,
+                SourceState::Connecting => 1,
+                SourceState::Live => 2,
             };
-            parts.push((format!("   {name} "), ink(0xECEEF2, 1.0)));
+            let (word, color) =
+                feeds.states.iter().min_by_key(worst).map_or(("".into(), [0.0; 4]), |found| told(&found.1));
+            parts.push((format!("   {} sources ", feeds.states.len()), ink(0xECEEF2, 1.0)));
             parts.push((format!("● {word}"), color));
+        } else {
+            for (name, state) in &feeds.states {
+                let (word, color) = told(state);
+                parts.push((format!("   {name} "), ink(0xECEEF2, 1.0)));
+                parts.push((format!("● {word}"), color));
+            }
         }
         parts.push((format!("   {} things", stage.world.len()), ink(0x9BA3B0, 1.0)));
         if self.tally.1 > 0 {
@@ -149,6 +163,10 @@ impl Hud {
         }
         if self.tally.2 > 0 {
             parts.push((format!("   {} unwell", self.tally.2), ink(0xFFB020, 1.0)));
+        }
+        if self.tally.3 > 0 {
+            let what = if self.tally.3 == 1 { "stray link" } else { "stray links" };
+            parts.push((format!("   {} {what}", self.tally.3), ink(0xFF7A3D, 1.0)));
         }
         let length: f32 = parts.iter().map(|(text, _)| painter.font.width(text, 1.0)).sum();
         let area = [at[0], at[1], length + 2.0 * pad, step + pad];

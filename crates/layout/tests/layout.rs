@@ -1,5 +1,5 @@
 use diorama_layout::{Item, Layout, Lod, Scene};
-use diorama_model::{Arrange, Delta, Entity, Kind, Relation, Shape, Status, World};
+use diorama_model::{Arrange, Delta, Entity, Kind, Line, Relation, Shape, Status, World};
 use glam::Vec3;
 use std::collections::HashSet;
 
@@ -425,4 +425,86 @@ fn a_link_meets_a_unit_on_its_face_and_a_rack_on_its_top() {
     assert_eq!(edge.end, Vec3::new(item.center.x, item.max().y, item.center.z), "the top of the shut rack");
     let service = layout.get("c/svc").unwrap();
     assert!(service.min().y > item.max().y, "the hub hovers over the racks");
+}
+
+/// Two networks and the internet beside them, a host in each.
+fn networks() -> World {
+    let mut world = World::new();
+    world.apply_all([
+        Delta::Kind(Kind::new("internet").shape(Shape::Plaza).size(16.0, 0.5, 16.0)),
+        Delta::Kind(Kind::new("vpc").shape(Shape::Plot).size(20.0, 0.5, 20.0).order(1)),
+        Delta::Kind(Kind::new("subnet").shape(Shape::Plot).size(10.0, 0.3, 10.0)),
+        Delta::Kind(Kind::new("office").shape(Shape::Plot).size(12.0, 0.5, 12.0).order(2)),
+        Delta::Kind(Kind::new("host").size(1.5, 1.5, 1.5)),
+        Delta::Kind(Kind::new("interconnect").line(Line::Pipe).color(0x5599FF)),
+    ]);
+    for (key, kind, parent) in [
+        ("net/internet", "internet", None),
+        ("net/internet/anyone", "host", Some("net/internet")),
+        ("net/prod", "vpc", None),
+        ("net/prod/private", "subnet", Some("net/prod")),
+        ("net/prod/private/a", "host", Some("net/prod/private")),
+        ("net/prod/private/b", "host", Some("net/prod/private")),
+        ("net/dev", "vpc", None),
+        ("net/dev/a", "host", Some("net/dev")),
+        ("net/office", "office", None),
+        ("net/office/laptop", "host", Some("net/office")),
+        ("loose", "host", None),
+    ] {
+        let entity = Entity::new(key, kind);
+        put(&mut world, parent.map_or(entity.clone(), |parent| entity.inside(parent)));
+    }
+    link(&mut world, "net/prod/private/a", "net/prod/private/b");
+    link(&mut world, "net/internet/anyone", "net/prod/private/a");
+    world.apply(Delta::Link(Relation::new("net/prod/private/a", "net/dev/a", "interconnect")));
+    world
+}
+
+#[test]
+fn a_thing_stands_in_the_nearest_network_around_it() {
+    let layout = Layout::build(&networks());
+    let zone = |key: &str| layout.get(key).unwrap().zone.map(|zone| layout.item(zone).key.as_str());
+    assert_eq!(zone("net/prod/private/a"), Some("net/prod/private"), "the subnet, not the network round it");
+    assert_eq!(zone("net/prod/private"), Some("net/prod/private"), "a network is its own");
+    assert_eq!(zone("net/dev/a"), Some("net/dev"));
+    assert_eq!(zone("net/internet/anyone"), Some("net/internet"), "open ground marks off a network too");
+    assert_eq!(zone("loose"), None);
+}
+
+#[test]
+fn a_link_carries_how_its_kind_is_drawn() {
+    let layout = Layout::build(&networks());
+    let drawn = |from: &str, to: &str| {
+        let ends = (layout.find(from).unwrap(), layout.find(to).unwrap());
+        let found = layout.links().iter().find(|link| (link.0, link.1) == ends).unwrap();
+        layout.wire(found.2).clone()
+    };
+    let pipe = drawn("net/prod/private/a", "net/dev/a");
+    assert_eq!((pipe.kind.as_str(), pipe.line), ("interconnect", Line::Pipe));
+    assert!(pipe.color.is_some());
+    let plain = drawn("net/internet/anyone", "net/prod/private/a");
+    assert_eq!((plain.kind.as_str(), plain.line, plain.color), ("routes", Line::Thread, None));
+    let scene = Scene::build(&layout, &everything_open(&layout));
+    assert_eq!(scene.edges.len(), 3);
+    assert!(scene.edges.iter().any(|edge| layout.wire(edge.wire).line == Line::Pipe));
+}
+
+#[test]
+fn networks_of_different_orders_stand_side_by_side_with_their_fronts_in_line() {
+    let layout = Layout::build(&networks());
+    let of = |key: &str| layout.get(key).unwrap();
+    let (internet, prod, dev, office) = (of("net/internet"), of("net/prod"), of("net/dev"), of("net/office"));
+    assert!(internet.max().x < prod.min().x.min(dev.min().x), "the internet stands to the left of the networks");
+    assert!(office.min().x > prod.max().x.max(dev.max().x), "and the office to their right");
+    let front = |block: &[&Item]| block.iter().map(|item| item.max().z).fold(f32::MIN, f32::max);
+    let fronts = [front(&[internet, of("loose")]), front(&[prod, dev]), front(&[office])];
+    assert!(fronts.iter().all(|at| (at - fronts[0]).abs() < 1e-3), "the fronts are in line: {fronts:?}");
+    for (at, one) in [internet, prod, dev, office].iter().enumerate() {
+        assert!([internet, prod, dev, office][at + 1..].iter().all(|other| apart(one, other)));
+    }
+    let hosts = [of("net/prod/private/a"), of("net/prod/private/b")];
+    assert!(hosts[1].min().x - hosts[0].max().x > 1.0, "things in a network stand well apart, for their names");
+    let subnet = of("net/prod/private");
+    let mat = subnet.max().z - hosts.iter().map(|host| host.max().z).fold(f32::MIN, f32::max);
+    assert!(mat > 6.0 * 0.3, "there is a mat in front for the network's name: {mat}");
 }

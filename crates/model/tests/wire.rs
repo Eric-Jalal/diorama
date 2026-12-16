@@ -95,3 +95,24 @@ fn a_kind_names_its_shape_and_how_it_arranges_what_is_inside() {
     assert!(serde_json::from_str::<Delta>(r#"{"op":"kind","name":"x","shape":"teapot"}"#).is_err());
     assert!(Shape::Rack.fit().is_some() && Shape::Box.fit().is_none());
 }
+
+#[test]
+fn a_kind_says_how_its_links_are_drawn_and_whether_it_marks_off_a_network() {
+    let mut world = World::new();
+    world.apply_all([
+        line(r#"{"op":"kind","name":"interconnect","line":"pipe","color":[0.3,0.6,1.0]}"#),
+        line(r#"{"op":"kind","name":"vpn","line":"tunnel"}"#),
+        line(r#"{"op":"kind","name":"https","line":"cable"}"#),
+        line(r#"{"op":"kind","name":"vpc","shape":"plot"}"#),
+        line(r#"{"op":"kind","name":"internet","shape":"plaza"}"#),
+    ]);
+    assert_eq!(world.kind("interconnect").line, diorama_model::Line::Pipe);
+    assert_eq!(world.kind("vpn").line, diorama_model::Line::Tunnel);
+    assert_eq!(world.kind("https").line, diorama_model::Line::Cable);
+    assert_eq!(world.kind("never defined").line, diorama_model::Line::Thread);
+    assert!(world.kind("vpc").shape.bounds() && world.kind("internet").shape.bounds());
+    assert!(!Shape::Hall.bounds() && !Shape::Rack.bounds());
+    let written = serde_json::to_string(&Delta::Kind(Kind::new("vpn").line(diorama_model::Line::Tunnel))).unwrap();
+    assert!(written.contains(r#""line":"tunnel""#), "{written}");
+    assert_eq!(Shape::ALL.len(), 20);
+}

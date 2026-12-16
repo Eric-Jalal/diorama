@@ -53,6 +53,8 @@ pub struct Edge {
     pub start: Vec3,
     pub end: Vec3,
     pub count: u32,
+    /// How it is drawn: an index for `Layout::wire`.
+    pub wire: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -84,21 +86,22 @@ impl Scene {
             }
         }
         let mut scene = Scene { solids, edges: Vec::new(), slots };
-        let mut merged: BTreeMap<(usize, usize), u32> = BTreeMap::new();
-        for &(from, to) in layout.links() {
+        let mut merged: BTreeMap<(usize, usize, usize), u32> = BTreeMap::new();
+        for &(from, to, wire) in layout.links() {
             let ends = (scene.shown(layout, from), scene.shown(layout, to));
             if ends.0 != ends.1 {
-                *merged.entry(ends).or_default() += 1;
+                *merged.entry((ends.0, ends.1, wire)).or_default() += 1;
             }
         }
         scene.edges = merged
             .into_iter()
-            .map(|((from, to), count)| Edge {
+            .map(|((from, to, wire), count)| Edge {
                 from,
                 to,
                 start: scene.solids[scene.slots[from] as usize].anchor(layout.item(from)),
                 end: scene.solids[scene.slots[to] as usize].anchor(layout.item(to)),
                 count,
+                wire,
             })
             .collect();
         scene

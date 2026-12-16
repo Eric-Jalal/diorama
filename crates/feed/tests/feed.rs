@@ -189,5 +189,45 @@ fn the_lines_the_documents_show_are_lines_the_engine_reads() {
         }
     }
     assert_eq!(names(&world), ["access/bastion", "access/laptop"]);
-    assert_eq!((world.kinds().count(), world.relations().count()), (2, 2));
+    assert_eq!((world.kinds().count(), world.relations().count()), (3, 2));
+    assert_eq!(world.kind("bastion").shape, diorama_model::Shape::Tower);
+    assert_eq!(world.kind("tunnels").line, diorama_model::Line::Tunnel);
+}
+
+#[test]
+fn a_fixed_world_is_said_once_and_the_estate_is_such_a_world() {
+    use diorama_feed::Fixed;
+    use diorama_model::{Source, port};
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let estate = std::fs::read_to_string(root.join("examples/estate/estate.jsonl")).unwrap();
+    let (events, heard) = std::sync::mpsc::channel();
+    let (port, requests) = port(events);
+    let source = Box::new(Fixed::new("estate", estate));
+    assert_eq!(source.name(), "estate");
+    let running = std::thread::spawn(move || source.run(port));
+    let mut world = World::new();
+    let mut live = false;
+    while !live {
+        match heard.recv_timeout(std::time::Duration::from_secs(5)).unwrap() {
+            Event::Deltas { deltas } => drop(world.apply_all(deltas)),
+            Event::State { state, .. } => live = state == SourceState::Live,
+            Event::Detail { .. } => {}
+        }
+    }
+    assert_eq!(world.kind("vpc").shape, diorama_model::Shape::Plot);
+    assert_eq!(world.kind("interconnect").line, diorama_model::Line::Pipe);
+    assert_eq!(world.get("net/prod/private").unwrap().parent.as_deref(), Some("net/prod"));
+    assert!(world.relations().any(|relation| relation.kind == "reaches"), "with the link that should not be there");
+    assert!(world.len() > 20);
+    drop(requests);
+    running.join().unwrap();
+
+    let (events, heard) = std::sync::mpsc::channel();
+    let (port, requests) = diorama_model::port(events);
+    drop(requests);
+    Box::new(Fixed::new("broken", "{\"op\":\"put\"}")).run(port);
+    let said = heard.try_recv().unwrap();
+    assert!(
+        matches!(said, Event::State { state: SourceState::Failed { ref reason }, .. } if reason.starts_with("line 1"))
+    );
 }
