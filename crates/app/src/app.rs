@@ -3,7 +3,7 @@ use crate::feeds::Feeds;
 use crate::hud::{Hud, Pointer};
 use crate::stage::{Edges, Sight, Stage};
 use diorama_model::{Key, Request, Source};
-use diorama_render::{Eye, Font, Frame, Painter};
+use diorama_render::{Eye, Font, Frame, Light, Painter};
 use glam::Vec3;
 
 const HINT: &str = "drag orbit · right-drag pan · scroll zoom · click select · double-click dive · / search · n next trouble · e edges · esc back";
@@ -82,6 +82,7 @@ impl App {
         };
 
         self.frame.clear();
+        self.frame.light = Light { focus: self.camera.focus(), reach: self.camera.span() };
         self.painter.clear();
         let sight = Sight {
             eye: self.camera.position(),
@@ -316,7 +317,7 @@ mod tests {
         app.click(false);
         assert_eq!(app.stage.selected.as_deref(), Some(pod.as_str()));
         run(&mut app, 3);
-        let chosen = app.frame.solids.iter().flatten().filter(|solid| solid.color[3] > 1.5).count();
+        let chosen = app.frame.solids.iter().flatten().filter(|solid| solid.mark[0] > 0.5).count();
         assert_eq!(chosen, 1, "exactly the selected thing is outlined");
     }
 

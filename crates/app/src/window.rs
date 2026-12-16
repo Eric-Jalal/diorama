@@ -1,7 +1,7 @@
 use crate::app::{App, Press};
 use diorama_model::Source;
 use diorama_render::wgpu;
-use diorama_render::{Canvas, Gpu, Renderer};
+use diorama_render::{Gpu, Renderer};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
@@ -10,8 +10,6 @@ use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Window, WindowId};
-
-const SAMPLES: u32 = 4;
 
 struct Held {
     button: MouseButton,
@@ -24,7 +22,6 @@ struct Live {
     config: wgpu::SurfaceConfiguration,
     gpu: Gpu,
     renderer: Renderer,
-    canvas: Canvas,
     app: App,
     last: Instant,
     held: Option<Held>,
@@ -61,8 +58,7 @@ impl Live {
         config.present_mode = wgpu::PresentMode::AutoVsync;
         surface.configure(&gpu.device, &config);
         let scale = window.scale_factor() as f32;
-        let renderer = Renderer::new(&gpu.device, &gpu.queue, config.format, SAMPLES, 13.0 * scale);
-        let canvas = Canvas::new(&gpu.device, config.format, [config.width, config.height], SAMPLES);
+        let renderer = Renderer::new(&gpu.device, &gpu.queue, config.format, 13.0 * scale);
         let mut app = App::new(renderer.font().clone(), sources);
         app.screen = [config.width as f32, config.height as f32];
         app.scale = scale;
@@ -72,7 +68,6 @@ impl Live {
             config,
             gpu,
             renderer,
-            canvas,
             app,
             last: Instant::now(),
             held: None,
@@ -84,8 +79,6 @@ impl Live {
     fn resize(&mut self, width: u32, height: u32) {
         (self.config.width, self.config.height) = (width.max(1), height.max(1));
         self.surface.configure(&self.gpu.device, &self.config);
-        self.canvas =
-            Canvas::new(&self.gpu.device, self.config.format, [self.config.width, self.config.height], SAMPLES);
         self.app.screen = [self.config.width as f32, self.config.height as f32];
     }
 
@@ -108,9 +101,10 @@ impl Live {
         };
         let view = texture.texture.create_view(&Default::default());
         let (device, queue) = (&self.gpu.device, &self.gpu.queue);
-        self.renderer.load(device, queue, &self.app.frame);
+        let size = [self.config.width, self.config.height];
         let mut encoder = device.create_command_encoder(&Default::default());
-        self.renderer.draw(device, queue, &mut encoder, &self.canvas.target(&view), &self.app.eye(), 0);
+        self.renderer.load(device, queue, &mut encoder, &self.app.frame);
+        self.renderer.draw(device, queue, &mut encoder, &view, size, &self.app.eye(), 0);
         queue.submit([encoder.finish()]);
         queue.present(texture);
         Ok(())

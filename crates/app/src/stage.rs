@@ -217,19 +217,22 @@ impl Stage {
         for shown in &self.shown {
             let item = self.layout.item(shown.item);
             let shade = match (shown.open, item.status) {
-                (true, _) => 0.4,
+                (true, _) => 0.7,
                 (false, Status::Done) => 0.45,
                 (false, _) => 1.0,
             };
             let (glow, pulse) = self.glow(item, shown.open);
             let shape = if shown.open { 0 } else { item.shape as usize };
+            let chosen = self.marked(item).0 as u8 as f32;
+            let floats = (item.plane > 0) as u8 as f32;
             frame.solids[shape].push(Solid {
                 center: shown.center.into(),
                 load: if shown.open { -1.0 } else { item.load.unwrap_or(-1.0) },
                 size: shown.size.into(),
                 pulse,
-                color: faded(linear(item.color).map(|part| part * shade), if self.marked(item).0 { 2.0 } else { 1.0 }),
+                color: faded(linear(item.color).map(|part| part * shade), 1.0),
                 glow,
+                mark: [chosen, floats, 0.0, 0.0],
             });
         }
         self.lines(frame, sight);
@@ -247,7 +250,7 @@ impl Stage {
             return;
         }
         let quiet = faded(hex(0x7C8AA5), 0.24);
-        let bright = faded(hex(0xDDFD02), 0.95);
+        let bright = faded(hex(0xDDFD02).map(|part| part * 2.4), 0.95);
         let mut lit = Vec::new();
         for edge in &self.scene.edges {
             let (Some(start), Some(end)) = (self.anchor(edge.from), self.anchor(edge.to)) else {

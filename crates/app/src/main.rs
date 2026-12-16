@@ -46,6 +46,9 @@ diorama: a cluster mapped into space
     --turn DEG --tilt DEG      where the camera stands (34, 41)
     --zoom X                   how much closer than the whole view (1)
     --wait SECONDS             give slow sources this long first (0)
+
+  --bench FRAMES               draw this many frames with no window and say how long a frame takes;
+                               takes the settings of --shot, and draws no file unless --shot is given
 ";
 
 struct Plan {
@@ -125,8 +128,7 @@ fn plan(mut words: impl Iterator<Item = String>) -> Result<Option<Plan>, String>
         dump: None,
         shot: None,
     };
-    let mut shot = Shot::to("diorama.png".into());
-    let mut shooting = false;
+    let mut shot = Shot::new();
     while let Some(word) = words.next() {
         match word.as_str() {
             "--help" | "-h" => return Ok(None),
@@ -139,10 +141,8 @@ fn plan(mut words: impl Iterator<Item = String>) -> Result<Option<Plan>, String>
             "--kubeconfig" => plan.kubeconfig = Some(number::<String>(&word, words.next())?.into()),
             "--namespace" => plan.namespace = Some(number(&word, words.next())?),
             "--dump" => plan.dump = Some(number(&word, words.next())?),
-            "--shot" => {
-                shot.path = number::<String>(&word, words.next())?.into();
-                shooting = true;
-            }
+            "--shot" => shot.path = Some(number::<String>(&word, words.next())?.into()),
+            "--bench" => shot.bench = number(&word, words.next())?,
             "--size" => {
                 let text: String = number(&word, words.next())?;
                 let sides =
@@ -162,7 +162,7 @@ fn plan(mut words: impl Iterator<Item = String>) -> Result<Option<Plan>, String>
             other => return Err(format!("{other} is not something diorama knows; try --help")),
         }
     }
-    plan.shot = shooting.then_some(shot);
+    plan.shot = (shot.path.is_some() || shot.bench > 0).then_some(shot);
     Ok(Some(plan))
 }
 
@@ -239,7 +239,15 @@ mod tests {
         assert_eq!(plan.nodes, 40);
         assert_eq!((shot.size, shot.dive, shot.zoom, shot.turn), ([800, 600], true, 2.0, Some(10.0)));
         assert_eq!(shot.find.as_deref(), Some("web"));
-        assert_eq!(shot.path.to_str(), Some("out/a.png"));
+        assert_eq!(shot.path.as_deref().and_then(|path| path.to_str()), Some("out/a.png"));
+    }
+
+    #[test]
+    fn a_bench_draws_frames_and_no_file() {
+        let plan = plan(words("--bench 120 --size 1920x1200")).unwrap().unwrap();
+        let shot = plan.shot.unwrap();
+        assert_eq!((shot.bench, shot.size), (120, [1920, 1200]));
+        assert!(shot.path.is_none());
     }
 
     #[test]
