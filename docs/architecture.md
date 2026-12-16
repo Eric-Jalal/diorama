@@ -1,0 +1,120 @@
+# How Diorama is built
+
+Written 2026-12-16.
+
+## The idea
+
+A cluster is described, not drawn. A **source** says what exists and how it changes, in six
+kinds of small change. The engine keeps the resulting **world**, gives every thing in it a place
+in space, decides how much to draw from where the eye is, and draws it. No part of the engine
+below the sources knows what a pod is.
+
+```
+ sources                       world            layout              stage            renderer
+ ───────                       ─────            ──────              ─────            ────────
+ kube     (a real cluster) ─┐
+ sim      (a made-up one)  ─┼─ deltas ─▶ entities ─▶ a centre and a size ─▶ what is open, ─▶ solids
+ file     (written down)   ─┤           relations    for every entity      selected and      lines
+ program  (anything else)  ─┘           kinds                              moving            quads
+            ▲                                                                 │
+            └───────────────── requests: details of this, this was opened ───┘
+```
+
+## The crates
+
+| Crate | What it holds | Depends on |
+| --- | --- | --- |
+| `diorama-model` | entities, relations, kinds, deltas, the world, the source contract | serde |
+| `diorama-layout` | positions, opening by distance, the scene, picking | model, glam |
+| `diorama-render` | solids, lines and text into any target, on wgpu | glam, wgpu, fontdue |
+| `diorama-feed` | a file or a program as a source | model, serde_json |
+| `diorama-kube` | the Kubernetes kinds, a simulated cluster, the real client (feature `client`) | model, kube |
+| `diorama` | the window, the camera, the card, search | all of the above, winit |
+
+The first four have no idea what Kubernetes is, and build for a headset as they are.
+
+## The world
+
+- An **entity** has a key, a kind, a name, an optional parent, a status, an optional load from
+  0 to 1, and free attributes. Parents make the tree: cluster, node, pod, container.
+- A **relation** is a directed link of some kind between two keys.
+- A **kind** says how its entities are mapped into space: shape (`box`, `cylinder`, `sphere`,
+  `octahedron`, `hexagon`), size, colour, the attribute its entities are grouped and coloured by,
+  the plane it hovers on, the order among siblings, and how near the eye must be before it opens.
+  A kind is data. A source may define or redefine one at any time; an unknown kind is a plain box.
+- **Status** is one of `unknown`, `done`, `ok`, `progressing`, `warn`, `error`. A closed parent
+  shows the worst status inside it.
+
+Rules the world keeps, so that sources can be simple:
+
+1. Order does not matter. A child may come before its parent, a relation before its ends.
+2. Saying the same thing twice changes nothing.
+3. Removing an entity removes what is inside it.
+4. A loop of parents cannot be stored.
+5. Keys are paths. A source owns a prefix (`k8s/<context>/…`, `docker/local/…`) and may point
+   at another source's keys in a relation.
+6. Kinds are shared by name. A source names its kinds its own way (`docker-container`) unless
+   it means the same thing as another source's.
+
+## The lines a source speaks
+
+One JSON object a line. These are the same lines `--dump` prints and `--file` and `--feed` read.
+
+```
+{"op":"kind","name":"bastion","shape":"hexagon","size":[2.4,2,2.4],"color":[0.55,0.6,0.7],"plane":0}
+{"op":"put","key":"dc/rack1/h7","kind":"host","name":"h7","parent":"dc/rack1","status":"warn","load":0.8,"attrs":{"os":"linux"}}
+{"op":"remove","key":"dc/rack1/h7"}
+{"op":"link","from":"edge/bastion","to":"dc/rack1/h7","kind":"tunnels"}
+{"op":"unlink","from":"edge/bastion","to":"dc/rack1/h7","kind":"tunnels"}
+{"op":"clear","prefix":"dc/"}
+```
+
+Only `op` and `key` (and `kind` for a `put`) are required. A program may also send events and
+receive questions:
+
+```
+out  {"event":"detail","key":"dc/rack1/h7","detail":{"sections":[
+       {"section":"fields","title":"Disks","rows":[["sda","ok"],["sdb","failing"]]},
+       {"section":"text","title":"Log","body":"..."}]}}
+in   {"ask":"detail","key":"dc/rack1/h7"}
+in   {"ask":"open","key":"dc/rack1/h7"}
+```
+
+`examples/docker/feed.py` is a complete source in about a hundred lines.
+
+## The layout
+
+- Children stand on their parent's floor, packed in shelves, in a stable order.
+- A kind with a plane above 0 hovers over its parent, and takes the free place nearest to the
+  middle of what it is linked to: a service hangs over its own pods.
+- **Opening changes what is drawn and never where.** A closed thing takes exactly the room its
+  contents need, so opening it moves nothing around it. Positions depend on the world only, never
+  on the camera. This is what lets zooming open things without the map sliding.
+- A thing opens when it looks big enough from the eye, closes a little later than it opened, and
+  stays open while it or something inside it is selected.
+- An edge whose end is hidden inside a closed thing ends at that thing, and edges that end up
+  between the same two things merge.
+- Picking is a ray against boxes, the same for a mouse and for a hand.
+
+## The renderer
+
+- A frame is solids (instanced shapes with a colour, a load gauge and a status glow), lines
+  (curves a fixed number of pixels wide, with dashes that travel), and quads (text and panels,
+  on the screen or pinned to a point in the world).
+- It draws into whatever target it is given and keeps a uniform slot per eye, so a window, an
+  image and the two eyes of a headset are the same to it.
+- Text is the engine's own: one font atlas, one pipeline. There is no interface toolkit.
+
+## The Kubernetes source
+
+Read-only: `get`, `list`, `watch`, `pods/log`. See the kinds in `crates/kube/src/kinds.rs` and
+the mapping in `crates/kube/src/objects.rs`. Routes are what selectors and ingress rules declare.
+Load is CPU used over what was asked for, from the metrics API when the cluster has one.
+
+## What is not there yet
+
+- Deployments, jobs, volumes, claims and config as entities.
+- Traffic that really flowed (a mesh or eBPF source would add it as relations).
+- Other arrangements than shelves; bundled routes; exit animations.
+- Rebuilding only the changed branch of the layout.
+- A socket between a machine with credentials and a viewer elsewhere.

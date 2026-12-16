@@ -95,3 +95,34 @@ fn a_frame_is_drawn_off_screen_and_read_back() {
         .count();
     assert!(red_glow > 200, "a glow shows: {red_glow} red pixels");
 }
+
+#[test]
+fn two_eyes_are_drawn_in_one_frame_and_each_sees_its_own_view() {
+    let Ok(gpu) = Gpu::headless() else {
+        eprintln!("no graphics adapter here; nothing drawn");
+        return;
+    };
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, Offscreen::FORMAT, 4, 26.0);
+    let mut frame = Frame::default();
+    frame.solids[0].push(solid([0.0, 1.0, 0.0], [2.0, 2.0, 2.0], 0xE8EAED));
+    renderer.load(&gpu.device, &gpu.queue, &frame);
+
+    let (left, right) = (Offscreen::new(&gpu.device, SIZE, 4), Offscreen::new(&gpu.device, SIZE, 4));
+    let (apart, target) = (Vec3::X * 0.6, Vec3::new(0.0, 1.0, 0.0));
+    let stand = Vec3::new(0.0, 4.0, 12.0);
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    renderer.draw(&gpu.device, &gpu.queue, &mut encoder, &left.target(), &eye(stand - apart, target - apart), 0);
+    renderer.draw(&gpu.device, &gpu.queue, &mut encoder, &right.target(), &eye(stand + apart, target + apart), 1);
+    gpu.queue.submit([encoder.finish()]);
+
+    let middle = |pixels: &[u8]| {
+        let lit: Vec<u32> =
+            (0..SIZE[0] * SIZE[1]).filter(|&spot| bright(at(pixels, spot % SIZE[0], spot / SIZE[0])) > 380).collect();
+        assert!(lit.len() > 3000, "the block is seen: {} lit pixels", lit.len());
+        lit.iter().map(|spot| (spot % SIZE[0]) as f32).sum::<f32>() / lit.len() as f32
+    };
+    let (seen_left, seen_right) =
+        (middle(&left.read(&gpu.device, &gpu.queue)), middle(&right.read(&gpu.device, &gpu.queue)));
+    assert!(seen_left > seen_right + 20.0, "the left eye sees the block further right: {seen_left} and {seen_right}");
+    assert!((seen_left + seen_right - SIZE[0] as f32).abs() < 6.0, "the two views mirror each other about the middle");
+}

@@ -150,3 +150,33 @@ fn a_program_that_cannot_start_or_names_itself_oddly_is_handled() {
     );
     thread.join().unwrap();
 }
+
+#[test]
+fn the_lines_the_documents_show_are_lines_the_engine_reads() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let guide = std::fs::read_to_string(root.join("docs/architecture.md")).unwrap();
+    let changes: Vec<&str> = guide.lines().filter(|line| line.starts_with(r#"{"op":"#)).collect();
+    assert_eq!(changes.len(), 6, "one example for each kind of change");
+    let mut world = World::new();
+    for line in changes {
+        let Line::Delta(delta) = read(line) else { panic!("the guide shows a line that is not a change: {line}") };
+        world.apply(delta);
+    }
+    let asks: Vec<&str> = guide.lines().filter_map(|line| line.strip_prefix("in   ")).collect();
+    assert_eq!(asks.len(), 2);
+    for ask in asks {
+        serde_json::from_str::<Request>(ask).unwrap_or_else(|error| panic!("{ask}: {error}"));
+    }
+
+    let bastion = std::fs::read_to_string(root.join("examples/bastion/access.jsonl")).unwrap();
+    let mut world = World::new();
+    for line in bastion.lines() {
+        match read(line) {
+            Line::Delta(delta) => drop(world.apply(delta)),
+            Line::Nothing => {}
+            other => panic!("the example has a line that is not a change: {other:?}"),
+        }
+    }
+    assert_eq!(names(&world), ["access/bastion", "access/laptop"]);
+    assert_eq!((world.kinds().count(), world.relations().count()), (2, 2));
+}
