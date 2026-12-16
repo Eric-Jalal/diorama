@@ -1,0 +1,72 @@
+use diorama_model::{Delta, Detail, Entity, Event, Kind, Relation, Request, Shape, SourceState, Status, World};
+
+fn line(text: &str) -> Delta {
+    serde_json::from_str(text).unwrap()
+}
+
+#[test]
+fn a_world_can_be_written_as_lines_of_json() {
+    let mut world = World::new();
+    world.apply_all([
+        line(r#"{"op":"kind","name":"host","shape":"hexagon","size":[2,1,2],"color":[0.2,0.3,0.4]}"#),
+        line(r#"{"op":"put","key":"dc/rack1","kind":"rack"}"#),
+        line(r#"{"op":"put","key":"dc/h1","kind":"host","name":"alpha","parent":"dc/rack1","status":"warn","load":0.5,"attrs":{"os":"linux"}}"#),
+        line(r#"{"op":"link","from":"dc/h1","to":"dc/rack1","kind":"power"}"#),
+    ]);
+    let host = world.get("dc/h1").unwrap();
+    assert_eq!((host.name.as_str(), host.status, host.load), ("alpha", Status::Warn, Some(0.5)));
+    assert_eq!(host.attrs["os"], "linux");
+    assert_eq!(world.get("dc/rack1").unwrap().status, Status::Unknown);
+    assert_eq!(world.kind("host").shape, Shape::Hexagon);
+    assert_eq!(world.kind("host").size, [2.0, 1.0, 2.0]);
+    assert_eq!(world.relations().count(), 1);
+
+    world.apply_all([
+        line(r#"{"op":"unlink","from":"dc/h1","to":"dc/rack1","kind":"power"}"#),
+        line(r#"{"op":"remove","key":"dc/h1"}"#),
+    ]);
+    assert_eq!(world.len(), 1);
+    world.apply(line(r#"{"op":"clear","prefix":"dc/"}"#));
+    assert!(world.is_empty());
+}
+
+#[test]
+fn every_message_survives_the_wire() {
+    let deltas = vec![
+        Delta::Kind(Kind::new("pod").shape(Shape::Cylinder).group_by("namespace").plane(1).order(3).open_at(0.2)),
+        Delta::Put(Entity::new("a/b", "pod").inside("a").status(Status::Progressing).load(0.25).attr("ip", "10.0.0.1")),
+        Delta::remove("a/b"),
+        Delta::Link(Relation::new("a", "b", "routes")),
+        Delta::Unlink(Relation::new("a", "b", "routes")),
+        Delta::clear("a/"),
+    ];
+    let events = vec![
+        Event::Deltas { deltas },
+        Event::Detail {
+            key: "a".into(),
+            detail: Detail::default().fields("Ports", vec![("http".into(), "80".into())]).text("Log", "ready"),
+        },
+        Event::State { source: "sim".into(), state: SourceState::Live },
+        Event::State { source: "kube".into(), state: SourceState::Failed { reason: "no route".into() } },
+    ];
+    for event in events {
+        let text = serde_json::to_string(&event).unwrap();
+        assert_eq!(serde_json::from_str::<Event>(&text).unwrap(), event, "{text}");
+    }
+    for request in [Request::Detail { key: "a".into() }, Request::Open { key: "a".into() }] {
+        let text = serde_json::to_string(&request).unwrap();
+        assert_eq!(serde_json::from_str::<Request>(&text).unwrap(), request);
+    }
+}
+
+#[test]
+fn an_empty_section_is_left_out() {
+    let detail = Detail::default().fields("Nothing", Vec::new()).text("Blank", "  \n");
+    assert!(detail.sections.is_empty());
+}
+
+#[test]
+fn an_unknown_operation_is_refused() {
+    assert!(serde_json::from_str::<Delta>(r#"{"op":"explode","key":"a"}"#).is_err());
+    assert!(serde_json::from_str::<Delta>(r#"{"op":"put","kind":"pod"}"#).is_err());
+}

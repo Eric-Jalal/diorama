@@ -1,0 +1,199 @@
+use crate::{Delta, Entity, FALLBACK, Key, Kind, Relation};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Default)]
+pub struct World {
+    kinds: BTreeMap<String, Kind>,
+    entities: BTreeMap<Key, Entity>,
+    children: BTreeMap<Key, BTreeSet<Key>>,
+    relations: BTreeSet<Relation>,
+    revision: u64,
+}
+
+impl World {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn len(&self) -> usize {
+        self.entities.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entities.is_empty()
+    }
+
+    pub fn apply(&mut self, delta: Delta) -> bool {
+        let changed = match delta {
+            Delta::Kind(kind) => self.define(kind),
+            Delta::Put(entity) => self.put(entity),
+            Delta::Remove { key } => self.remove(&key),
+            Delta::Link(relation) => self.relations.insert(relation),
+            Delta::Unlink(relation) => self.relations.remove(&relation),
+            Delta::Clear { prefix } => self.clear(&prefix),
+        };
+        self.revision += changed as u64;
+        changed
+    }
+
+    pub fn apply_all(&mut self, deltas: impl IntoIterator<Item = Delta>) -> bool {
+        deltas.into_iter().fold(false, |changed, delta| self.apply(delta) | changed)
+    }
+
+    pub fn get(&self, key: &str) -> Option<&Entity> {
+        self.entities.get(key)
+    }
+
+    pub fn kind(&self, name: &str) -> &Kind {
+        self.kinds.get(name).unwrap_or(&FALLBACK)
+    }
+
+    pub fn kinds(&self) -> impl Iterator<Item = &Kind> {
+        self.kinds.values()
+    }
+
+    pub fn entities(&self) -> impl Iterator<Item = &Entity> {
+        self.entities.values()
+    }
+
+    pub fn roots(&self) -> impl Iterator<Item = &Entity> {
+        self.entities.values().filter(|entity| self.parent(&entity.key).is_none())
+    }
+
+    pub fn children(&self, key: &str) -> impl Iterator<Item = &Entity> {
+        self.children.get(key).into_iter().flatten().filter_map(|child| self.entities.get(child))
+    }
+
+    pub fn child_count(&self, key: &str) -> usize {
+        self.children.get(key).map_or(0, BTreeSet::len)
+    }
+
+    pub fn parent(&self, key: &str) -> Option<&Entity> {
+        self.entities.get(self.entities.get(key)?.parent.as_deref()?)
+    }
+
+    pub fn ancestors(&self, key: &str) -> impl Iterator<Item = &Entity> {
+        std::iter::successors(self.parent(key), |entity| self.parent(&entity.key))
+    }
+
+    pub fn relations(&self) -> impl Iterator<Item = &Relation> {
+        self.relations.iter()
+    }
+
+    pub fn relations_of(&self, key: &str) -> impl Iterator<Item = &Relation> {
+        self.relations.iter().filter(move |relation| relation.touches(key))
+    }
+
+    pub fn search(&self, query: &str, limit: usize) -> Vec<&Entity> {
+        let query = query.trim().to_lowercase();
+        let words: Vec<&str> = query.split_whitespace().collect();
+        if words.is_empty() {
+            return Vec::new();
+        }
+        let mut found: Vec<(u8, &Entity)> = self
+            .entities
+            .values()
+            .filter_map(|entity| rank(entity, &query, &words).map(|rank| (rank, entity)))
+            .collect();
+        found.sort_by(|a, b| (a.0, a.1.name.len(), &a.1.key).cmp(&(b.0, b.1.name.len(), &b.1.key)));
+        found.into_iter().take(limit).map(|(_, entity)| entity).collect()
+    }
+
+    fn define(&mut self, kind: Kind) -> bool {
+        if self.kinds.get(&kind.name) == Some(&kind) {
+            return false;
+        }
+        self.kinds.insert(kind.name.clone(), kind);
+        true
+    }
+
+    fn put(&mut self, mut entity: Entity) -> bool {
+        if entity.parent.as_deref().is_some_and(|parent| self.reaches(parent, &entity.key)) {
+            entity.parent = None;
+        }
+        let old = self.entities.get(&entity.key);
+        if old == Some(&entity) {
+            return false;
+        }
+        let left = old.and_then(|old| old.parent.clone()).filter(|parent| Some(parent) != entity.parent.as_ref());
+        if let Some(parent) = left {
+            self.detach(&parent, &entity.key);
+        }
+        if let Some(parent) = &entity.parent {
+            self.children.entry(parent.clone()).or_default().insert(entity.key.clone());
+        }
+        self.entities.insert(entity.key.clone(), entity);
+        true
+    }
+
+    fn reaches(&self, from: &str, target: &str) -> bool {
+        let mut at = Some(from);
+        while let Some(key) = at {
+            if key == target {
+                return true;
+            }
+            at = self.entities.get(key).and_then(|entity| entity.parent.as_deref());
+        }
+        false
+    }
+
+    fn remove(&mut self, key: &str) -> bool {
+        let Some(entity) = self.entities.remove(key) else {
+            return false;
+        };
+        if let Some(parent) = &entity.parent {
+            self.detach(parent, key);
+        }
+        let mut pending: Vec<Key> = self.children.remove(key).into_iter().flatten().collect();
+        while let Some(child) = pending.pop() {
+            self.entities.remove(&child);
+            pending.extend(self.children.remove(&child).into_iter().flatten());
+        }
+        true
+    }
+
+    fn detach(&mut self, parent: &str, key: &str) {
+        if let Some(siblings) = self.children.get_mut(parent) {
+            siblings.remove(key);
+            if siblings.is_empty() {
+                self.children.remove(parent);
+            }
+        }
+    }
+
+    fn clear(&mut self, prefix: &str) -> bool {
+        let keys: Vec<Key> = self
+            .entities
+            .range(prefix.to_string()..)
+            .take_while(|(key, _)| key.starts_with(prefix))
+            .map(|(key, _)| key.clone())
+            .collect();
+        let before = self.relations.len();
+        self.relations.retain(|relation| !(relation.from.starts_with(prefix) && relation.to.starts_with(prefix)));
+        let mut changed = before != self.relations.len();
+        for key in keys {
+            changed |= self.remove(&key);
+        }
+        changed
+    }
+}
+
+fn rank(entity: &Entity, query: &str, words: &[&str]) -> Option<u8> {
+    let name = entity.name.to_lowercase();
+    if name.starts_with(query) {
+        return Some(0);
+    }
+    if name.contains(query) {
+        return Some(1);
+    }
+    let mut text = format!("{name} {} {}", entity.kind, entity.key).to_lowercase();
+    for value in entity.attrs.values() {
+        text.push(' ');
+        text.push_str(&value.to_lowercase());
+    }
+    words.iter().all(|word| text.contains(word)).then_some(2)
+}

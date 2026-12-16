@@ -1,0 +1,159 @@
+use diorama_model::{Delta, Entity, Kind, Relation, Shape, Status, World};
+
+fn put(world: &mut World, entity: Entity) -> bool {
+    world.apply(Delta::Put(entity))
+}
+
+fn keys<'a>(entities: impl Iterator<Item = &'a Entity>) -> Vec<&'a str> {
+    entities.map(|entity| entity.key.as_str()).collect()
+}
+
+fn cluster() -> World {
+    let mut world = World::new();
+    put(&mut world, Entity::new("c", "cluster"));
+    put(&mut world, Entity::new("c/n1", "node").inside("c"));
+    put(&mut world, Entity::new("c/n2", "node").inside("c"));
+    put(&mut world, Entity::new("c/p1", "pod").inside("c/n1").attr("namespace", "shop"));
+    put(&mut world, Entity::new("c/p1/app", "container").inside("c/p1"));
+    put(&mut world, Entity::new("c/p1/proxy", "sidecar").inside("c/p1"));
+    world
+}
+
+#[test]
+fn a_name_comes_from_the_last_part_of_the_key() {
+    assert_eq!(Entity::new("k8s/prod/pod/shop/web-1", "pod").name, "web-1");
+    assert_eq!(Entity::new("solo", "host").label(), "solo");
+    assert_eq!(Entity::new("a/b", "host").named("").label(), "a/b");
+}
+
+#[test]
+fn entities_form_a_tree() {
+    let world = cluster();
+    assert_eq!(keys(world.roots()), ["c"]);
+    assert_eq!(keys(world.children("c")), ["c/n1", "c/n2"]);
+    assert_eq!(keys(world.children("c/p1")), ["c/p1/app", "c/p1/proxy"]);
+    assert_eq!(keys(world.ancestors("c/p1/app")), ["c/p1", "c/n1", "c"]);
+    assert_eq!(world.child_count("c/n2"), 0);
+    assert_eq!(world.len(), 6);
+}
+
+#[test]
+fn the_same_fact_twice_changes_nothing() {
+    let mut world = cluster();
+    let revision = world.revision();
+    assert!(!put(&mut world, Entity::new("c/n1", "node").inside("c")));
+    assert!(!world.apply(Delta::remove("nobody")));
+    assert!(!world.apply(Delta::Unlink(Relation::new("a", "b", "x"))));
+    assert_eq!(world.revision(), revision);
+    assert!(world.apply(Delta::Kind(Kind::new("node"))));
+    assert!(!world.apply(Delta::Kind(Kind::new("node"))));
+    assert_eq!(world.revision(), revision + 1);
+}
+
+#[test]
+fn a_change_moves_the_revision() {
+    let mut world = cluster();
+    let revision = world.revision();
+    assert!(put(&mut world, Entity::new("c/n1", "node").inside("c").status(Status::Error)));
+    assert_eq!(world.revision(), revision + 1);
+    assert_eq!(world.get("c/n1").unwrap().status, Status::Error);
+}
+
+#[test]
+fn a_child_may_arrive_before_its_parent() {
+    let mut world = World::new();
+    put(&mut world, Entity::new("c/p1/app", "container").inside("c/p1"));
+    assert_eq!(keys(world.roots()), ["c/p1/app"]);
+    put(&mut world, Entity::new("c/p1", "pod"));
+    assert_eq!(keys(world.roots()), ["c/p1"]);
+    assert_eq!(keys(world.children("c/p1")), ["c/p1/app"]);
+}
+
+#[test]
+fn moving_an_entity_leaves_the_old_parent() {
+    let mut world = cluster();
+    put(&mut world, Entity::new("c/p1", "pod").inside("c/n2").attr("namespace", "shop"));
+    assert_eq!(world.child_count("c/n1"), 0);
+    assert_eq!(keys(world.children("c/n2")), ["c/p1"]);
+    assert_eq!(keys(world.children("c/p1")), ["c/p1/app", "c/p1/proxy"]);
+}
+
+#[test]
+fn removing_takes_everything_inside() {
+    let mut world = cluster();
+    assert!(world.apply(Delta::remove("c/n1")));
+    assert_eq!(keys(world.entities()), ["c", "c/n2"]);
+    assert_eq!(keys(world.children("c")), ["c/n2"]);
+    assert_eq!(world.child_count("c/p1"), 0);
+}
+
+#[test]
+fn a_loop_of_parents_is_cut() {
+    let mut world = World::new();
+    put(&mut world, Entity::new("a", "x").inside("b"));
+    put(&mut world, Entity::new("b", "x").inside("c"));
+    put(&mut world, Entity::new("c", "x").inside("a"));
+    put(&mut world, Entity::new("self", "x").inside("self"));
+    assert_eq!(world.get("c").unwrap().parent, None);
+    assert_eq!(world.get("self").unwrap().parent, None);
+    assert_eq!(keys(world.roots()), ["c", "self"]);
+    assert_eq!(keys(world.ancestors("a")), ["b", "c"]);
+}
+
+#[test]
+fn a_relation_waits_for_its_ends() {
+    let mut world = World::new();
+    assert!(world.apply(Delta::Link(Relation::new("svc", "pod", "routes"))));
+    assert!(!world.apply(Delta::Link(Relation::new("svc", "pod", "routes"))));
+    assert_eq!(world.relations_of("pod").count(), 1);
+    assert_eq!(world.relations_of("pod").next().unwrap().other("pod"), "svc");
+    put(&mut world, Entity::new("pod", "pod"));
+    world.apply(Delta::remove("pod"));
+    assert_eq!(world.relations().count(), 1);
+    assert!(world.apply(Delta::Unlink(Relation::new("svc", "pod", "routes"))));
+    assert_eq!(world.relations().count(), 0);
+}
+
+#[test]
+fn clear_takes_one_source_and_leaves_the_others() {
+    let mut world = cluster();
+    put(&mut world, Entity::new("edge/bastion", "bastion"));
+    world.apply(Delta::Link(Relation::new("edge/bastion", "c/n1", "tunnels")));
+    world.apply(Delta::Link(Relation::new("c/n1", "c/n2", "peers")));
+    assert!(world.apply(Delta::clear("c")));
+    assert_eq!(keys(world.entities()), ["edge/bastion"]);
+    assert_eq!(world.relations().count(), 1);
+    assert!(!world.apply(Delta::clear("c")));
+}
+
+#[test]
+fn a_kind_can_be_defined_and_redefined_while_running() {
+    let mut world = World::new();
+    assert_eq!(world.kind("gpu").shape, Shape::Box);
+    world.apply(Delta::Kind(Kind::new("gpu").shape(Shape::Hexagon).plane(1).color(0xDDFD02)));
+    assert_eq!(world.kind("gpu").shape, Shape::Hexagon);
+    assert_eq!(world.kind("gpu").color, Some([221.0 / 255.0, 253.0 / 255.0, 2.0 / 255.0]));
+    world.apply(Delta::Kind(Kind::new("gpu").shape(Shape::Sphere)));
+    assert_eq!(world.kind("gpu").shape, Shape::Sphere);
+    assert_eq!(world.kinds().count(), 1);
+}
+
+#[test]
+fn search_puts_names_first_and_reads_attributes() {
+    let mut world = cluster();
+    put(&mut world, Entity::new("c/shopfront", "pod").inside("c/n2"));
+    put(&mut world, Entity::new("c/workshop", "pod").inside("c/n2"));
+    assert_eq!(keys(world.search("shop", 10).into_iter()), ["c/shopfront", "c/workshop", "c/p1"]);
+    assert_eq!(keys(world.search("SIDECAR p1", 10).into_iter()), ["c/p1/proxy"]);
+    assert_eq!(world.search("node", 1).len(), 1);
+    assert!(world.search("   ", 10).is_empty());
+    assert!(world.search("nothing-like-this", 10).is_empty());
+}
+
+#[test]
+fn the_worst_status_wins() {
+    assert_eq!(Status::Ok.worst(Status::Warn), Status::Warn);
+    assert_eq!(Status::Error.worst(Status::Warn), Status::Error);
+    assert_eq!(Status::Ok.worst(Status::Done), Status::Ok);
+    assert_eq!(Status::Progressing.worst(Status::Unknown), Status::Progressing);
+}
