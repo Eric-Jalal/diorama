@@ -1,0 +1,12 @@
+# The way in: a laptop reaches the cluster's API server through a bastion host.
+# Give it beside a cluster:  diorama --kube default --file examples/bastion/access.jsonl
+# The last line points at the cluster by its key, k8s/<context>; change it to your context's name.
+
+{"op":"kind","name":"laptop","size":[2.2,0.3,1.5],"color":[0.72,0.75,0.8]}
+{"op":"kind","name":"bastion","shape":"hexagon","size":[2.4,2.0,2.4],"color":[0.55,0.6,0.7]}
+
+{"op":"put","key":"access/laptop","kind":"laptop","name":"this laptop","status":"ok","attrs":{"runs":"diorama, kubectl"}}
+{"op":"put","key":"access/bastion","kind":"bastion","name":"bastion-eu-north","status":"ok","attrs":{"address":"bastion.example.com:22","how":"ssh -D 1080, proxy-url in the kubeconfig","allows":"the office network"}}
+
+{"op":"link","from":"access/laptop","to":"access/bastion","kind":"tunnels"}
+{"op":"link","from":"access/bastion","to":"k8s/default","kind":"tunnels"}

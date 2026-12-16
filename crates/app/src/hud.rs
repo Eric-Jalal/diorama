@@ -68,6 +68,16 @@ pub fn fit(text: &str, columns: usize) -> String {
     short
 }
 
+fn label(columns: usize) -> usize {
+    17.min(columns / 2)
+}
+
+fn pairs(name: &str, value: &str, columns: usize) -> Vec<Row> {
+    let lines = wrap(value, columns.saturating_sub(label(columns)));
+    let named = |(at, line): (usize, String)| Row::Pair(if at == 0 { name.to_string() } else { String::new() }, line);
+    lines.into_iter().enumerate().map(named).collect()
+}
+
 fn dot(status: Status) -> [f32; 4] {
     match tint(status) {
         Some([red, green, blue]) => [red, green, blue, 1.0],
@@ -206,7 +216,7 @@ impl Hud {
         }
         if !entity.attrs.is_empty() {
             rows.extend([Row::Gap, Row::Head("ATTRIBUTES".into())]);
-            rows.extend(entity.attrs.iter().map(|(name, value)| Row::Pair(name.clone(), value.clone())));
+            rows.extend(entity.attrs.iter().flat_map(|(name, value)| pairs(name, value, columns)));
         }
         let held = stage.world.child_count(key);
         if held > 0 {
@@ -238,7 +248,7 @@ impl Hud {
                 match section {
                     Section::Fields { title, rows: pairs } => {
                         rows.push(Row::Head(title.to_uppercase()));
-                        rows.extend(pairs.iter().map(|(name, value)| Row::Pair(name.clone(), value.clone())));
+                        rows.extend(pairs.iter().flat_map(|(name, value)| self::pairs(name, value, columns)));
                     }
                     Section::Text { title, body } => {
                         rows.push(Row::Head(title.to_uppercase()));
@@ -294,7 +304,7 @@ impl Hud {
                         painter.text(end, y, text, 1.0, ink(0xECEEF2, 1.0));
                     }
                     Row::Pair(name, value) => {
-                        let label = 17.min(columns / 2);
+                        let label = label(columns);
                         painter.text(x, y, &fit(name, label - 1), 1.0, ink(0x9BA3B0, 1.0));
                         painter.text(
                             x + label as f32 * advance,

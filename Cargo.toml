@@ -15,6 +15,7 @@ diorama-model = { path = "crates/model" }
 diorama-layout = { path = "crates/layout" }
 diorama-render = { path = "crates/render" }
 diorama-kube = { path = "crates/kube" }
+diorama-feed = { path = "crates/feed" }
 
 [profile.dev]
 opt-level = 1

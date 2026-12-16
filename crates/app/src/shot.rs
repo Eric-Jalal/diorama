@@ -15,6 +15,7 @@ pub struct Shot {
     pub turn: Option<f32>,
     pub tilt: Option<f32>,
     pub zoom: f32,
+    pub wait: f32,
 }
 
 impl Shot {
@@ -30,6 +31,7 @@ impl Shot {
             turn: None,
             tilt: None,
             zoom: 1.0,
+            wait: 0.0,
         }
     }
 }
@@ -43,6 +45,7 @@ pub fn shoot(sources: Vec<Box<dyn Source>>, shot: &Shot) -> Result<(), String> {
     if !app.feeds.wait(&mut app.stage.world, Duration::from_secs(20)) {
         return Err("no source described a world within twenty seconds".into());
     }
+    std::thread::sleep(Duration::from_secs_f32(shot.wait.clamp(0.0, 600.0)));
     app.feeds.quiet(&mut app.stage.world, Duration::from_millis(700), Duration::from_secs(15));
     let pace = 1.0 / 30.0;
     app.tick(pace);

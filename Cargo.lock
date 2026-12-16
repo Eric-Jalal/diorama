@@ -514,6 +514,7 @@ dependencies = [
 name = "diorama"
 version = "0.1.0"
 dependencies = [
+ "diorama-feed",
  "diorama-kube",
  "diorama-layout",
  "diorama-model",
@@ -522,6 +523,14 @@ dependencies = [
  "png",
  "serde_json",
  "winit",
+]
+
+[[package]]
+name = "diorama-feed"
+version = "0.1.0"
+dependencies = [
+ "diorama-model",
+ "serde_json",
 ]
 
 [[package]]

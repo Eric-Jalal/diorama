@@ -103,6 +103,18 @@ impl World {
         found.into_iter().take(limit).map(|(_, _, entity)| entity).collect()
     }
 
+    pub fn toward(&self, wanted: &World) -> Vec<Delta> {
+        let mut deltas: Vec<Delta> =
+            wanted.kinds().filter(|kind| self.kinds.get(&kind.name) != Some(*kind)).cloned().map(Delta::Kind).collect();
+        let gone = self.entities.keys().filter(|key| !wanted.entities.contains_key(*key));
+        deltas.extend(gone.map(|key| Delta::remove(key.clone())));
+        let changed = wanted.entities.values().filter(|entity| self.entities.get(&entity.key) != Some(*entity));
+        deltas.extend(changed.cloned().map(Delta::Put));
+        deltas.extend(self.relations.difference(&wanted.relations).cloned().map(Delta::Unlink));
+        deltas.extend(wanted.relations.difference(&self.relations).cloned().map(Delta::Link));
+        deltas
+    }
+
     fn define(&mut self, kind: Kind) -> bool {
         if self.kinds.get(&kind.name) == Some(&kind) {
             return false;

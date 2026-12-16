@@ -1,0 +1,152 @@
+use diorama_feed::{Line, Lines, Pipe, read};
+use diorama_model::{Delta, Event, Request, Section, Source, SourceState, World, port};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Duration;
+
+const WAIT: Duration = Duration::from_secs(10);
+
+fn start(source: impl Source) -> (Receiver<Event>, Sender<Request>, std::thread::JoinHandle<()>) {
+    let (events, inbox) = channel();
+    let (port, ask) = port(events);
+    (inbox, ask, std::thread::spawn(move || Box::new(source).run(port)))
+}
+
+fn until(inbox: &Receiver<Event>, world: &mut World, done: impl Fn(&World, &Event) -> bool) -> Event {
+    loop {
+        let event = inbox.recv_timeout(WAIT).expect("the source keeps talking");
+        if let Event::Deltas { deltas } = &event {
+            world.apply_all(deltas.clone());
+        }
+        if done(world, &event) {
+            return event;
+        }
+    }
+}
+
+fn names(world: &World) -> Vec<&str> {
+    world.entities().map(|entity| entity.key.as_str()).collect()
+}
+
+#[test]
+fn a_line_is_a_change_an_event_a_comment_or_not_understood() {
+    assert!(
+        matches!(read(r#"{"op":"put","key":"a","kind":"host"}"#), Line::Delta(Delta::Put(entity)) if entity.key == "a")
+    );
+    assert!(matches!(read(r#"  {"op":"clear","prefix":"a/"}  "#), Line::Delta(Delta::Clear { .. })));
+    assert!(matches!(
+        read(r#"{"event":"detail","key":"a","detail":{"sections":[]}}"#),
+        Line::Event(Event::Detail { .. })
+    ));
+    assert!(matches!(
+        read(r#"{"event":"state","source":"x","state":{"state":"live"}}"#),
+        Line::Event(Event::State { .. })
+    ));
+    assert_eq!(read(""), Line::Nothing);
+    assert_eq!(read("# a bastion in front of the cluster"), Line::Nothing);
+    assert!(matches!(read(r#"{"op":"explode"}"#), Line::Unread(_)));
+    assert!(matches!(read("not json"), Line::Unread(_)));
+}
+
+#[test]
+fn a_file_is_the_whole_truth_and_is_read_again_when_it_changes() {
+    let path = std::env::temp_dir().join(format!("diorama-lines-{}.jsonl", std::process::id()));
+    let write = |text: &str| {
+        std::fs::write(&path, text).unwrap();
+        let later = std::time::SystemTime::now() + Duration::from_secs(text.len() as u64);
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(later).unwrap();
+    };
+    write(concat!(
+        "# the way in\n",
+        r#"{"op":"kind","name":"bastion","shape":"hexagon"}"#,
+        "\n\n",
+        r#"{"op":"put","key":"edge/bastion","kind":"bastion"}"#,
+        "\n",
+        r#"{"op":"put","key":"edge/laptop","kind":"laptop"}"#,
+        "\n",
+        r#"{"op":"link","from":"edge/laptop","to":"edge/bastion","kind":"tunnels"}"#,
+        "\n",
+    ));
+    let source = Lines::new(&path).every(Duration::from_millis(15));
+    assert_eq!(source.name(), path.file_name().unwrap().to_str().unwrap());
+    let (inbox, ask, thread) = start(source);
+    let mut world = World::new();
+    until(&inbox, &mut world, |_, event| matches!(event, Event::State { state: SourceState::Live, .. }));
+    assert_eq!(names(&world), ["edge/bastion", "edge/laptop"]);
+    assert_eq!(world.relations().count(), 1);
+
+    write(concat!(
+        r#"{"op":"put","key":"edge/bastion","kind":"bastion","status":"warn"}"#,
+        "\n",
+        r#"{"op":"put","key":"edge/vpn","kind":"bastion"}"#,
+        "\n"
+    ));
+    until(&inbox, &mut world, |world, _| world.get("edge/vpn").is_some());
+    assert_eq!(names(&world), ["edge/bastion", "edge/vpn"]);
+    assert_eq!(world.get("edge/bastion").unwrap().status.word(), "warn");
+    assert_eq!(world.relations().count(), 0);
+
+    write("{\"op\":\"put\",\"key\":\"edge/bastion\",\"kind\":\"bastion\"}\nthis is not a change\n");
+    let failed =
+        until(&inbox, &mut world, |_, event| matches!(event, Event::State { state: SourceState::Failed { .. }, .. }));
+    assert!(
+        matches!(failed, Event::State { state: SourceState::Failed { reason }, .. } if reason.starts_with("line 2:"))
+    );
+    assert_eq!(names(&world), ["edge/bastion", "edge/vpn"], "a file that cannot be read leaves the world as it was");
+
+    std::fs::remove_file(&path).unwrap();
+    until(&inbox, &mut world, |_, event| matches!(event, Event::State { state: SourceState::Failed { .. }, .. }));
+    drop(ask);
+    thread.join().unwrap();
+}
+
+#[test]
+fn a_program_describes_a_world_and_its_end_is_told() {
+    let script = r#"echo '{"op":"put","key":"dc/rack","kind":"rack"}'; echo 'gibberish'; echo '{"op":"put","key":"dc/host","kind":"host","parent":"dc/rack"}'; exit 3"#;
+    let (inbox, _ask, thread) = start(Pipe::new(script));
+    let mut world = World::new();
+    let end =
+        until(&inbox, &mut world, |_, event| matches!(event, Event::State { state: SourceState::Failed { .. }, .. }));
+    assert_eq!(names(&world), ["dc/host", "dc/rack"]);
+    assert!(
+        matches!(end, Event::State { state: SourceState::Failed { reason }, .. } if reason == "the program ended with 3, 1 lines not understood")
+    );
+    thread.join().unwrap();
+}
+
+#[test]
+fn a_program_is_asked_and_answers() {
+    let heard = std::env::temp_dir().join(format!("diorama-asked-{}.txt", std::process::id()));
+    let answer =
+        r#"{"event":"detail","key":"a","detail":{"sections":[{"section":"text","title":"Log","body":"ready"}]}}"#;
+    let script = format!(
+        r#"echo '{{"op":"put","key":"a","kind":"host"}}'; while read asked; do echo "$asked" >> '{}'; echo '{answer}'; done"#,
+        heard.display()
+    );
+    let (inbox, ask, thread) = start(Pipe::new(script));
+    let mut world = World::new();
+    until(&inbox, &mut world, |world, _| world.get("a").is_some());
+    ask.send(Request::Detail { key: "a".into() }).unwrap();
+    let answer = until(&inbox, &mut world, |_, event| matches!(event, Event::Detail { .. }));
+    let Event::Detail { key, detail } = answer else { unreachable!() };
+    assert_eq!(key, "a");
+    assert!(matches!(&detail.sections[0], Section::Text { title, body } if title == "Log" && body == "ready"));
+    assert_eq!(std::fs::read_to_string(&heard).unwrap().trim(), r#"{"ask":"detail","key":"a"}"#);
+    std::fs::remove_file(&heard).unwrap();
+    drop(ask);
+    thread.join().unwrap();
+}
+
+#[test]
+fn a_program_that_cannot_start_or_names_itself_oddly_is_handled() {
+    assert_eq!(Pipe::new("python3 examples/docker/feed.py").name(), "feed.py");
+    assert_eq!(Pipe::new("/usr/local/bin/nomad-feed --region eu").name(), "nomad-feed");
+    assert_eq!(Pipe::new("REGION=eu ./feed").name(), "feed");
+    let (inbox, _ask, thread) = start(Pipe::new("exit 0"));
+    let end = until(&inbox, &mut World::new(), |_, event| {
+        matches!(event, Event::State { state: SourceState::Failed { .. }, .. })
+    });
+    assert!(
+        matches!(end, Event::State { state: SourceState::Failed { reason }, .. } if reason == "the program ended with 0")
+    );
+    thread.join().unwrap();
+}
