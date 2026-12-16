@@ -43,7 +43,7 @@ diorama: a cluster mapped into space
     --find TEXT                select the first thing that matches
     --dive                     and open it
     --search TEXT              leave the search open with this typed
-    --turn DEG --tilt DEG      where the camera stands (34, 41)
+    --turn DEG --tilt DEG      where the camera stands (29, 32)
     --zoom X                   how much closer than the whole view (1)
     --wait SECONDS             give slow sources this long first (0)
 
