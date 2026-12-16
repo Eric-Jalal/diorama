@@ -6,11 +6,15 @@ mod shot;
 mod stage;
 mod window;
 
-use diorama_kube::Sim;
-use diorama_model::Source;
+use diorama_kube::{Cluster, Options, Sim};
+use diorama_model::{Delta, Source, World};
+use feeds::Feeds;
 use shot::Shot;
+use std::io::Write;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::str::FromStr;
+use std::time::{Duration, Instant};
 
 const HELP: &str = "\
 diorama: a cluster mapped into space
@@ -19,6 +23,13 @@ diorama: a cluster mapped into space
     --nodes N                  how many nodes it has (12)
     --seed N                   which story it tells (7)
     --warm N                   steps of trouble before it is shown (0)
+
+  --kube CONTEXT               a real cluster, by the name of its context; may be given more than once
+    --kubeconfig FILE          the kubeconfig to read (the usual one)
+    --namespace NAME           only this namespace
+                               diorama only reads: get, list, watch and logs
+
+  --dump SECONDS               print the world as lines of JSON after watching this long, and stop
 
   --shot FILE.png              draw one frame to a file instead of opening a window
     --size WxH                 its size in pixels (2400x1500)
@@ -35,7 +46,50 @@ struct Plan {
     nodes: usize,
     seed: u64,
     warm: usize,
+    clusters: Vec<String>,
+    kubeconfig: Option<PathBuf>,
+    namespace: Option<String>,
+    dump: Option<f32>,
     shot: Option<Shot>,
+}
+
+impl Plan {
+    fn sources(&self) -> Vec<Box<dyn Source>> {
+        if self.clusters.is_empty() {
+            return vec![Box::new(Sim::new("demo", self.nodes, self.seed).warmed(self.warm))];
+        }
+        let cluster = |context: &String| -> Box<dyn Source> {
+            let (kubeconfig, namespace) = (self.kubeconfig.clone(), self.namespace.clone());
+            Box::new(Cluster::new(Options { context: context.clone(), kubeconfig, namespace }))
+        };
+        self.clusters.iter().map(cluster).collect()
+    }
+}
+
+fn dump(sources: Vec<Box<dyn Source>>, seconds: f32) -> Result<(), String> {
+    let mut feeds = Feeds::start(sources);
+    let mut world = World::new();
+    let until = Instant::now() + Duration::from_secs_f32(seconds.clamp(0.0, 3600.0));
+    while Instant::now() < until {
+        feeds.drain(&mut world);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    feeds.drain(&mut world);
+    let kinds = world.kinds().cloned().map(Delta::Kind);
+    let entities = world.entities().cloned().map(Delta::Put);
+    let relations = world.relations().cloned().map(Delta::Link);
+    let mut out = std::io::stdout().lock();
+    for delta in kinds.chain(entities).chain(relations) {
+        let line = serde_json::to_string(&delta).map_err(|error| error.to_string())?;
+        if writeln!(out, "{line}").is_err() {
+            return Ok(());
+        }
+    }
+    let failed = |(name, state): &(String, diorama_model::SourceState)| match state {
+        diorama_model::SourceState::Failed { reason } => Some(format!("{name}: {reason}")),
+        _ => None,
+    };
+    feeds.states.iter().find_map(failed).map_or(Ok(()), Err)
 }
 
 fn number<T: FromStr>(name: &str, value: Option<String>) -> Result<T, String> {
@@ -44,7 +98,16 @@ fn number<T: FromStr>(name: &str, value: Option<String>) -> Result<T, String> {
 }
 
 fn plan(mut words: impl Iterator<Item = String>) -> Result<Option<Plan>, String> {
-    let mut plan = Plan { nodes: 12, seed: 7, warm: 0, shot: None };
+    let mut plan = Plan {
+        nodes: 12,
+        seed: 7,
+        warm: 0,
+        clusters: Vec::new(),
+        kubeconfig: None,
+        namespace: None,
+        dump: None,
+        shot: None,
+    };
     let mut shot = Shot::to("diorama.png".into());
     let mut shooting = false;
     while let Some(word) = words.next() {
@@ -53,6 +116,10 @@ fn plan(mut words: impl Iterator<Item = String>) -> Result<Option<Plan>, String>
             "--nodes" => plan.nodes = number(&word, words.next())?,
             "--seed" => plan.seed = number(&word, words.next())?,
             "--warm" => plan.warm = number(&word, words.next())?,
+            "--kube" => plan.clusters.push(number(&word, words.next())?),
+            "--kubeconfig" => plan.kubeconfig = Some(number::<String>(&word, words.next())?.into()),
+            "--namespace" => plan.namespace = Some(number(&word, words.next())?),
+            "--dump" => plan.dump = Some(number(&word, words.next())?),
             "--shot" => {
                 shot.path = number::<String>(&word, words.next())?.into();
                 shooting = true;
@@ -91,10 +158,11 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let sources: Vec<Box<dyn Source>> = vec![Box::new(Sim::new("demo", plan.nodes, plan.seed).warmed(plan.warm))];
-    let done = match &plan.shot {
-        Some(shot) => shot::shoot(sources, shot),
-        None => window::run(sources),
+    let sources = plan.sources();
+    let done = match (&plan.shot, plan.dump) {
+        (_, Some(seconds)) => dump(sources, seconds),
+        (Some(shot), None) => shot::shoot(sources, shot),
+        (None, None) => window::run(sources),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -118,6 +186,19 @@ mod tests {
         let plan = plan(words("")).unwrap().unwrap();
         assert_eq!((plan.nodes, plan.seed, plan.warm), (12, 7, 0));
         assert!(plan.shot.is_none());
+    }
+
+    #[test]
+    fn clusters_are_named_and_replace_the_simulated_one() {
+        let plan = plan(words("--kube prod --kube staging --kubeconfig /tmp/k.yaml --namespace shop --dump 2.5"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(plan.clusters, ["prod", "staging"]);
+        assert_eq!(plan.kubeconfig.as_deref().and_then(|path| path.to_str()), Some("/tmp/k.yaml"));
+        assert_eq!((plan.namespace.as_deref(), plan.dump), (Some("shop"), Some(2.5)));
+        let names: Vec<String> = plan.sources().iter().map(|source| source.name()).collect();
+        assert_eq!(names, ["prod", "staging"]);
+        assert_eq!(super::plan(words("--kube")).err().unwrap(), "--kube needs a value");
     }
 
     #[test]

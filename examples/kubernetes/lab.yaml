@@ -1,0 +1,136 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: shop
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: shop
+spec:
+  replicas: 3
+  selector:
+    matchLabels: {app: web}
+  template:
+    metadata:
+      labels: {app: web}
+    spec:
+      containers:
+        - name: nginx
+          image: nginx:alpine
+          ports: [{containerPort: 80}]
+          resources:
+            requests: {cpu: 20m, memory: 16Mi}
+            limits: {cpu: 100m, memory: 64Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: shop
+spec:
+  selector: {app: web}
+  ports: [{port: 80, targetPort: 80}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  namespace: shop
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: api}
+  template:
+    metadata:
+      labels: {app: api}
+    spec:
+      initContainers:
+        - name: migrate
+          image: busybox:stable
+          command: [sh, -c, "echo migrating schema; sleep 1; echo done"]
+      containers:
+        - name: api
+          image: busybox:stable
+          command: [sh, -c, "n=0; while true; do n=$((n+1)); echo handled request $n path=/v1/items status=200; sleep 2; done"]
+          ports: [{containerPort: 8080}]
+          resources:
+            limits: {cpu: 50m, memory: 32Mi}
+        - name: istio-proxy
+          image: busybox:stable
+          command: [sh, -c, "echo proxy listening on 15001; sleep 1000000"]
+          resources:
+            limits: {cpu: 50m, memory: 32Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  namespace: shop
+spec:
+  selector: {app: api}
+  ports: [{name: http, port: 8080, targetPort: 8080}]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: shop
+  namespace: shop
+spec:
+  rules:
+    - host: shop.example.com
+      http:
+        paths:
+          - {path: /, pathType: Prefix, backend: {service: {name: web, port: {number: 80}}}}
+          - {path: /api, pathType: Prefix, backend: {service: {name: api, port: {name: http}}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: broken
+  namespace: shop
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: broken}
+  template:
+    metadata:
+      labels: {app: broken}
+    spec:
+      containers:
+        - name: app
+          image: registry.invalid/nope:1
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: crasher
+  namespace: shop
+  labels: {app: crasher}
+spec:
+  containers:
+    - name: app
+      image: busybox:stable
+      command: [sh, -c, "echo starting; echo fatal: cannot reach database; exit 1"]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: homeless
+  namespace: shop
+  labels: {app: web}
+spec:
+  nodeSelector: {no-such-label: "true"}
+  containers:
+    - name: nginx
+      image: nginx:alpine
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nobody
+  namespace: shop
+spec:
+  selector: {app: nobody}
+  ports: [{port: 80}]

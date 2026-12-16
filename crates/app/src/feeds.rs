@@ -44,6 +44,19 @@ impl Feeds {
         true
     }
 
+    pub fn quiet(&mut self, world: &mut World, calm: Duration, patience: Duration) {
+        let until = Instant::now() + patience;
+        let mut changed = Instant::now();
+        while Instant::now() < until && changed.elapsed() < calm {
+            let before = world.revision();
+            self.drain(world);
+            if world.revision() != before {
+                changed = Instant::now();
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     pub fn ask(&self, request: Request) {
         for ask in &self.asks {
             let _ = ask.send(request.clone());
