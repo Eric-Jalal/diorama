@@ -1,4 +1,6 @@
-use diorama_model::{Delta, Detail, Entity, Event, Kind, Relation, Request, Shape, SourceState, Status, World};
+use diorama_model::{
+    Arrange, Delta, Detail, Entity, Event, Kind, Relation, Request, Shape, SourceState, Status, World,
+};
 
 fn line(text: &str) -> Delta {
     serde_json::from_str(text).unwrap()
@@ -69,4 +71,27 @@ fn an_empty_section_is_left_out() {
 fn an_unknown_operation_is_refused() {
     assert!(serde_json::from_str::<Delta>(r#"{"op":"explode","key":"a"}"#).is_err());
     assert!(serde_json::from_str::<Delta>(r#"{"op":"put","kind":"pod"}"#).is_err());
+}
+
+#[test]
+fn a_kind_names_its_shape_and_how_it_arranges_what_is_inside() {
+    let mut world = World::new();
+    world.apply_all([
+        line(r#"{"op":"kind","name":"node","shape":"rack","arrange":"stack","size":[1.9,3.2,1.3]}"#),
+        line(r#"{"op":"kind","name":"pod","shape":"unit","arrange":"row"}"#),
+        line(r#"{"op":"kind","name":"host"}"#),
+    ]);
+    assert_eq!((world.kind("node").shape, world.kind("node").arrange), (Shape::Rack, Arrange::Stack));
+    assert_eq!((world.kind("pod").shape, world.kind("pod").arrange), (Shape::Unit, Arrange::Row));
+    assert_eq!((world.kind("host").shape, world.kind("host").arrange), (Shape::Box, Arrange::Floor));
+    assert_eq!(world.kind("node").unit(), 1.3, "details are drawn to the smallest side");
+    let written =
+        serde_json::to_string(&Delta::Kind(Kind::new("node").shape(Shape::Rack).arrange(Arrange::Stack))).unwrap();
+    assert!(written.contains(r#""shape":"rack""#) && written.contains(r#""arrange":"stack""#), "{written}");
+    for shape in Shape::ALL {
+        let name = serde_json::to_string(&shape).unwrap();
+        assert_eq!(serde_json::from_str::<Shape>(&name).unwrap(), shape);
+    }
+    assert!(serde_json::from_str::<Delta>(r#"{"op":"kind","name":"x","shape":"teapot"}"#).is_err());
+    assert!(Shape::Rack.fit().is_some() && Shape::Box.fit().is_none());
 }
