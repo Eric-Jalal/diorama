@@ -33,6 +33,12 @@ pub mod paint {
     pub const ACCENT: u32 = 10;
     /// The thing's colour, darker.
     pub const TRAY: u32 = 11;
+    /// The thing's colour as ground: matt, with a sparse grid of dots.
+    pub const GROUND: u32 = 12;
+    /// A light in the thing's own colour, in dashes along the strip.
+    pub const DASH: u32 = 13;
+    /// Dark, with lines of latitude and longitude lit in the thing's own colour.
+    pub const GLOBE: u32 = 14;
     /// Set on a vertex whose normal must follow the thing's size (round shapes that are stretched).
     pub const SCALED: u32 = 256;
 }
@@ -67,8 +73,10 @@ pub const fn p(anchor: [f32; 3], offset: [f32; 3]) -> P {
     P { anchor: Vec3::from_array(anchor), offset: Vec3::from_array(offset) }
 }
 
-/// The size normals and windings are worked out at.
-const REFERENCE: Vec3 = Vec3::splat(6.0);
+/// The size normals and windings are worked out at: a thing far larger than any of its details,
+/// as things are. (A walled plot keeps a mat six units deep; a thing six units deep would have
+/// its walls the wrong way round.)
+const REFERENCE: Vec3 = Vec3::splat(40.0);
 
 impl P {
     fn at(self) -> Vec3 {
@@ -83,14 +91,21 @@ impl P {
     fn moved(self, by: Vec3) -> P {
         P { anchor: self.anchor, offset: self.offset + by }
     }
+
+    /// The same point, `by` units higher.
+    pub fn lifted(self, by: f32) -> P {
+        self.moved(Vec3::Y * by)
+    }
 }
 
 #[derive(Default)]
 pub struct Mesh {
     pub vertices: Vec<Vertex>,
     paint: u32,
-    /// The axis a gauge fills along.
+    /// The axis a gauge fills along, and dashes run along.
     axis: usize,
+    /// That axis as it is written into the vertices of the slab being built.
+    strip: f32,
 }
 
 impl Mesh {
@@ -123,7 +138,7 @@ impl Mesh {
                 anchor: point.anchor.into(),
                 offset: point.offset.into(),
                 normal: normal.into(),
-                along: [along, 0.0],
+                along: [along, self.strip],
                 paint: self.paint,
             });
         }
@@ -147,6 +162,7 @@ impl Mesh {
             };
             (point, pick[filled] as f32)
         };
+        self.strip = filled as f32;
         for axis in 0..3 {
             let (second, third) = ((axis + 1) % 3, (axis + 2) % 3);
             for side in 0..2 {
@@ -262,19 +278,42 @@ impl Mesh {
 
     /// A ball that fills the box.
     pub fn ball(&mut self) -> &mut Mesh {
+        self.orb(Vec3::ZERO, 0.5)
+    }
+
+    /// A ball in a part of the box: its middle at `middle` of the box, `reach` of the box across.
+    pub fn orb(&mut self, middle: Vec3, reach: f32) -> &mut Mesh {
         let (rings, sides) = (16, 32);
+        // The poles are given exactly, so that the slivers that meet there have no area at all.
         let point = |ring: usize, side: usize| {
             let (tilt, turn) = (ring as f32 / rings as f32 * PI, side as f32 / sides as f32 * TAU);
-            Vec3::new(tilt.sin() * turn.cos(), tilt.cos(), tilt.sin() * turn.sin()) * 0.5
+            match ring {
+                0 => Vec3::Y,
+                last if last == rings => Vec3::NEG_Y,
+                _ => Vec3::new(tilt.sin() * turn.cos(), tilt.cos(), tilt.sin() * turn.sin()),
+            }
         };
         for ring in 0..rings {
             for side in 0..sides {
                 let corners =
                     [point(ring, side), point(ring, side + 1), point(ring + 1, side + 1), point(ring + 1, side)];
-                let middle = corners.iter().sum::<Vec3>();
-                let placed = corners.map(|corner| (P { anchor: corner, offset: Vec3::ZERO }, 0.0));
-                self.quad(placed, middle, Some(corners.map(|corner| corner.normalize())));
+                let outward = corners.iter().sum::<Vec3>();
+                let placed = corners.map(|corner| (P { anchor: middle + corner * reach, offset: Vec3::ZERO }, 0.0));
+                self.quad(placed, outward, Some(corners));
             }
+        }
+        self
+    }
+
+    /// A box with eight free corners. `low` is its bottom and `high` its top, each given round
+    /// the same way.
+    pub fn hull(&mut self, low: [P; 4], high: [P; 4]) -> &mut Mesh {
+        let all = low.iter().chain(&high).fold(Vec3::ZERO, |sum, point| sum + point.at()) / 8.0;
+        let mut sides = vec![low, high];
+        sides.extend((0..4).map(|at| [low[at], low[(at + 1) % 4], high[(at + 1) % 4], high[at]]));
+        for corners in sides {
+            let middle = corners.iter().fold(Vec3::ZERO, |sum, point| sum + point.at()) / 4.0;
+            self.quad(corners.map(|corner| (corner, 0.0)), middle - all, None);
         }
         self
     }
@@ -312,10 +351,17 @@ fn ordered(one: P, other: P) -> (P, P) {
 /// A ring of points around the upright axis: at height `anchor` of the box plus `lift` units, on the
 /// rim of the box moved outward by `out` units.
 pub fn ring(sides: usize, anchor: f32, lift: f32, out: f32) -> Vec<P> {
+    hoop(sides, 0.5, anchor, lift, out)
+}
+
+/// A ring that reaches `reach` of the box from the axis (0.5 is the rim). A ring whose sides come
+/// in fours is turned so that a flat side, not a corner, faces the front.
+pub fn hoop(sides: usize, reach: f32, anchor: f32, lift: f32, out: f32) -> Vec<P> {
+    let turned = if sides.is_multiple_of(4) { 0.5 } else { 0.0 };
     (0..sides)
         .map(|side| {
-            let (sin, cos) = (side as f32 / sides as f32 * TAU).sin_cos();
-            P { anchor: Vec3::new(cos * 0.5, anchor, sin * 0.5), offset: Vec3::new(cos * out, lift, sin * out) }
+            let (sin, cos) = ((side as f32 + turned) / sides as f32 * TAU).sin_cos();
+            P { anchor: Vec3::new(cos * reach, anchor, sin * reach), offset: Vec3::new(cos * out, lift, sin * out) }
         })
         .collect()
 }
@@ -337,7 +383,7 @@ mod tests {
                 vertices.len()
             );
             for (size, unit) in
-                [(Vec3::splat(6.0), 1.0), (Vec3::new(9.0, 3.0, 5.0), 0.5), (Vec3::new(2.0, 7.0, 3.0), 0.3)]
+                [(Vec3::splat(24.0), 1.0), (Vec3::new(36.0, 12.0, 20.0), 0.5), (Vec3::new(8.0, 28.0, 12.0), 0.3)]
             {
                 for triangle in vertices.chunks(3) {
                     let [a, b, c] = [0, 1, 2].map(|at| triangle[at].at(size, unit));
@@ -349,7 +395,10 @@ mod tests {
                             (Vec3::from(vertex.normal).length() - 1.0).abs() < 1e-3,
                             "mesh {mesh}: a normal is not of length one"
                         );
-                        assert!(normal.dot(face) > 0.0, "mesh {mesh}: a face looks inward at size {size}");
+                        assert!(
+                            normal.dot(face) > 0.0,
+                            "mesh {mesh}: a face looks inward at size {size}: {a} {b} {c}, normal {normal}, face {face}"
+                        );
                         let reach = vertex.at(size, unit).abs() - size / 2.0;
                         assert!(reach.max_element() <= 0.65 * unit, "mesh {mesh}: a point is {reach} outside its box");
                     }

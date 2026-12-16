@@ -49,11 +49,37 @@ fn vertex(@builtin(vertex_index) index: u32, line: Line) -> Out {
     out.side = corner.y * half;
     out.along = mix(line.start.w, line.end.w, corner.x);
     out.world = mix(line.start.xyz, line.end.xyz, corner.x);
+    if line.style.w > 0.5 {
+        // A pipe: its width is a length in the world, and it is turned to face the eye.
+        let run = normalize(line.end.xyz - line.start.xyz);
+        let aside = normalize(cross(run, view.eye.xyz - out.world));
+        out.clip = view.project * vec4<f32>(out.world + aside * corner.y * line.style.x * 0.5, 1.0);
+        out.side = corner.y;
+    }
     return out;
+}
+
+// A pipe is lit as a round thing; what flows in it shows as pulses. A tunnel is a pipe in dashes.
+fn piped(in: Out) -> vec4<f32> {
+    let round = sqrt(max(1.0 - in.side * in.side, 0.0));
+    let edge = 1.0 - smoothstep(0.8, 1.0, abs(in.side));
+    let phase = fract((in.along - view.eye.w * in.style.z) / max(in.style.y, 1e-4));
+    var color = in.color.rgb * (0.28 + 0.72 * round);
+    var alpha = in.color.a * edge;
+    if in.style.w > 1.5 {
+        alpha = alpha * step(0.42, phase);
+    } else {
+        let pulse = smoothstep(0.0, 0.08, phase) * (1.0 - smoothstep(0.22, 0.34, phase));
+        color = color * (1.0 + 2.2 * pulse);
+    }
+    return vec4<f32>(hazed(color, in.world), alpha);
 }
 
 @fragment
 fn fragment(in: Out) -> @location(0) vec4<f32> {
+    if in.style.w > 0.5 {
+        return piped(in);
+    }
     let half = in.style.x * 0.5;
     var alpha = in.color.a * (1.0 - smoothstep(half - 0.5, half + 0.5, abs(in.side)));
     if in.style.y > 0.0 {

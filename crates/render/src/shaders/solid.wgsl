@@ -21,6 +21,9 @@ const FLOOR: u32 = 8u;
 const PLATE: u32 = 9u;
 const ACCENT: u32 = 10u;
 const TRAY: u32 = 11u;
+const GROUND: u32 = 12u;
+const DASH: u32 = 13u;
+const GLOBE: u32 = 14u;
 const SCALED: u32 = 256u;
 
 @vertex
@@ -141,6 +144,40 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
         case TRAY: {
             tint = own * 0.5;
             rough = 0.6;
+        }
+        case GROUND: {
+            rough = 0.85;
+            stained = 0.0;
+            tint = own * 0.42;
+            if normal.y > 0.5 {
+                let pitch = 4.0 * unit;
+                let cell = fract(in.world.xz / pitch) - 0.5;
+                let fine = shown(max(ground.x, ground.y) * 6.0, pitch);
+                let dot = (1.0 - smoothstep(0.035, 0.06, length(cell))) * fine;
+                tint = own * (0.62 + 0.9 * dot);
+            }
+        }
+        case DASH: {
+            let bright = mix(own / max(max(own.r, own.g), max(own.b, 1e-4)), vec3<f32>(1.0), 0.25);
+            let deep = in.along.y > 1.5;
+            let place = select(in.local.x, in.local.z, deep);
+            let pitch = 3.2 * unit;
+            let fine = shown(select(grain.x, grain.z, deep), pitch);
+            let lit = mix(0.55, step(0.45, fract(place / pitch)), fine);
+            tint = bright * 0.15;
+            lamp = bright * 1.3 * lit;
+            stained = 0.0;
+        }
+        case GLOBE: {
+            let bright = mix(own / max(max(own.r, own.g), max(own.b, 1e-4)), vec3<f32>(1.0), 0.25);
+            let across = atan2(normal.z, normal.x) / 0.5235988;
+            let up = asin(clamp(normal.y, -1.0, 1.0)) / 0.5235988;
+            let wide = vec2<f32>(fwidth(across), fwidth(up));
+            let near = abs(fract(vec2<f32>(across, up) - 0.5) - 0.5) / max(wide, vec2<f32>(1e-5));
+            let line = (1.0 - min(min(near.x, near.y), 1.0)) * (1.0 - smoothstep(0.2, 0.6, max(wide.x, wide.y)));
+            tint = own * 0.22;
+            rough = 0.3;
+            lamp = bright * line * 1.4;
         }
         default: {
         }

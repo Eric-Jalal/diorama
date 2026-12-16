@@ -46,10 +46,12 @@ pub struct Line {
     pub end: [f32; 3],
     pub to: f32,
     pub color: [f32; 4],
+    /// In pixels for a flat line; for a pipe or a tunnel, a length in the world.
     pub width: f32,
     pub dash: f32,
     pub speed: f32,
-    pub spare: f32,
+    /// 0 a flat line, 1 a pipe, 2 a tunnel.
+    pub form: f32,
 }
 
 /// One quad in the world: a letter, or a plate with round corners behind letters.
