@@ -144,6 +144,8 @@ fn search_puts_names_first_and_reads_attributes() {
     put(&mut world, Entity::new("c/shopfront", "pod").inside("c/n2"));
     put(&mut world, Entity::new("c/workshop", "pod").inside("c/n2"));
     assert_eq!(keys(world.search("shop", 10).into_iter()), ["c/shopfront", "c/workshop", "c/p1"]);
+    put(&mut world, Entity::new("c/svc", "service").named("app").inside("c"));
+    assert_eq!(keys(world.search("app", 10).into_iter()), ["c/svc", "c/p1/app"]);
     assert_eq!(keys(world.search("SIDECAR p1", 10).into_iter()), ["c/p1/proxy"]);
     assert_eq!(world.search("node", 1).len(), 1);
     assert!(world.search("   ", 10).is_empty());
