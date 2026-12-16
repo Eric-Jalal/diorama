@@ -1,10 +1,12 @@
 use crate::color::{hue, tone};
-use diorama_model::{Entity, Key, Kind, Shape, Status, World};
+use diorama_model::{Arrange, Entity, Fit, Key, Kind, Shape, Status, World};
 use glam::{Vec2, Vec3};
 use std::collections::HashMap;
 
 const DEPTH: u8 = 24;
 const OPEN_AT: f32 = 0.1;
+/// How many units a column of a rack holds before a second column is begun.
+const TALL: usize = 8;
 
 #[derive(Clone, Debug)]
 pub struct Item {
@@ -16,6 +18,9 @@ pub struct Item {
     pub depth: u8,
     pub plane: u8,
     pub shape: Shape,
+    pub arrange: Arrange,
+    /// The measure the shape's details are drawn to: the smallest side its kind declares.
+    pub unit: f32,
     pub color: [f32; 3],
     pub status: Status,
     pub worst: Status,
@@ -27,6 +32,7 @@ pub struct Item {
     pub floor: f32,
     offset: Vec3,
     pad: f32,
+    apron: f32,
 }
 
 impl Item {
@@ -68,6 +74,18 @@ struct Plan {
     size: Vec3,
     floor: f32,
     pad: f32,
+    apron: f32,
+}
+
+/// The room a thing keeps around its children.
+#[derive(Clone, Copy)]
+enum Room {
+    /// The ground itself: no floor, no margin, and wide gaps between worlds.
+    Ground,
+    /// A plain thing: a floor and a margin in proportion to the smallest child.
+    Plain,
+    /// A shape that says what it keeps, in parts of its unit.
+    Fitted(Fit, f32),
 }
 
 impl Layout {
@@ -80,8 +98,8 @@ impl Layout {
         layout.placed = vec![false; layout.items.len()];
         let roots = layout.roots.clone();
         if !roots.is_empty() {
-            let plan = layout.arrange(&roots, false);
-            layout.settle(&roots, Vec3::ZERO, plan.size, plan.pad);
+            let plan = layout.arrange(&roots, Arrange::Floor, Room::Ground);
+            layout.settle(&roots, Vec3::ZERO, plan.size, plan.pad, plan.apron);
         }
         layout.min = layout.items.iter().map(Item::min).fold(Vec3::ZERO, Vec3::min);
         layout.max = layout.items.iter().map(Item::max).fold(Vec3::ZERO, Vec3::max);
@@ -144,6 +162,8 @@ impl Layout {
             depth,
             plane: kind.plane,
             shape: kind.shape,
+            arrange: kind.arrange,
+            unit: kind.unit(),
             color: color(kind, entity),
             status: entity.status,
             worst: entity.status,
@@ -155,6 +175,7 @@ impl Layout {
             floor: 0.0,
             offset: Vec3::ZERO,
             pad: 0.0,
+            apron: 0.0,
         });
         self.index.insert(entity.key.clone(), index);
         if depth >= DEPTH {
@@ -167,11 +188,12 @@ impl Layout {
         sort(world, &mut children);
         let kids: Vec<usize> =
             children.iter().map(|child| self.measure(world, child, Some(index), depth + 1)).collect();
-        let plan = self.arrange(&kids, true);
+        let room = kind.shape.fit().map_or(Room::Plain, |fit| Room::Fitted(fit, kind.unit()));
+        let plan = self.arrange(&kids, kind.arrange, room);
         let worst = kids.iter().fold(entity.status, |worst, &kid| worst.worst(self.items[kid].worst));
         let inside = kids.iter().map(|&kid| self.items[kid].inside + 1).sum();
         let item = &mut self.items[index];
-        (item.size, item.floor, item.pad) = (plan.size, plan.floor, plan.pad);
+        (item.size, item.floor, item.pad, item.apron) = (plan.size, plan.floor, plan.pad, plan.apron);
         (item.worst, item.inside, item.children) = (worst, inside, kids);
         index
     }
@@ -189,14 +211,24 @@ impl Layout {
         self.links.dedup();
     }
 
-    fn arrange(&mut self, kids: &[usize], floored: bool) -> Plan {
+    fn arrange(&mut self, kids: &[usize], how: Arrange, room: Room) -> Plan {
         let unit = kids.iter().map(|&kid| self.items[kid].size.x.min(self.items[kid].size.z)).fold(f32::MAX, f32::min);
         let widest = kids.iter().map(|&kid| self.items[kid].radius()).fold(0.0, f32::max);
-        let gap = if floored { 0.3 * unit } else { (0.3 * unit).max(0.3 * widest) };
-        let pad = 0.4 * unit;
-        let floor = if floored { 0.06 * unit } else { 0.0 };
+        let (floor, pad, head, apron) = match room {
+            Room::Ground => (0.0, 0.0, 0.0, 0.0),
+            Room::Plain => (0.06 * unit, 0.4 * unit, 0.0, 0.0),
+            Room::Fitted(fit, unit) => (fit.floor * unit, fit.rim * unit, fit.head * unit, fit.apron * unit),
+        };
+        let gap = if matches!(room, Room::Ground) { (0.3 * unit).max(0.3 * widest) } else { 0.3 * unit };
         let ground = self.on_plane(kids, 0);
-        let (mut inner, height) = self.shelve(&ground, gap, floor);
+        let (mut inner, height) = match how {
+            Arrange::Floor => self.shelve(&ground, gap, floor),
+            Arrange::Stack => self.stack(&ground, floor),
+            Arrange::Row => self.row(&ground, floor),
+        };
+        for &kid in &ground {
+            self.items[kid].offset.z -= apron / 2.0;
+        }
         for plane in self.planes(kids) {
             let members = self.on_plane(kids, plane);
             let cell = self.cell(&members);
@@ -204,21 +236,34 @@ impl Layout {
                 if inner.x <= inner.y { inner.x += cell.x } else { inner.y += cell.y }
             }
         }
-        Plan { size: Vec3::new(inner.x + 2.0 * pad, floor + height, inner.y + 2.0 * pad), floor, pad }
+        let size = Vec3::new(inner.x + 2.0 * pad, floor + height + head, inner.y + 2.0 * pad + apron);
+        Plan { size, floor, pad, apron }
     }
 
+    /// Side by side in shelves. Racks in one hall are made as tall as the tallest, and what is
+    /// taller than it is deep gets an aisle in front of it, so a row does not hide the next.
     fn shelve(&mut self, kids: &[usize], gap: f32, floor: f32) -> (Vec2, f32) {
         if kids.is_empty() {
             return (Vec2::ZERO, 0.0);
         }
+        let stacked = |layout: &Layout, kid: usize| layout.items[kid].arrange == Arrange::Stack;
+        let tallest =
+            kids.iter().filter(|&&kid| stacked(self, kid)).map(|&kid| self.items[kid].size.y).fold(0.0, f32::max);
+        for &kid in kids {
+            if stacked(self, kid) {
+                self.items[kid].size.y = tallest;
+            }
+        }
         let sizes: Vec<Vec3> = kids.iter().map(|&kid| self.items[kid].size).collect();
-        let area: f32 = sizes.iter().map(|size| (size.x + gap) * (size.z + gap)).sum();
+        let aisle = sizes.iter().filter(|size| size.y > 1.2 * size.z).map(|size| 0.8 * size.y).fold(0.0, f32::max);
+        let gaps = Vec2::new(gap, gap.max(aisle));
+        let area: f32 = sizes.iter().map(|size| (size.x + gaps.x) * (size.z + gaps.y)).sum();
         let widest = sizes.iter().map(|size| size.x).fold(0.0, f32::max);
         let waste = |extent: Vec2| extent.x * extent.y * (1.0 + 0.6 * (extent.x / extent.y).ln().abs());
         let (_, extent, places) = [0.7, 0.85, 1.0, 1.15, 1.3, 1.5, 1.8]
             .into_iter()
             .map(|stretch| {
-                let (extent, places) = shelves(&sizes, gap, (area.sqrt() * stretch).max(widest));
+                let (extent, places) = shelves(&sizes, gaps, (area.sqrt() * stretch).max(widest));
                 (waste(extent), extent, places)
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -229,21 +274,60 @@ impl Layout {
         (extent, sizes.iter().map(|size| size.y).fold(0.0, f32::max))
     }
 
-    fn settle(&mut self, kids: &[usize], base: Vec3, size: Vec3, pad: f32) {
+    /// One above the other, in as many columns as keep a column from growing too tall. Every
+    /// child is made the size of the largest, as the units of a rack are.
+    fn stack(&mut self, kids: &[usize], floor: f32) -> (Vec2, f32) {
+        if kids.is_empty() {
+            return (Vec2::ZERO, 0.0);
+        }
+        let cell = kids.iter().fold(Vec3::ZERO, |cell, &kid| cell.max(self.items[kid].size));
+        let across = kids.len().div_ceil(TALL);
+        let rows = kids.len().div_ceil(across);
+        let (between, above) = (0.16 * cell.y, 0.14 * cell.y);
+        let pitch = Vec2::new(cell.x + between, cell.y + above);
+        for (at, &kid) in kids.iter().enumerate() {
+            let (column, row) = ((at / rows) as f32, (at % rows) as f32);
+            let item = &mut self.items[kid];
+            item.size = cell;
+            item.offset = Vec3::new((column - (across - 1) as f32 / 2.0) * pitch.x, floor + row * pitch.y, 0.0);
+        }
+        (Vec2::new(across as f32 * pitch.x - between, cell.z), rows as f32 * pitch.y)
+    }
+
+    /// In one row from left to right, each its own size, standing on the floor with faces flush.
+    fn row(&mut self, kids: &[usize], floor: f32) -> (Vec2, f32) {
+        if kids.is_empty() {
+            return (Vec2::ZERO, 0.0);
+        }
+        let cell = kids.iter().fold(Vec3::ZERO, |cell, &kid| cell.max(self.items[kid].size));
+        let gap = 0.16 * cell.y;
+        let wide = kids.iter().map(|&kid| self.items[kid].size.x).sum::<f32>() + gap * (kids.len() - 1) as f32;
+        let mut left = -wide / 2.0;
+        for &kid in kids {
+            let item = &mut self.items[kid];
+            item.offset = Vec3::new(left + item.size.x / 2.0, floor, (cell.z - item.size.z) / 2.0);
+            left += item.size.x + gap;
+        }
+        (Vec2::new(wide, cell.z), cell.y)
+    }
+
+    fn settle(&mut self, kids: &[usize], base: Vec3, size: Vec3, pad: f32, apron: f32) {
         for kid in self.on_plane(kids, 0) {
             self.put(kid, base + self.items[kid].offset);
         }
-        let inner = Vec2::new(size.x - 2.0 * pad, size.z - 2.0 * pad);
-        let hover = (0.2 * size.x.max(size.z)).max(3.0 * size.y);
+        let inner = Vec2::new(size.x - 2.0 * pad, size.z - 2.0 * pad - apron);
+        let base = base - Vec3::Z * apron / 2.0;
+        let clear = (0.08 * size.x.max(size.z)).max(1.2);
+        let mut level = base.y + size.y;
         for plane in self.planes(kids) {
             let members = self.on_plane(kids, plane);
             let cell = self.cell(&members);
+            level += clear;
             let (across, deep) = (columns(inner.x, cell.x), columns(inner.y, cell.y));
             let slots: Vec<Vec2> = (0..across * deep)
                 .map(|slot| Vec2::new(spread(slot % across, across, inner.x), spread(slot / across, deep, inner.y)))
                 .collect();
             let mut taken = vec![false; slots.len()];
-            let level = base.y + size.y + plane as f32 * hover;
             let (tied, free): (Vec<usize>, Vec<usize>) =
                 members.iter().partition(|&&member| self.pull(member).is_some());
             for member in tied.into_iter().chain(free) {
@@ -258,6 +342,7 @@ impl Layout {
                 taken[slot] = true;
                 self.put(member, Vec3::new(base.x + slots[slot].x, level, base.z + slots[slot].y));
             }
+            level += members.iter().map(|&member| self.items[member].size.y).fold(0.0, f32::max);
         }
     }
 
@@ -265,9 +350,9 @@ impl Layout {
         let item = &mut self.items[index];
         item.center = base + Vec3::Y * item.size.y / 2.0;
         self.placed[index] = true;
-        let (kids, size, pad) = (std::mem::take(&mut item.children), item.size, item.pad);
+        let (kids, size, pad, apron) = (std::mem::take(&mut item.children), item.size, item.pad, item.apron);
         if !kids.is_empty() {
-            self.settle(&kids, base, size, pad);
+            self.settle(&kids, base, size, pad, apron);
         }
         self.items[index].children = kids;
     }
@@ -295,21 +380,21 @@ impl Layout {
 
     fn cell(&self, members: &[usize]) -> Vec2 {
         let size = members.iter().fold(Vec3::ZERO, |size, &member| size.max(self.items[member].size));
-        Vec2::new(size.x, size.z) * 1.6
+        Vec2::new(size.x, size.z) * 1.3
     }
 }
 
-fn shelves(sizes: &[Vec3], gap: f32, limit: f32) -> (Vec2, Vec<Vec2>) {
+fn shelves(sizes: &[Vec3], gaps: Vec2, limit: f32) -> (Vec2, Vec<Vec2>) {
     let (mut x, mut z, mut depth, mut width) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
     let mut places = Vec::with_capacity(sizes.len());
     for size in sizes {
         if x > 0.0 && x + size.x > limit {
-            z += depth + gap;
+            z += depth + gaps.y;
             (x, depth) = (0.0, 0.0);
         }
         places.push(Vec2::new(x + size.x / 2.0, z + size.z / 2.0));
-        x += size.x + gap;
-        width = width.max(x - gap);
+        x += size.x + gaps.x;
+        width = width.max(x - gaps.x);
         depth = depth.max(size.z);
     }
     (Vec2::new(width, z + depth), places)
