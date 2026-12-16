@@ -11,4 +11,5 @@ diorama-model.workspace = true
 diorama-render.workspace = true
 glam.workspace = true
 png = "0.18"
+serde_json.workspace = true
 winit = "0.30"
