@@ -107,7 +107,7 @@ impl App {
 
     pub fn home(&mut self) {
         let (center, reach) = self.stage.reach();
-        self.camera.frame(center, reach * 0.78);
+        self.camera.frame(center, reach * 0.66);
     }
 
     fn on_stage(&self) -> bool {
@@ -311,6 +311,35 @@ mod tests {
         }
         run(&mut app, 5);
         assert!(app.frame.quads.len() > 20 && app.frame.solids.iter().any(|solids| !solids.is_empty()));
+    }
+
+    #[test]
+    fn a_plain_link_that_leaves_its_network_is_counted_as_stray() {
+        use diorama_feed::Fixed;
+        let estate = include_str!("../../../examples/estate/estate.jsonl");
+        let quiet = Duration::from_secs(3600);
+        let sources: Vec<Box<dyn Source>> = vec![
+            Box::new(Fixed::new("estate", estate)),
+            Box::new(Sim::new("prod", 3, 7).every(quiet).inside("net/prod/private")),
+            Box::new(Sim::new("dev", 2, 8).every(quiet).inside("net/dev/apps")),
+        ];
+        let mut app = App::new(Atlas::build(26.0).font, Field::build().script, sources);
+        (app.screen, app.scale) = ([1600.0, 1000.0], 2.0);
+        assert!(app.feeds.wait(&mut app.stage.world, Duration::from_secs(10)));
+        app.feeds.quiet(&mut app.stage.world, Duration::from_millis(300), Duration::from_secs(10));
+        run(&mut app, 30);
+        assert_eq!(app.stage.stray(), 1, "anyone on the internet reaches the dev database, and nothing else strays");
+        let cluster = app.stage.world.get("k8s/prod").unwrap();
+        assert_eq!(cluster.parent.as_deref(), Some("net/prod/private"), "the cluster stands in its subnet");
+        assert!(app.frame.lines.iter().any(|line| line.form == 1.0), "the interconnect is drawn as a pipe");
+        assert!(app.frame.lines.iter().any(|line| line.form == 2.0), "the vpn is drawn as a tunnel");
+        app.stage.world.apply(Delta::Unlink(diorama_model::Relation::new(
+            "net/internet/anyone",
+            "net/dev/apps/db",
+            "reaches",
+        )));
+        run(&mut app, 30);
+        assert_eq!(app.stage.stray(), 0);
     }
 
     #[test]

@@ -7,7 +7,7 @@ mod shot;
 mod stage;
 mod window;
 
-use diorama_feed::{Lines, Pipe};
+use diorama_feed::{Fixed, Lines, Pipe};
 use diorama_kube::{Cluster, Options, Sim};
 use diorama_model::{Delta, Source, World};
 use feeds::Feeds;
@@ -18,17 +18,24 @@ use std::process::ExitCode;
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 
+/// The estate diorama shows when it is given nothing. The same file is an example to copy.
+const ESTATE: &str = include_str!("../../../examples/estate/estate.jsonl");
+
 const HELP: &str = "\
 diorama: a cluster mapped into space
 
-  diorama                      a simulated cluster, in a window
-    --nodes N                  how many nodes it has (12)
+  diorama                      a simulated estate, in a window: the internet, two networks and an
+                               office, with a simulated cluster in each network
+    --nodes N                  how many nodes the larger cluster has (12)
     --seed N                   which story it tells (7)
     --warm N                   steps of trouble before it is shown (0)
+    --plain                    only one simulated cluster, standing nowhere
 
   --kube CONTEXT               a real cluster, by the name of its context; may be given more than once
     --kubeconfig FILE          the kubeconfig to read (the usual one)
     --namespace NAME           only this namespace
+    --inside KEY               stand the cluster inside a thing another source describes,
+                               such as a subnet from --file
                                diorama only reads: get, list, watch and logs
 
   --file FILE.jsonl            a world written down as lines of JSON; read again whenever the file changes
@@ -61,18 +68,30 @@ struct Plan {
     feeds: Vec<String>,
     kubeconfig: Option<PathBuf>,
     namespace: Option<String>,
+    inside: Option<String>,
+    plain: bool,
     dump: Option<f32>,
     shot: Option<Shot>,
 }
 
 impl Plan {
     fn sources(&self) -> Vec<Box<dyn Source>> {
-        if self.clusters.is_empty() && self.files.is_empty() && self.feeds.is_empty() {
+        let given = !(self.clusters.is_empty() && self.files.is_empty() && self.feeds.is_empty());
+        if !given && self.plain {
             return vec![Box::new(Sim::new("demo", self.nodes, self.seed).warmed(self.warm))];
+        }
+        if !given {
+            let smaller = (self.nodes / 3).max(2);
+            return vec![
+                Box::new(Fixed::new("estate", ESTATE)),
+                Box::new(Sim::new("prod", self.nodes, self.seed).warmed(self.warm).inside("net/prod/private")),
+                Box::new(Sim::new("dev", smaller, self.seed + 1).warmed(self.warm).inside("net/dev/apps")),
+            ];
         }
         let cluster = |context: &String| -> Box<dyn Source> {
             let (kubeconfig, namespace) = (self.kubeconfig.clone(), self.namespace.clone());
-            Box::new(Cluster::new(Options { context: context.clone(), kubeconfig, namespace }))
+            let inside = self.inside.clone();
+            Box::new(Cluster::new(Options { context: context.clone(), kubeconfig, namespace, inside }))
         };
         let file = |path: &PathBuf| -> Box<dyn Source> { Box::new(Lines::new(path)) };
         let feed = |command: &String| -> Box<dyn Source> { Box::new(Pipe::new(command)) };
@@ -126,6 +145,8 @@ fn plan(mut words: impl Iterator<Item = String>) -> Result<Option<Plan>, String>
         feeds: Vec::new(),
         kubeconfig: None,
         namespace: None,
+        inside: None,
+        plain: false,
         dump: None,
         shot: None,
     };
@@ -141,6 +162,8 @@ fn plan(mut words: impl Iterator<Item = String>) -> Result<Option<Plan>, String>
             "--feed" => plan.feeds.push(number(&word, words.next())?),
             "--kubeconfig" => plan.kubeconfig = Some(number::<String>(&word, words.next())?.into()),
             "--namespace" => plan.namespace = Some(number(&word, words.next())?),
+            "--inside" => plan.inside = Some(number(&word, words.next())?),
+            "--plain" => plan.plain = true,
             "--dump" => plan.dump = Some(number(&word, words.next())?),
             "--shot" => shot.path = Some(number::<String>(&word, words.next())?.into()),
             "--bench" => shot.bench = number(&word, words.next())?,
@@ -203,10 +226,15 @@ mod tests {
     }
 
     #[test]
-    fn no_words_mean_the_simulated_cluster_in_a_window() {
+    fn no_words_mean_the_simulated_estate_in_a_window() {
         let plan = plan(words("")).unwrap().unwrap();
         assert_eq!((plan.nodes, plan.seed, plan.warm), (12, 7, 0));
         assert!(plan.shot.is_none());
+        let names: Vec<String> = plan.sources().iter().map(|source| source.name()).collect();
+        assert_eq!(names, ["estate", "prod (simulated)", "dev (simulated)"]);
+        let alone = super::plan(words("--plain --nodes 5")).unwrap().unwrap();
+        let names: Vec<String> = alone.sources().iter().map(|source| source.name()).collect();
+        assert_eq!(names, ["demo (simulated)"]);
     }
 
     #[test]
@@ -217,6 +245,9 @@ mod tests {
         assert_eq!(plan.clusters, ["prod", "staging"]);
         assert_eq!(plan.kubeconfig.as_deref().and_then(|path| path.to_str()), Some("/tmp/k.yaml"));
         assert_eq!((plan.namespace.as_deref(), plan.dump), (Some("shop"), Some(2.5)));
+        assert!(plan.inside.is_none());
+        let stood = super::plan(words("--kube dev --inside net/dev/apps")).unwrap().unwrap();
+        assert_eq!(stood.inside.as_deref(), Some("net/dev/apps"));
         let names: Vec<String> = plan.sources().iter().map(|source| source.name()).collect();
         assert_eq!(names, ["prod", "staging"]);
         assert_eq!(super::plan(words("--kube")).err().unwrap(), "--kube needs a value");
