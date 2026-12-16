@@ -12,6 +12,8 @@ pub struct Solid {
     pub pulse: f32,
     pub color: [f32; 4],
     pub glow: [f32; 4],
+    /// `[chosen, floats, 0, 0]`: a chosen solid is outlined; one that floats casts no shadow.
+    pub mark: [f32; 4],
 }
 
 #[repr(C)]
@@ -40,11 +42,25 @@ pub struct Quad {
     pub spare: [f32; 3],
 }
 
+/// Where the key light is asked to fall: shadows are cast around `focus`, out to `reach`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Light {
+    pub focus: Vec3,
+    pub reach: f32,
+}
+
+impl Default for Light {
+    fn default() -> Self {
+        Light { focus: Vec3::ZERO, reach: 40.0 }
+    }
+}
+
 #[derive(Default)]
 pub struct Frame {
     pub solids: [Vec<Solid>; SHAPES],
     pub lines: Vec<Line>,
     pub quads: Vec<Quad>,
+    pub light: Light,
 }
 
 impl Frame {
@@ -70,17 +86,42 @@ impl Frame {
     }
 }
 
+/// The colours and strengths a frame is lit and finished with. Colours are light, not paint: see `hex`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
-    pub haze: [f32; 3],
-    pub deep: [f32; 3],
+    pub zenith: [f32; 3],
+    pub horizon: [f32; 3],
+    pub ground: [f32; 3],
+    pub sun: [f32; 3],
+    pub sky: [f32; 3],
+    pub bounce: [f32; 3],
     pub accent: [f32; 3],
+    pub sunward: Vec3,
     pub grid: f32,
+    pub exposure: f32,
+    pub glare: f32,
+    pub vignette: f32,
+    pub occlusion: f32,
 }
 
 impl Default for Look {
     fn default() -> Self {
-        Look { haze: hex(0x1B1E25), deep: hex(0x08090B), accent: hex(0xDDFD02), grid: 0.55 }
+        let strong = |color: [f32; 3], by: f32| color.map(|part| part * by);
+        Look {
+            zenith: hex(0x08090B),
+            horizon: hex(0x1B1D22),
+            ground: hex(0x2A2B2F),
+            sun: strong([1.0, 0.96, 0.9], 1.5),
+            sky: strong([0.88, 0.92, 1.0], 0.8),
+            bounce: strong([0.6, 0.57, 0.54], 0.36),
+            accent: hex(0xDDFD02),
+            sunward: Vec3::new(-0.45, 0.8, 0.42),
+            grid: 0.55,
+            exposure: 1.0,
+            glare: 0.09,
+            vignette: 0.32,
+            occlusion: 0.85,
+        }
     }
 }
 
@@ -110,23 +151,79 @@ pub(crate) struct ViewBlock {
     unproject: [[f32; 4]; 4],
     eye: [f32; 4],
     screen: [f32; 4],
-    haze: [f32; 4],
-    deep: [f32; 4],
-    accent: [f32; 4],
 }
 
 impl ViewBlock {
-    pub(crate) fn of(eye: &Eye, look: &Look) -> ViewBlock {
-        let wide = |color: [f32; 3], last: f32| [color[0], color[1], color[2], last];
+    pub(crate) fn of(eye: &Eye) -> ViewBlock {
         ViewBlock {
             project: eye.project.to_cols_array_2d(),
             unproject: eye.project.inverse().to_cols_array_2d(),
             eye: eye.position.extend(eye.time).into(),
             screen: [eye.screen[0], eye.screen[1], eye.haze, 0.0],
-            haze: wide(look.haze, 1.0),
-            deep: wide(look.deep, look.grid),
-            accent: wide(look.accent, 1.0),
         }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(crate) struct SceneBlock {
+    cast: [[f32; 4]; 4],
+    sunward: [f32; 4],
+    sun: [f32; 4],
+    sky: [f32; 4],
+    bounce: [f32; 4],
+    zenith: [f32; 4],
+    horizon: [f32; 4],
+    ground: [f32; 4],
+    accent: [f32; 4],
+    focus: [f32; 4],
+    tune: [f32; 4],
+}
+
+impl SceneBlock {
+    pub(crate) fn of(look: &Look, sun: &Sun) -> SceneBlock {
+        let wide = |color: [f32; 3], last: f32| [color[0], color[1], color[2], last];
+        SceneBlock {
+            cast: sun.cast.to_cols_array_2d(),
+            sunward: sun.toward.extend(sun.texel).into(),
+            sun: wide(look.sun, 1.0),
+            sky: wide(look.sky, 1.0),
+            bounce: wide(look.bounce, 1.0),
+            zenith: wide(look.zenith, 1.0),
+            horizon: wide(look.horizon, look.grid),
+            ground: wide(look.ground, 1.0),
+            accent: wide(look.accent, 1.0),
+            focus: sun.focus.extend(sun.reach).into(),
+            tune: [look.exposure, look.glare, look.vignette, look.occlusion],
+        }
+    }
+}
+
+/// The key light as the shadow pass sees it: a box around the lit region, looked at from the sun.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Sun {
+    pub cast: Mat4,
+    pub toward: Vec3,
+    pub focus: Vec3,
+    pub reach: f32,
+    pub texel: f32,
+}
+
+impl Sun {
+    /// The region grows in steps and moves by whole texels, so shadows hold still while the eye moves.
+    pub(crate) fn over(light: &Light, toward: Vec3, texels: u32) -> Sun {
+        let toward = toward.try_normalize().unwrap_or(Vec3::Y);
+        let reach = 2f32.powf((light.reach.clamp(1.0, 4000.0).log2() * 2.0).ceil() / 2.0);
+        let back = reach * 2.0 + 120.0;
+        let up = if toward.y.abs() > 0.99 { Vec3::Z } else { Vec3::Y };
+        let look = glam::camera::rh::view::look_at_mat4(light.focus + toward * back, light.focus, up);
+        let lens = glam::camera::rh::proj::directx::orthographic(-reach, reach, -reach, reach, 1.0, back * 2.0);
+        let cast = lens * look;
+        let origin = cast.project_point3(Vec3::ZERO);
+        let step = 2.0 / texels as f32;
+        let snap =
+            Vec3::new((origin.x / step).round() * step - origin.x, (origin.y / step).round() * step - origin.y, 0.0);
+        Sun { cast: Mat4::from_translation(snap) * cast, toward, focus: light.focus, reach, texel: 1.0 / texels as f32 }
     }
 }
 
@@ -154,6 +251,26 @@ mod tests {
         assert!(frame.lines[7].end[1] > 1.9);
         frame.clear();
         assert!(frame.lines.is_empty());
+    }
+
+    #[test]
+    fn the_sun_looks_at_the_lit_region_and_moves_by_whole_texels() {
+        let toward = Vec3::new(-0.5, 0.78, 0.42);
+        let sun = Sun::over(&Light { focus: Vec3::new(3.0, 0.0, -2.0), reach: 37.0 }, toward, 1024);
+        assert!((sun.toward.length() - 1.0).abs() < 1e-5);
+        assert!(sun.reach >= 37.0 && sun.reach < 37.0 * 1.42, "the region grows in steps: {}", sun.reach);
+        let middle = sun.cast.project_point3(Vec3::new(3.0, 0.0, -2.0));
+        assert!(middle.x.abs() < 0.01 && middle.y.abs() < 0.01 && middle.z > 0.0 && middle.z < 1.0);
+        let edge = sun.cast.project_point3(Vec3::new(3.0 + sun.reach, 0.0, -2.0));
+        assert!(edge.x.abs() <= 1.01 && edge.y.abs() <= 1.01);
+        let nearer = sun.cast.project_point3(Vec3::new(3.0, 5.0, -2.0));
+        assert!(nearer.z < middle.z, "what is higher is nearer the sun");
+        let origin = sun.cast.project_point3(Vec3::ZERO);
+        let texel = 2.0 / 1024.0;
+        assert!(((origin.x / texel).round() * texel - origin.x).abs() < 1e-4);
+        let moved = Sun::over(&Light { focus: Vec3::new(3.013, 0.0, -2.0), reach: 37.0 }, toward, 1024);
+        let shift = (moved.cast.project_point3(Vec3::ZERO) - origin) / texel;
+        assert!((shift.x - shift.x.round()).abs() < 1e-2 && (shift.y - shift.y.round()).abs() < 1e-2);
     }
 
     #[test]

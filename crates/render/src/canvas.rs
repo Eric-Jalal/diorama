@@ -29,48 +29,9 @@ impl Gpu {
     }
 }
 
-pub struct Target<'a> {
-    pub color: &'a wgpu::TextureView,
-    pub resolve: Option<&'a wgpu::TextureView>,
-    pub depth: &'a wgpu::TextureView,
-}
-
-pub struct Canvas {
-    pub size: [u32; 2],
-    color: Option<wgpu::TextureView>,
-    depth: wgpu::TextureView,
-}
-
-impl Canvas {
-    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, size: [u32; 2], samples: u32) -> Canvas {
-        let size = size.map(|side| side.max(1));
-        let layer = |format| {
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: None,
-                size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: samples,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            });
-            texture.create_view(&Default::default())
-        };
-        Canvas { size, color: (samples > 1).then(|| layer(format)), depth: layer(wgpu::TextureFormat::Depth32Float) }
-    }
-
-    pub fn target<'a>(&'a self, onto: &'a wgpu::TextureView) -> Target<'a> {
-        match &self.color {
-            Some(color) => Target { color, resolve: Some(onto), depth: &self.depth },
-            None => Target { color: onto, resolve: None, depth: &self.depth },
-        }
-    }
-}
-
+/// A picture drawn with no window, to be read back.
 pub struct Offscreen {
-    pub canvas: Canvas,
+    pub size: [u32; 2],
     texture: wgpu::Texture,
     view: wgpu::TextureView,
 }
@@ -78,11 +39,11 @@ pub struct Offscreen {
 impl Offscreen {
     pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
-    pub fn new(device: &wgpu::Device, size: [u32; 2], samples: u32) -> Offscreen {
-        let canvas = Canvas::new(device, Offscreen::FORMAT, size, samples);
+    pub fn new(device: &wgpu::Device, size: [u32; 2]) -> Offscreen {
+        let size = size.map(|side| side.max(1));
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("offscreen"),
-            size: wgpu::Extent3d { width: canvas.size[0], height: canvas.size[1], depth_or_array_layers: 1 },
+            size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -92,15 +53,15 @@ impl Offscreen {
             texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&Default::default());
-        Offscreen { canvas, texture, view }
+        Offscreen { size, texture, view }
     }
 
-    pub fn target(&self) -> Target<'_> {
-        self.canvas.target(&self.view)
+    pub fn view(&self) -> &wgpu::TextureView {
+        &self.view
     }
 
     pub fn read(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Vec<u8> {
-        let [width, height] = self.canvas.size;
+        let [width, height] = self.size;
         let stride = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("readback"),

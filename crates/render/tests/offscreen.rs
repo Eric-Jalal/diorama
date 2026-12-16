@@ -1,4 +1,4 @@
-use diorama_render::{Eye, Frame, Gpu, Line, Offscreen, Painter, Renderer, Solid, hex};
+use diorama_render::{Eye, Frame, Gpu, Light, Line, Offscreen, Painter, Renderer, Solid, hex};
 use glam::Vec3;
 use std::path::Path;
 
@@ -6,7 +6,7 @@ const SIZE: [u32; 2] = [960, 600];
 
 fn solid(center: [f32; 3], size: [f32; 3], color: u32) -> Solid {
     let [red, green, blue] = hex(color);
-    Solid { center, load: -1.0, size, pulse: 0.0, color: [red, green, blue, 1.0], glow: [0.0; 4] }
+    Solid { center, load: -1.0, size, pulse: 0.0, color: [red, green, blue, 1.0], glow: [0.0; 4], mark: [0.0; 4] }
 }
 
 fn eye(position: Vec3, target: Vec3) -> Eye {
@@ -45,7 +45,7 @@ fn a_frame_is_drawn_off_screen_and_read_back() {
         eprintln!("no graphics adapter here; nothing drawn");
         return;
     };
-    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, Offscreen::FORMAT, 4, 26.0);
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, Offscreen::FORMAT, 26.0);
     let mut frame = Frame::default();
     frame.solids[0].push(solid([0.0, 0.1, 0.0], [14.0, 0.2, 9.0], 0x2A2F3A));
     frame.solids[0].push(solid([-4.0, 1.2, 0.0], [2.0, 2.0, 2.0], 0x6F7C91));
@@ -69,11 +69,13 @@ fn a_frame_is_drawn_off_screen_and_read_back() {
     painter.text(44.0, 40.0 + 2.0 * painter.font.line, "restarts 0 · → ● ▲", 1.0, [red, green, blue, 1.0]);
     frame.quads = painter.quads;
 
-    let offscreen = Offscreen::new(&gpu.device, SIZE, 4);
-    renderer.load(&gpu.device, &gpu.queue, &frame);
+    frame.light = Light { focus: Vec3::ZERO, reach: 14.0 };
+
+    let offscreen = Offscreen::new(&gpu.device, SIZE);
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    renderer.load(&gpu.device, &gpu.queue, &mut encoder, &frame);
     let view = eye(Vec3::new(3.0, 9.0, 17.0), Vec3::new(0.0, 2.2, 0.0));
-    renderer.draw(&gpu.device, &gpu.queue, &mut encoder, &offscreen.target(), &view, 0);
+    renderer.draw(&gpu.device, &gpu.queue, &mut encoder, offscreen.view(), SIZE, &view, 0);
     gpu.queue.submit([encoder.finish()]);
     let pixels = offscreen.read(&gpu.device, &gpu.queue);
     save("render-test.png", &pixels);
@@ -102,17 +104,18 @@ fn two_eyes_are_drawn_in_one_frame_and_each_sees_its_own_view() {
         eprintln!("no graphics adapter here; nothing drawn");
         return;
     };
-    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, Offscreen::FORMAT, 4, 26.0);
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, Offscreen::FORMAT, 26.0);
     let mut frame = Frame::default();
     frame.solids[0].push(solid([0.0, 1.0, 0.0], [2.0, 2.0, 2.0], 0xE8EAED));
-    renderer.load(&gpu.device, &gpu.queue, &frame);
 
-    let (left, right) = (Offscreen::new(&gpu.device, SIZE, 4), Offscreen::new(&gpu.device, SIZE, 4));
+    let (left, right) = (Offscreen::new(&gpu.device, SIZE), Offscreen::new(&gpu.device, SIZE));
     let (apart, target) = (Vec3::X * 0.6, Vec3::new(0.0, 1.0, 0.0));
     let stand = Vec3::new(0.0, 4.0, 12.0);
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    renderer.draw(&gpu.device, &gpu.queue, &mut encoder, &left.target(), &eye(stand - apart, target - apart), 0);
-    renderer.draw(&gpu.device, &gpu.queue, &mut encoder, &right.target(), &eye(stand + apart, target + apart), 1);
+    renderer.load(&gpu.device, &gpu.queue, &mut encoder, &frame);
+    let (first, second) = (eye(stand - apart, target - apart), eye(stand + apart, target + apart));
+    renderer.draw(&gpu.device, &gpu.queue, &mut encoder, left.view(), SIZE, &first, 0);
+    renderer.draw(&gpu.device, &gpu.queue, &mut encoder, right.view(), SIZE, &second, 1);
     gpu.queue.submit([encoder.finish()]);
 
     let middle = |pixels: &[u8]| {
@@ -125,4 +128,45 @@ fn two_eyes_are_drawn_in_one_frame_and_each_sees_its_own_view() {
         (middle(&left.read(&gpu.device, &gpu.queue)), middle(&right.read(&gpu.device, &gpu.queue)));
     assert!(seen_left > seen_right + 20.0, "the left eye sees the block further right: {seen_left} and {seen_right}");
     assert!((seen_left + seen_right - SIZE[0] as f32).abs() < 6.0, "the two views mirror each other about the middle");
+}
+
+#[test]
+fn a_block_throws_a_shadow_and_one_that_floats_does_not() {
+    let Ok(gpu) = Gpu::headless() else {
+        eprintln!("no graphics adapter here; nothing drawn");
+        return;
+    };
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, Offscreen::FORMAT, 26.0);
+    let view = eye(Vec3::new(0.0, 20.0, 7.0), Vec3::ZERO);
+    let toward = renderer.look.sunward.normalize();
+    let top = Vec3::new(0.0, 2.2, 0.0);
+    let shaded = top - toward * ((top.y - 0.2) / toward.y);
+    let open = Vec3::new(-shaded.x, 0.2, -shaded.z);
+    let pixel = |place: Vec3| {
+        let seen = view.project.project_point3(place);
+        (((seen.x * 0.5 + 0.5) * SIZE[0] as f32) as u32, ((0.5 - seen.y * 0.5) * SIZE[1] as f32) as u32)
+    };
+    let mut seen = |floats: f32| {
+        let mut frame = Frame::default();
+        frame.solids[0].push(solid([0.0, 0.1, 0.0], [16.0, 0.2, 16.0], 0xB0B4BC));
+        frame.solids[0]
+            .push(Solid { mark: [0.0, floats, 0.0, 0.0], ..solid([0.0, 1.2, 0.0], [2.0, 2.0, 2.0], 0xB0B4BC) });
+        frame.light = Light { focus: Vec3::ZERO, reach: 12.0 };
+        let offscreen = Offscreen::new(&gpu.device, SIZE);
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        renderer.load(&gpu.device, &gpu.queue, &mut encoder, &frame);
+        renderer.draw(&gpu.device, &gpu.queue, &mut encoder, offscreen.view(), SIZE, &view, 0);
+        gpu.queue.submit([encoder.finish()]);
+        let pixels = offscreen.read(&gpu.device, &gpu.queue);
+        let light = |place: Vec3| {
+            let (x, y) = pixel(place);
+            bright(at(&pixels, x, y))
+        };
+        (light(shaded), light(open))
+    };
+    let (in_shadow, in_light) = seen(0.0);
+    assert!(in_light > 300, "the floor in the open is lit: {in_light}");
+    assert!(in_shadow * 10 < in_light * 7, "the floor behind the block is in its shadow: {in_shadow} and {in_light}");
+    let (under_floating, beside) = seen(1.0);
+    assert!(under_floating * 10 > beside * 9, "what floats throws no shadow: {under_floating} and {beside}");
 }
