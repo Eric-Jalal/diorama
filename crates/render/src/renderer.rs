@@ -3,7 +3,7 @@ use crate::kit::{self, BLOCK, COMPARE, DEPTH, Depth, LIT, PICTURE, Recipe, SAMPL
 use crate::layers::{Layers, Layouts};
 use crate::mesh::Vertex;
 use crate::shapes::{MESHES, Shapes};
-use crate::{Atlas, Eye, Font, Frame, Line, Look, Quad, Solid};
+use crate::{Atlas, Eye, Field, Font, Frame, Label, Line, Look, Quad, Script, Solid};
 use bytemuck::Pod;
 use std::mem::size_of;
 use wgpu::util::DeviceExt;
@@ -19,8 +19,10 @@ const GLARE: &str = include_str!("shaders/glare.wgsl");
 pub struct Renderer {
     pub look: Look,
     font: Font,
+    script: Script,
     layouts: Layouts,
     atlas: wgpu::TextureView,
+    field: wgpu::TextureView,
     text: wgpu::Sampler,
     smooth: wgpu::Sampler,
     compare: wgpu::Sampler,
@@ -32,6 +34,7 @@ pub struct Renderer {
     corners: wgpu::Buffer,
     shapes: Shapes,
     solids: Vec<Stream>,
+    labels: Stream,
     lines: Stream,
     quads: Stream,
 }
@@ -46,6 +49,7 @@ struct Pipes {
     shadow: wgpu::RenderPipeline,
     sky: wgpu::RenderPipeline,
     solid: wgpu::RenderPipeline,
+    label: wgpu::RenderPipeline,
     line: wgpu::RenderPipeline,
     quad: wgpu::RenderPipeline,
     shade: wgpu::RenderPipeline,
@@ -94,6 +98,7 @@ fn layouts(device: &wgpu::Device) -> Layouts {
                 (paint, SMOOTH),
                 (paint, depths(false)),
                 (paint, COMPARE),
+                (paint, PICTURE),
             ],
         ),
         cast: kit::layout(device, "cast", &[(wgpu::ShaderStages::VERTEX, BLOCK)]),
@@ -120,6 +125,8 @@ fn pipes(device: &wgpu::Device, layouts: &Layouts, format: wgpu::TextureFormat) 
     let solid =
         wgpu::vertex_attr_array![5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4, 9 => Float32x4];
     let line = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4];
+    let label =
+        wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4];
     let quad = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4];
     let corners = Some(wgpu::VertexBufferLayout {
         array_stride: size_of::<Vertex>() as u64,
@@ -200,6 +207,14 @@ fn pipes(device: &wgpu::Device, layouts: &Layouts, format: wgpu::TextureFormat) 
             None,
             Some(wgpu::Face::Back),
         ),
+        label: scene(
+            "label",
+            include_str!("shaders/label.wgsl"),
+            &[each(size_of::<Label>(), &label)],
+            Depth::tested(false),
+            over,
+            None,
+        ),
         line: scene(
             "line",
             include_str!("shaders/line.wgsl"),
@@ -242,8 +257,8 @@ fn pipes(device: &wgpu::Device, layouts: &Layouts, format: wgpu::TextureFormat) 
     }
 }
 
-fn atlas(device: &wgpu::Device, queue: &wgpu::Queue, text: f32) -> (wgpu::TextureView, Font) {
-    let Atlas { pixels, size, font } = Atlas::build(text);
+/// A picture of one value a texel, for letters.
+fn sheet_of(device: &wgpu::Device, queue: &wgpu::Queue, pixels: &[u8], size: [u32; 2]) -> wgpu::TextureView {
     let extent = wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 };
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("atlas"),
@@ -263,17 +278,20 @@ fn atlas(device: &wgpu::Device, queue: &wgpu::Queue, text: f32) -> (wgpu::Textur
             origin: wgpu::Origin3d::ZERO,
             aspect: wgpu::TextureAspect::All,
         },
-        &pixels,
+        pixels,
         wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(size[0]), rows_per_image: Some(size[1]) },
         extent,
     );
-    (texture.create_view(&Default::default()), font)
+    texture.create_view(&Default::default())
 }
 
 impl Renderer {
     /// `format` is the format of the pictures drawn onto; `text` is the size of HUD text in pixels.
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat, text: f32) -> Renderer {
-        let (atlas, font) = atlas(device, queue, text);
+        let Atlas { pixels, size, font } = Atlas::build(text);
+        let atlas = sheet_of(device, queue, &pixels, size);
+        let Field { pixels, size, script } = Field::build();
+        let field = sheet_of(device, queue, &pixels, size);
         let linear = wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
@@ -292,8 +310,10 @@ impl Renderer {
         Renderer {
             look: Look::default(),
             font,
+            script,
             pipes: pipes(device, &layouts, format),
             atlas,
+            field,
             text: device.create_sampler(&linear),
             smooth: device.create_sampler(&linear),
             compare: device.create_sampler(&compare),
@@ -305,13 +325,20 @@ impl Renderer {
             corners,
             shapes,
             solids: (0..MESHES).map(|_| Stream::new(device)).collect(),
+            labels: Stream::new(device),
             lines: Stream::new(device),
             quads: Stream::new(device),
         }
     }
 
+    /// The typeface of the HUD.
     pub fn font(&self) -> &Font {
         &self.font
+    }
+
+    /// The typeface of what is written on things in the world.
+    pub fn script(&self) -> &Script {
+        &self.script
     }
 
     /// Takes in what is to be drawn and casts its shadows. Once a frame, before any eye is drawn.
@@ -325,6 +352,7 @@ impl Renderer {
         for (stream, solids) in self.solids.iter_mut().zip(&frame.solids) {
             stream.fill(device, queue, solids);
         }
+        self.labels.fill(device, queue, &frame.labels);
         self.lines.fill(device, queue, &frame.lines);
         self.quads.fill(device, queue, &frame.quads);
         let sun = Sun::over(&frame.light, self.look.sunward, SHADOW);
@@ -368,6 +396,7 @@ impl Renderer {
                     wgpu::BindingResource::Sampler(&self.text),
                     wgpu::BindingResource::TextureView(&self.shadow),
                     wgpu::BindingResource::Sampler(&self.compare),
+                    wgpu::BindingResource::TextureView(&self.field),
                 ],
             );
             self.eyes.push(Held { view, group, layers: None });
@@ -419,6 +448,11 @@ impl Renderer {
             pass.draw(0..3, 0..1);
             pass.set_pipeline(&self.pipes.solid);
             self.shapes(&mut pass);
+            if self.labels.count > 0 {
+                pass.set_pipeline(&self.pipes.label);
+                pass.set_vertex_buffer(0, self.labels.buffer.slice(..));
+                pass.draw(0..6, 0..self.labels.count);
+            }
             if self.lines.count > 0 {
                 pass.set_pipeline(&self.pipes.line);
                 pass.set_vertex_buffer(0, self.lines.buffer.slice(..));

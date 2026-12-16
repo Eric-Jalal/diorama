@@ -50,4 +50,5 @@ scripts/check.sh
 Format, lint, every test, and a build of the engine for the headset targets. There is no
 pipeline; this is the gate.
 
-The font is Geist Mono, under the SIL Open Font License (`crates/render/assets/OFL.txt`).
+The fonts are Geist Mono (the HUD) and Geist SemiBold (names on things), under the SIL Open Font
+License (`crates/render/assets/OFL.txt`).

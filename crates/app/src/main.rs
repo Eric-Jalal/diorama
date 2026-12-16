@@ -2,6 +2,7 @@ mod app;
 mod camera;
 mod feeds;
 mod hud;
+mod lettering;
 mod shot;
 mod stage;
 mod window;

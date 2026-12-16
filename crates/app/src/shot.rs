@@ -41,7 +41,7 @@ impl Shot {
 pub fn shoot(sources: Vec<Box<dyn Source>>, shot: &Shot) -> Result<(), String> {
     let gpu = Gpu::headless()?;
     let mut renderer = Renderer::new(&gpu.device, &gpu.queue, Offscreen::FORMAT, 13.0 * shot.scale);
-    let mut app = App::new(renderer.font().clone(), sources);
+    let mut app = App::new(renderer.font().clone(), renderer.script().clone(), sources);
     app.screen = shot.size.map(|side| side as f32);
     app.scale = shot.scale;
     if !app.feeds.wait(&mut app.stage.world, Duration::from_secs(20)) {

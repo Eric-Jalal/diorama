@@ -123,6 +123,8 @@ in   {"ask":"open","key":"dc/rack1/h7"}
 - 2026-12-16: a frame is lit: shadows from a key light, high dynamic range, ambient occlusion,
   glare from what glows, and a finish that keeps hue. See [graphics/light.md](graphics/light.md).
 - Text is the engine's own: one font atlas, one pipeline. There is no interface toolkit.
+- 2026-12-16: names are written on the things themselves, in the world, in a second typeface kept
+  as a distance field. See [graphics/names.md](graphics/names.md).
 
 ## The Kubernetes source
 

@@ -3,7 +3,7 @@ use crate::feeds::Feeds;
 use crate::hud::{Hud, Pointer};
 use crate::stage::{Edges, Sight, Stage};
 use diorama_model::{Key, Request, Source};
-use diorama_render::{Eye, Font, Frame, Light, Painter};
+use diorama_render::{Eye, Font, Frame, Light, Painter, Script};
 use glam::Vec3;
 
 const HINT: &str = "drag orbit · right-drag pan · scroll zoom · click select · double-click dive · / search · n next trouble · e edges · esc back";
@@ -27,6 +27,7 @@ pub struct App {
     pub scale: f32,
     pub cursor: [f32; 2],
     painter: Painter,
+    script: Script,
     time: f32,
     homed: bool,
     asked: f32,
@@ -34,7 +35,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(font: Font, sources: Vec<Box<dyn Source>>) -> App {
+    pub fn new(font: Font, script: Script, sources: Vec<Box<dyn Source>>) -> App {
         App {
             stage: Stage::new(),
             camera: Camera::new(),
@@ -45,6 +46,7 @@ impl App {
             scale: 1.0,
             cursor: [-1.0, -1.0],
             painter: Painter::new(font),
+            script,
             time: 0.0,
             homed: false,
             asked: 0.0,
@@ -84,14 +86,15 @@ impl App {
         self.frame.clear();
         self.frame.light = Light { focus: self.camera.focus(), reach: self.camera.span() };
         self.painter.clear();
+        let (right, up) = self.camera.frame_of_sight();
         let sight = Sight {
             eye: self.camera.position(),
-            project: self.eye().project,
-            screen: self.screen,
+            right,
+            up,
             focal: self.camera.focal(self.screen[1]),
             scale: self.scale,
         };
-        self.stage.draw(&mut self.frame, &mut self.painter, &sight);
+        self.stage.draw(&mut self.frame, &mut self.painter, &self.script, &sight);
         let note = format!("{HINT}     {:.0} fps · {} solids", 1.0 / self.pace.max(1e-4), self.stage.solids());
         let pointer = Pointer { screen: self.screen, scale: self.scale, cursor: self.cursor };
         self.hud.paint(&mut self.painter, &self.stage, &self.feeds, &pointer, &note);
@@ -263,7 +266,7 @@ mod tests {
     use super::*;
     use diorama_kube::{NODE, POD, Sim};
     use diorama_model::{Delta, Status};
-    use diorama_render::Atlas;
+    use diorama_render::{Atlas, Field};
     use std::time::Duration;
 
     fn run(app: &mut App, frames: usize) {
@@ -272,7 +275,7 @@ mod tests {
 
     fn app(warm: usize) -> App {
         let sim = Sim::new("demo", 6, 7).warmed(warm).every(Duration::from_secs(3600));
-        let mut app = App::new(Atlas::build(26.0).font, vec![Box::new(sim)]);
+        let mut app = App::new(Atlas::build(26.0).font, Field::build().script, vec![Box::new(sim)]);
         (app.screen, app.scale) = ([1600.0, 1000.0], 2.0);
         assert!(app.feeds.wait(&mut app.stage.world, Duration::from_secs(10)));
         run(&mut app, 60);

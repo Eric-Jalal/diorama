@@ -4,6 +4,7 @@
 @group(0) @binding(3) var atlas_sampler: sampler;
 @group(0) @binding(4) var shadow_map: texture_depth_2d;
 @group(0) @binding(5) var shadow_sampler: sampler_comparison;
+@group(0) @binding(6) var script: texture_2d<f32>;
 
 fn hazed(color: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
     let far = length(world - view.eye.xyz);

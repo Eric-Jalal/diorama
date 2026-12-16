@@ -114,6 +114,13 @@ impl Camera {
         }
     }
 
+    /// Which way is right and which way is up, as the eye sees it.
+    pub fn frame_of_sight(&self) -> (Vec3, Vec3) {
+        let forward = (self.now.target - self.position()).normalize();
+        let right = forward.cross(Vec3::Y).normalize();
+        (right, right.cross(forward))
+    }
+
     pub fn ray(&self, cursor: [f32; 2], screen: [f32; 2]) -> (Vec3, Vec3) {
         let forward = (self.now.target - self.position()).normalize();
         let right = forward.cross(Vec3::Y).normalize();

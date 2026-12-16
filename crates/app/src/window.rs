@@ -59,7 +59,7 @@ impl Live {
         surface.configure(&gpu.device, &config);
         let scale = window.scale_factor() as f32;
         let renderer = Renderer::new(&gpu.device, &gpu.queue, config.format, 13.0 * scale);
-        let mut app = App::new(renderer.font().clone(), sources);
+        let mut app = App::new(renderer.font().clone(), renderer.script().clone(), sources);
         app.screen = [config.width as f32, config.height as f32];
         app.scale = scale;
         Ok(Live {

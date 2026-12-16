@@ -75,6 +75,11 @@ impl P {
         self.anchor * REFERENCE + self.offset
     }
 
+    /// Where the point is for a thing of this size and unit, from the thing's middle.
+    pub fn place(self, size: Vec3, unit: f32) -> Vec3 {
+        self.anchor * size + self.offset * unit
+    }
+
     fn moved(self, by: Vec3) -> P {
         P { anchor: self.anchor, offset: self.offset + by }
     }
