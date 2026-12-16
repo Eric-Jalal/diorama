@@ -51,9 +51,11 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     let load = in.gauge.x;
     if load >= 0.0 && abs(normal.y) < 0.5 {
         let height = in.local.y + 0.5;
-        let heat = mix(vec3<f32>(0.04, 0.3, 0.24), vec3<f32>(0.8, 0.1, 0.04), smoothstep(0.55, 0.95, load));
         let filled = 1.0 - smoothstep(load - 0.01, load + 0.01, height);
-        color = mix(color, heat * (0.25 + 0.75 * light), filled * 0.8);
+        let mark = 1.0 - smoothstep(0.0, 0.035, abs(height - load));
+        let hot = vec3<f32>(0.85, 0.2, 0.05) * (0.3 + 0.7 * light);
+        color = mix(color * 0.42, mix(color * 1.12, hot, smoothstep(0.82, 0.97, load) * 0.75), filled);
+        color = color + vec3<f32>(0.1) * mark;
     }
 
     let beat = select(1.0, 0.55 + 0.45 * sin(view.eye.w * in.gauge.y), in.gauge.y > 0.0);
@@ -61,5 +63,11 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     color = color * (1.0 + 0.5 * line) + vec3<f32>(0.035) * line;
     color = mix(color, in.glow.rgb * (0.3 + 0.7 * light), 0.62 * strength);
     color = mix(color, in.glow.rgb, line * strength);
+
+    let chosen = step(1.5, in.color.a);
+    let gaze = normalize(view.eye.xyz - in.world);
+    let rim = pow(1.0 - max(dot(normal, gaze), 0.0), 2.0);
+    let outline = (1.0 - smoothstep(1.6, 3.4, edge / max(fwidth(edge), 1e-6))) * in.size.w;
+    color = mix(color, view.accent.rgb, chosen * max(outline, rim * 0.6));
     return vec4<f32>(hazed(color, in.world), 1.0);
 }
