@@ -209,27 +209,22 @@ impl Layout {
         if kids.is_empty() {
             return (Vec2::ZERO, 0.0);
         }
-        let sizes = || kids.iter().map(|&kid| self.items[kid].size);
-        let area: f32 = sizes().map(|size| (size.x + gap) * (size.z + gap)).sum();
-        let limit = sizes().map(|size| size.x).fold(area.sqrt(), f32::max);
-        let (mut x, mut z, mut depth, mut width, mut height) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
-        for &kid in kids {
-            let size = self.items[kid].size;
-            if x > 0.0 && x + size.x > limit {
-                z += depth + gap;
-                (x, depth) = (0.0, 0.0);
-            }
-            self.items[kid].offset = Vec3::new(x + size.x / 2.0, floor, z + size.z / 2.0);
-            x += size.x + gap;
-            width = width.max(x - gap);
-            depth = depth.max(size.z);
-            height = height.max(size.y);
+        let sizes: Vec<Vec3> = kids.iter().map(|&kid| self.items[kid].size).collect();
+        let area: f32 = sizes.iter().map(|size| (size.x + gap) * (size.z + gap)).sum();
+        let widest = sizes.iter().map(|size| size.x).fold(0.0, f32::max);
+        let waste = |extent: Vec2| extent.x * extent.y * (1.0 + 0.6 * (extent.x / extent.y).ln().abs());
+        let (_, extent, places) = [0.7, 0.85, 1.0, 1.15, 1.3, 1.5, 1.8]
+            .into_iter()
+            .map(|stretch| {
+                let (extent, places) = shelves(&sizes, gap, (area.sqrt() * stretch).max(widest));
+                (waste(extent), extent, places)
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .expect("there is a shelf width to try");
+        for (&kid, place) in kids.iter().zip(places) {
+            self.items[kid].offset = Vec3::new(place.x - extent.x / 2.0, floor, place.y - extent.y / 2.0);
         }
-        let extent = Vec2::new(width, z + depth);
-        for &kid in kids {
-            self.items[kid].offset -= Vec3::new(extent.x / 2.0, 0.0, extent.y / 2.0);
-        }
-        (extent, height)
+        (extent, sizes.iter().map(|size| size.y).fold(0.0, f32::max))
     }
 
     fn settle(&mut self, kids: &[usize], base: Vec3, size: Vec3, pad: f32) {
@@ -237,7 +232,7 @@ impl Layout {
             self.put(kid, base + self.items[kid].offset);
         }
         let inner = Vec2::new(size.x - 2.0 * pad, size.z - 2.0 * pad);
-        let hover = (0.1 * size.x.max(size.z)).max(2.0 * size.y);
+        let hover = (0.2 * size.x.max(size.z)).max(3.0 * size.y);
         for plane in self.planes(kids) {
             let members = self.on_plane(kids, plane);
             let cell = self.cell(&members);
@@ -302,6 +297,22 @@ impl Layout {
     }
 }
 
+fn shelves(sizes: &[Vec3], gap: f32, limit: f32) -> (Vec2, Vec<Vec2>) {
+    let (mut x, mut z, mut depth, mut width) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    let mut places = Vec::with_capacity(sizes.len());
+    for size in sizes {
+        if x > 0.0 && x + size.x > limit {
+            z += depth + gap;
+            (x, depth) = (0.0, 0.0);
+        }
+        places.push(Vec2::new(x + size.x / 2.0, z + size.z / 2.0));
+        x += size.x + gap;
+        width = width.max(x - gap);
+        depth = depth.max(size.z);
+    }
+    (Vec2::new(width, z + depth), places)
+}
+
 fn columns(extent: f32, cell: f32) -> usize {
     ((extent / cell).floor() as usize).max(1)
 }
@@ -321,8 +332,8 @@ fn sort(world: &World, entities: &mut [&Entity]) {
 fn color(kind: &Kind, entity: &Entity) -> [f32; 3] {
     let group = kind.group_by.as_ref().and_then(|attr| entity.attrs.get(attr));
     match (group, kind.color) {
-        (Some(group), _) => tone(hue(group), 0.42, 0.56),
+        (Some(group), _) => tone(hue(group), 0.36, 0.54),
         (None, Some(color)) => color,
-        (None, None) => tone(hue(&entity.kind), 0.25, 0.5),
+        (None, None) => tone(hue(&entity.kind), 0.22, 0.5),
     }
 }

@@ -1,6 +1,6 @@
 pub fn hue(text: &str) -> f32 {
     let hash = text.bytes().fold(0x811c9dc5u32, |hash, byte| (hash ^ byte as u32).wrapping_mul(0x01000193));
-    (hash % 360) as f32
+    80.0 + (hash % 240) as f32
 }
 
 pub fn tone(hue: f32, saturation: f32, lightness: f32) -> [f32; 3] {
