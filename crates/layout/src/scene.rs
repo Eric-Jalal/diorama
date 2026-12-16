@@ -1,0 +1,118 @@
+use crate::{Item, Layout, Lod};
+use glam::Vec3;
+use std::collections::BTreeMap;
+
+const HIDDEN: u32 = u32::MAX;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Solid {
+    pub item: usize,
+    pub center: Vec3,
+    pub size: Vec3,
+    pub open: bool,
+}
+
+impl Solid {
+    fn of(index: usize, item: &Item, open: bool) -> Solid {
+        if open {
+            let size = Vec3::new(item.size.x, item.floor, item.size.z);
+            Solid { item: index, center: item.base() + Vec3::Y * item.floor / 2.0, size, open }
+        } else {
+            Solid { item: index, center: item.center, size: item.size, open }
+        }
+    }
+
+    pub fn anchor(&self, item: &Item) -> Vec3 {
+        if item.plane > 0 { self.center } else { self.center + Vec3::Y * self.size.y / 2.0 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Edge {
+    pub from: usize,
+    pub to: usize,
+    pub start: Vec3,
+    pub end: Vec3,
+    pub count: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hit {
+    pub item: usize,
+    pub distance: f32,
+    pub point: Vec3,
+}
+
+#[derive(Default)]
+pub struct Scene {
+    pub solids: Vec<Solid>,
+    pub edges: Vec<Edge>,
+    slots: Vec<u32>,
+}
+
+impl Scene {
+    pub fn build(layout: &Layout, lod: &Lod) -> Scene {
+        let mut solids = Vec::new();
+        let mut slots = vec![HIDDEN; layout.len()];
+        let mut pending: Vec<usize> = layout.roots().iter().rev().copied().collect();
+        while let Some(index) = pending.pop() {
+            let item = layout.item(index);
+            let open = !item.children.is_empty() && lod.is_open(&item.key);
+            slots[index] = solids.len() as u32;
+            solids.push(Solid::of(index, item, open));
+            if open {
+                pending.extend(item.children.iter().rev());
+            }
+        }
+        let mut scene = Scene { solids, edges: Vec::new(), slots };
+        let mut merged: BTreeMap<(usize, usize), u32> = BTreeMap::new();
+        for &(from, to) in layout.links() {
+            let ends = (scene.shown(layout, from), scene.shown(layout, to));
+            if ends.0 != ends.1 {
+                *merged.entry(ends).or_default() += 1;
+            }
+        }
+        scene.edges = merged
+            .into_iter()
+            .map(|((from, to), count)| Edge {
+                from,
+                to,
+                start: scene.solids[scene.slots[from] as usize].anchor(layout.item(from)),
+                end: scene.solids[scene.slots[to] as usize].anchor(layout.item(to)),
+                count,
+            })
+            .collect();
+        scene
+    }
+
+    pub fn solid(&self, item: usize) -> Option<&Solid> {
+        self.slots.get(item).filter(|&&slot| slot != HIDDEN).map(|&slot| &self.solids[slot as usize])
+    }
+
+    pub fn shown(&self, layout: &Layout, mut item: usize) -> usize {
+        while self.slots[item] == HIDDEN {
+            match layout.item(item).parent {
+                Some(parent) => item = parent,
+                None => break,
+            }
+        }
+        item
+    }
+
+    pub fn pick(&self, origin: Vec3, direction: Vec3) -> Option<Hit> {
+        self.solids
+            .iter()
+            .filter_map(|solid| Some((cross(origin, direction, solid)?, solid.item)))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(distance, item)| Hit { item, distance, point: origin + direction * distance })
+    }
+}
+
+fn cross(origin: Vec3, direction: Vec3, solid: &Solid) -> Option<f32> {
+    let inverse = direction.recip();
+    let low = (solid.center - solid.size / 2.0 - origin) * inverse;
+    let high = (solid.center + solid.size / 2.0 - origin) * inverse;
+    let enter = low.min(high).max_element().max(0.0);
+    let leave = low.max(high).min_element();
+    (leave >= enter).then_some(enter)
+}
