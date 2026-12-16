@@ -6,14 +6,23 @@ connections between them become a world you can orbit, dive into and read.
 Kubernetes is the first provider. The engine itself knows nothing about Kubernetes: sources
 describe a world as a stream of small changes, and the engine places, draws and updates it.
 
-![The simulated cluster](docs/shots/02-home.png)
+![An estate: the internet, two networks and an office](docs/shots/17-estate.png)
+
+A cluster is a hall, a node a rack in it, a pod a unit of the rack, a container a shipping
+container in the pod with its sidecar hitched beside it. Every thing says what it is and what
+it is called, on itself. Networks are ground one must be let into; what connects them is
+drawn as what it is, and a link nobody declared stands out.
+
+![Racks with their names](docs/shots/15-names-racks.png)
+![Open pods: containers, sidecars and an init container](docs/shots/16-names-pods.png)
 
 ## Run
 
 ```
-cargo run -p diorama                                  # a simulated cluster, no network
+cargo run -p diorama                                  # a simulated estate, no network
+cargo run -p diorama -- --plain                       # one simulated cluster
 cargo run -p diorama -- --kube CONTEXT                # a real cluster, read-only
-cargo run -p diorama -- --kube CONTEXT --file examples/bastion/access.jsonl
+cargo run -p diorama -- --file my-estate.jsonl --kube CONTEXT --inside net/dev/apps
 cargo run -p diorama -- --feed "python3 examples/docker/feed.py"
 cargo run -p diorama -- --help
 ```
@@ -40,6 +49,8 @@ named; it never uses whichever one happens to be current.
 
 - [docs/architecture.md](docs/architecture.md): how it is built, and the lines of JSON a source speaks.
 - [docs/vision-pro.md](docs/vision-pro.md): what is in place for Apple Vision Pro and what is not.
+- [docs/graphics/](docs/graphics/README.md): how it draws: the light, the shapes, the names, the
+  networks, each with what was decided and when.
 
 ## Check
 

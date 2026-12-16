@@ -48,6 +48,9 @@ The first four have no idea what Kubernetes is, and build for a headset as they 
   is inside it (`floor`, `stack`, `row`), size, colour, the attribute its entities are grouped
   and coloured by, the plane it hovers on, the order among siblings, and how near the eye must be
   before it opens. See [graphics/shapes.md](graphics/shapes.md).
+- 2026-12-16: seven more shapes (`plot`, `plaza`, `tower`, `globe`, `drum`, `laptop`, `cloud`), and a
+  kind may say how the links of that kind are drawn (`thread`, `cable`, `pipe`, `tunnel`). A plot or a
+  plaza marks off a network. See [graphics/networks.md](graphics/networks.md).
   A kind is data. A source may define or redefine one at any time; an unknown kind is a plain box.
 - **Status** is one of `unknown`, `done`, `ok`, `progressing`, `warn`, `error`. A closed parent
   shows the worst status inside it.
@@ -92,6 +95,8 @@ in   {"ask":"open","key":"dc/rack1/h7"}
 ## The layout
 
 - Children stand on their parent's floor, packed in shelves, in a stable order.
+- 2026-12-16: on the ground itself, things of one order are packed together and the orders stand
+  side by side from left to right, their fronts in line.
 - 2026-12-16: shelves are one of three arrangements. A kind may instead stack its children in
   columns, all made the same size (the units of a rack), or set them in a row with their faces
   flush (the containers of a pod). On a floor, what is taller than it is deep gets an aisle in
