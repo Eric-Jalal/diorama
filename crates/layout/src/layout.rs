@@ -1,5 +1,5 @@
 use crate::color::{hue, tone};
-use diorama_model::{Arrange, Entity, Fit, Key, Kind, Shape, Status, World};
+use diorama_model::{Arrange, Entity, Fit, Key, Kind, Line, Shape, Status, World};
 use glam::{Vec2, Vec3};
 use std::collections::HashMap;
 
@@ -17,6 +17,7 @@ pub struct Item {
     pub children: Vec<usize>,
     pub depth: u8,
     pub plane: u8,
+    pub order: i32,
     pub shape: Shape,
     pub arrange: Arrange,
     /// The measure the shape's details are drawn to: the smallest side its kind declares.
@@ -30,9 +31,19 @@ pub struct Item {
     pub center: Vec3,
     pub size: Vec3,
     pub floor: f32,
+    /// The piece of ground that marks off the network this stands in, if any: itself, if it is one.
+    pub zone: Option<usize>,
     offset: Vec3,
     pad: f32,
     apron: f32,
+}
+
+/// How the links of one kind are drawn.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Wire {
+    pub kind: String,
+    pub line: Line,
+    pub color: Option<[f32; 3]>,
 }
 
 impl Item {
@@ -63,7 +74,8 @@ pub struct Layout {
     items: Vec<Item>,
     index: HashMap<Key, usize>,
     roots: Vec<usize>,
-    links: Vec<(usize, usize)>,
+    wires: Vec<Wire>,
+    links: Vec<(usize, usize, usize)>,
     near: Vec<Vec<usize>>,
     placed: Vec<bool>,
     min: Vec3,
@@ -97,13 +109,38 @@ impl Layout {
         layout.connect(world);
         layout.placed = vec![false; layout.items.len()];
         let roots = layout.roots.clone();
-        if !roots.is_empty() {
-            let plan = layout.arrange(&roots, Arrange::Floor, Room::Ground);
-            layout.settle(&roots, Vec3::ZERO, plan.size, plan.pad, plan.apron);
-        }
+        layout.spread(&roots);
         layout.min = layout.items.iter().map(Item::min).fold(Vec3::ZERO, Vec3::min);
         layout.max = layout.items.iter().map(Item::max).fold(Vec3::ZERO, Vec3::max);
         layout
+    }
+
+    /// Sets the worlds out on the ground. Roots of one order are packed together, and the orders
+    /// stand side by side from left to right with their fronts in line: the public internet, then
+    /// the network behind it, then the one behind that. With one order, it is one packed block.
+    fn spread(&mut self, roots: &[usize]) {
+        let mut orders: Vec<i32> = roots.iter().map(|&root| self.items[root].order).collect();
+        orders.sort_unstable();
+        orders.dedup();
+        let blocks: Vec<(Vec<usize>, Plan)> = orders
+            .iter()
+            .map(|&order| {
+                let block: Vec<usize> = roots.iter().copied().filter(|&root| self.items[root].order == order).collect();
+                let plan = self.arrange(&block, Arrange::Floor, Room::Ground);
+                (block, plan)
+            })
+            .collect();
+        let widest = blocks.iter().map(|(_, plan)| plan.size.x).fold(0.0, f32::max);
+        let deepest = blocks.iter().map(|(_, plan)| plan.size.z).fold(0.0, f32::max);
+        let gap = (0.16 * widest).max(2.0);
+        let across =
+            blocks.iter().map(|(_, plan)| plan.size.x).sum::<f32>() + gap * blocks.len().saturating_sub(1) as f32;
+        let mut left = -across / 2.0;
+        for (block, plan) in blocks {
+            let base = Vec3::new(left + plan.size.x / 2.0, 0.0, (deepest - plan.size.z) / 2.0);
+            self.settle(&block, base, plan.size, plan.pad, plan.apron);
+            left += plan.size.x + gap;
+        }
     }
 
     pub fn revision(&self) -> u64 {
@@ -138,8 +175,13 @@ impl Layout {
         &self.roots
     }
 
-    pub fn links(&self) -> &[(usize, usize)] {
+    /// Every link: the thing it leaves, the thing it reaches, and its wire.
+    pub fn links(&self) -> &[(usize, usize, usize)] {
         &self.links
+    }
+
+    pub fn wire(&self, index: usize) -> &Wire {
+        &self.wires[index]
     }
 
     pub fn near(&self, index: usize) -> &[usize] {
@@ -161,6 +203,7 @@ impl Layout {
             children: Vec::new(),
             depth,
             plane: kind.plane,
+            order: kind.order,
             shape: kind.shape,
             arrange: kind.arrange,
             unit: kind.unit(),
@@ -173,6 +216,7 @@ impl Layout {
             center: Vec3::ZERO,
             size: Vec3::from(kind.size).max(Vec3::splat(0.01)),
             floor: 0.0,
+            zone: if kind.shape.bounds() { Some(index) } else { parent.and_then(|parent| self.items[parent].zone) },
             offset: Vec3::ZERO,
             pad: 0.0,
             apron: 0.0,
@@ -202,7 +246,13 @@ impl Layout {
         self.near = vec![Vec::new(); self.items.len()];
         for relation in world.relations() {
             if let (Some(from), Some(to)) = (self.find(&relation.from), self.find(&relation.to)) {
-                self.links.push((from, to));
+                let known = self.wires.iter().position(|wire| wire.kind == relation.kind);
+                let wire = known.unwrap_or_else(|| {
+                    let kind = world.kind(&relation.kind);
+                    self.wires.push(Wire { kind: relation.kind.clone(), line: kind.line, color: kind.color });
+                    self.wires.len() - 1
+                });
+                self.links.push((from, to, wire));
                 self.near[from].push(to);
                 self.near[to].push(from);
             }
@@ -219,7 +269,11 @@ impl Layout {
             Room::Plain => (0.06 * unit, 0.4 * unit, 0.0, 0.0),
             Room::Fitted(fit, unit) => (fit.floor * unit, fit.rim * unit, fit.head * unit, fit.apron * unit),
         };
-        let gap = if matches!(room, Room::Ground) { (0.3 * unit).max(0.3 * widest) } else { 0.3 * unit };
+        let gap = match room {
+            Room::Ground => (0.3 * unit).max(0.3 * widest),
+            Room::Plain => 0.3 * unit,
+            Room::Fitted(fit, _) => 0.3 * unit * fit.apart,
+        };
         let ground = self.on_plane(kids, 0);
         let (mut inner, height) = match how {
             Arrange::Floor => self.shelve(&ground, gap, floor),
