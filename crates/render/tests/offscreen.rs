@@ -1,0 +1,97 @@
+use diorama_render::{Eye, Frame, Gpu, Line, Offscreen, Painter, Renderer, Solid, hex};
+use glam::Vec3;
+use std::path::Path;
+
+const SIZE: [u32; 2] = [960, 600];
+
+fn solid(center: [f32; 3], size: [f32; 3], color: u32) -> Solid {
+    let [red, green, blue] = hex(color);
+    Solid { center, load: -1.0, size, pulse: 0.0, color: [red, green, blue, 1.0], glow: [0.0; 4] }
+}
+
+fn eye(position: Vec3, target: Vec3) -> Eye {
+    let lens = Eye::lens(0.8, SIZE[0] as f32 / SIZE[1] as f32, 0.1, 500.0);
+    Eye {
+        project: lens * Eye::toward(position, target),
+        position,
+        time: 0.4,
+        screen: [SIZE[0] as f32, SIZE[1] as f32],
+        haze: 0.004,
+    }
+}
+
+fn save(name: &str, pixels: &[u8]) {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shots");
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = std::fs::File::create(folder.join(name)).unwrap();
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), SIZE[0], SIZE[1]);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.write_header().unwrap().write_image_data(pixels).unwrap();
+}
+
+fn at(pixels: &[u8], x: u32, y: u32) -> [u8; 3] {
+    let start = ((y * SIZE[0] + x) * 4) as usize;
+    [pixels[start], pixels[start + 1], pixels[start + 2]]
+}
+
+fn bright(pixel: [u8; 3]) -> u32 {
+    pixel.iter().map(|&part| part as u32).sum()
+}
+
+#[test]
+fn a_frame_is_drawn_off_screen_and_read_back() {
+    let Ok(gpu) = Gpu::headless() else {
+        eprintln!("no graphics adapter here; nothing drawn");
+        return;
+    };
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, Offscreen::FORMAT, 4, 26.0);
+    let mut frame = Frame::default();
+    frame.solids[0].push(solid([0.0, 0.1, 0.0], [14.0, 0.2, 9.0], 0x2A2F3A));
+    frame.solids[0].push(solid([-4.0, 1.2, 0.0], [2.0, 2.0, 2.0], 0x6F7C91));
+    frame.solids[0].push(Solid { load: 0.7, ..solid([-1.0, 1.2, 0.0], [2.0, 2.0, 2.0], 0x6F7C91) });
+    frame.solids[0].push(Solid { glow: [1.0, 0.05, 0.05, 1.0], ..solid([2.0, 1.2, 0.0], [2.0, 2.0, 2.0], 0x6F7C91) });
+    frame.solids[1].push(solid([5.0, 1.2, 0.0], [2.0, 2.0, 2.0], 0x4E8B7A));
+    frame.solids[2].push(solid([-4.0, 5.0, 0.0], [1.6, 1.6, 1.6], 0x7A6FD0));
+    frame.solids[3].push(solid([0.0, 5.0, 0.0], [1.6, 1.6, 1.6], 0xD08A4E));
+    frame.solids[4].push(solid([4.0, 5.0, 0.0], [1.8, 1.0, 1.8], 0x4E9FD0));
+    let [red, green, blue] = hex(0xDDFD02);
+    let style = Line { color: [red, green, blue, 0.9], width: 3.0, dash: 1.2, speed: 1.0, ..Default::default() };
+    frame.curve(Vec3::new(-4.0, 4.2, 0.0), Vec3::new(-4.0, 2.2, 0.0), 0.0, 8, style);
+    frame.curve(Vec3::new(0.0, 4.2, 0.0), Vec3::new(2.0, 2.2, 0.0), 0.6, 16, style);
+
+    let mut painter = Painter::new(renderer.font().clone());
+    let paper = [0.02, 0.022, 0.028, 0.92];
+    painter.tag(Vec3::new(-4.0, 6.0, 0.0), 6.0, "svc/checkout", 0.8, [1.0, 1.0, 1.0, 1.0], paper);
+    painter.rect([24.0, 24.0, 380.0, 150.0], 14.0, paper);
+    painter.text(44.0, 40.0, "pod  web-7f9c4-x2k", 1.0, [1.0, 1.0, 1.0, 1.0]);
+    painter.text(44.0, 40.0 + painter.font.line, "status   Running", 1.0, [0.6, 0.65, 0.7, 1.0]);
+    painter.text(44.0, 40.0 + 2.0 * painter.font.line, "restarts 0 · → ● ▲", 1.0, [red, green, blue, 1.0]);
+    frame.quads = painter.quads;
+
+    let offscreen = Offscreen::new(&gpu.device, SIZE, 4);
+    renderer.load(&gpu.device, &gpu.queue, &frame);
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    let view = eye(Vec3::new(3.0, 9.0, 17.0), Vec3::new(0.0, 2.2, 0.0));
+    renderer.draw(&gpu.device, &gpu.queue, &mut encoder, &offscreen.target(), &view, 0);
+    gpu.queue.submit([encoder.finish()]);
+    let pixels = offscreen.read(&gpu.device, &gpu.queue);
+    save("render-test.png", &pixels);
+
+    assert_eq!(pixels.len(), (SIZE[0] * SIZE[1] * 4) as usize);
+    let sky = at(&pixels, 940, 20);
+    assert!(bright(sky) < 120, "the sky is dark: {sky:?}");
+    let panel = at(&pixels, 300, 150);
+    assert!(panel.iter().all(|&part| (30..60).contains(&part)), "the panel is its own ink: {panel:?}");
+    let lit: Vec<u32> =
+        (0..SIZE[0] * SIZE[1]).map(|spot| bright(at(&pixels, spot % SIZE[0], spot / SIZE[0]))).collect();
+    assert!(lit.iter().filter(|&&sum| sum > 300).count() > 20_000, "solids are lit");
+    let white =
+        (44..360).flat_map(|x| (40..70).map(move |y| (x, y))).filter(|&(x, y)| bright(at(&pixels, x, y)) > 600).count();
+    assert!(white > 300, "text is written: {white} bright pixels");
+    let red_glow = (0..SIZE[0] * SIZE[1])
+        .map(|spot| at(&pixels, spot % SIZE[0], spot / SIZE[0]))
+        .filter(|pixel| pixel[0] > 200 && pixel[1] < 90 && pixel[2] < 90)
+        .count();
+    assert!(red_glow > 200, "a glow shows: {red_glow} red pixels");
+}
