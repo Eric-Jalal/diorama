@@ -43,6 +43,7 @@ pub fn shoot(sources: Vec<Box<dyn Source>>, shot: &Shot) -> Result<(), String> {
     if !app.feeds.wait(&mut app.stage.world, Duration::from_secs(20)) {
         return Err("no source described a world within twenty seconds".into());
     }
+    app.feeds.quiet(&mut app.stage.world, Duration::from_millis(700), Duration::from_secs(15));
     let pace = 1.0 / 30.0;
     app.tick(pace);
     if let Some(find) = &shot.find {
