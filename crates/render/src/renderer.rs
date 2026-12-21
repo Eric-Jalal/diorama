@@ -35,6 +35,7 @@ pub struct Renderer {
     shapes: Shapes,
     solids: Vec<Stream>,
     labels: Stream,
+    signs: Stream,
     lines: Stream,
     quads: Stream,
 }
@@ -53,6 +54,8 @@ struct Pipes {
     /// drawn after them.
     glass: [wgpu::RenderPipeline; 2],
     label: wgpu::RenderPipeline,
+    /// Writing that nothing hides: the same as a label, with no test of depth.
+    sign: wgpu::RenderPipeline,
     line: wgpu::RenderPipeline,
     quad: wgpu::RenderPipeline,
     shade: wgpu::RenderPipeline,
@@ -216,6 +219,14 @@ fn pipes(device: &wgpu::Device, layouts: &Layouts, format: wgpu::TextureFormat) 
             over,
             None,
         ),
+        sign: scene(
+            "sign",
+            include_str!("shaders/label.wgsl"),
+            &[each(size_of::<Label>(), &label)],
+            Some(Depth { writes: false, compare: wgpu::CompareFunction::Always, bias: Default::default() }),
+            over,
+            None,
+        ),
         line: scene(
             "line",
             include_str!("shaders/line.wgsl"),
@@ -327,6 +338,7 @@ impl Renderer {
             shapes,
             solids: (0..MESHES).map(|_| Stream::new(device)).collect(),
             labels: Stream::new(device),
+            signs: Stream::new(device),
             lines: Stream::new(device),
             quads: Stream::new(device),
         }
@@ -354,6 +366,7 @@ impl Renderer {
             stream.fill(device, queue, solids);
         }
         self.labels.fill(device, queue, &frame.labels);
+        self.signs.fill(device, queue, &frame.signs);
         self.lines.fill(device, queue, &frame.lines);
         self.quads.fill(device, queue, &frame.quads);
         let sun = Sun::over(&frame.light, self.look.sunward, SHADOW);
@@ -475,6 +488,11 @@ impl Renderer {
             }
             pass.set_pipeline(&self.pipes.glass[1]);
             self.panes(&mut pass);
+            if self.signs.count > 0 {
+                pass.set_pipeline(&self.pipes.sign);
+                pass.set_vertex_buffer(0, self.signs.buffer.slice(..));
+                pass.draw(0..6, 0..self.signs.count);
+            }
         }
         wash(encoder, &layers.shade[0], &self.pipes.shade, &layers.shading, false);
         wash(encoder, &layers.shade[1], &self.pipes.soften[0], &layers.softening[0], false);

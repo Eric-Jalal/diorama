@@ -43,6 +43,11 @@ pub fn lettering(script: &Script, wide: f32, tall: f32, kind: &str, name: &str, 
     Lettering { em, stacked: true, name: script.fitted(name, wide / em) }
 }
 
+/// How long a kind on its chip and a name after it are on one line, in ems of the name.
+pub fn line(script: &Script, kind: &str, name: &str) -> f32 {
+    SMALL * (script.width(kind) + 2.0 * PAD) + GAP + script.width(name)
+}
+
 /// How large letters may be, as a part of the plate's height. On a broad face they are held back,
 /// so a short name does not shout. A strip (a rack's header, the rail of an open unit) or a plate
 /// that carries nothing else (a floor, a board of its own) is there for the name, which may fill it.
