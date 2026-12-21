@@ -475,6 +475,54 @@ fn things_on_an_island_are_packed_round_its_middle_inside_its_mark_and_apart() {
 }
 
 #[test]
+fn a_rack_on_a_plinth_is_packed_by_its_widest_side_and_holds_its_units_inside_the_plinth() {
+    let mut world = World::new();
+    world.apply_all([
+        Delta::Kind(Kind::new("island").shape(Shape::Isle).arrange(Arrange::Pack).size(5.0, 0.4, 5.0)),
+        Delta::Kind(Kind::new("set").shape(Shape::Station).arrange(Arrange::Stack).size(2.1, 1.3, 2.0)),
+        Delta::Kind(Kind::new("pod").shape(Shape::Unit).size(1.3, 0.5, 1.15)),
+        Delta::Kind(Kind::new("hub").shape(Shape::Hub).size(1.5, 0.55, 1.5).plane(1)),
+        Delta::Kind(Kind::new("runs on").line(Line::Tie)),
+        Delta::Put(Entity::new("i", "island")),
+        Delta::Put(Entity::new("far", "pod")),
+    ]);
+    for (set, pods) in [("a", 3), ("b", 11), ("c", 1)] {
+        put(&mut world, Entity::new(format!("i/{set}"), "set").inside("i"));
+        put(&mut world, Entity::new(format!("i/{set}/hub"), "hub").inside(format!("i/{set}")));
+        for pod in 0..pods {
+            put(&mut world, Entity::new(format!("i/{set}/p{pod:02}"), "pod").inside(format!("i/{set}")));
+        }
+    }
+    world.apply(Delta::Link(Relation::new("i/a/p00", "far", "runs on")));
+    let layout = Layout::build(&world);
+    packed_well(&layout);
+    let (small, large) = (layout.get("i/a").unwrap(), layout.get("i/b").unwrap());
+    assert_eq!(small.footing(), small.size.x.max(small.size.z) / 2.0, "its plinth has round corners");
+    assert!(
+        large.size.x > small.size.x && large.size.y > small.size.y,
+        "eleven units make two columns of six and five"
+    );
+    let margin = (Shape::MARGIN + 0.1) * 1.3;
+    for rack in [small, large] {
+        for &unit in rack.children.iter().filter(|&&unit| layout.item(unit).plane == 0) {
+            let unit = layout.item(unit);
+            assert!(unit.min().x >= rack.min().x + margin - 1e-4 && unit.max().x <= rack.max().x - margin + 1e-4);
+            assert!(unit.min().z >= rack.min().z + margin - 1e-4 && unit.max().z <= rack.max().z - margin + 1e-4);
+            assert!(
+                unit.min().y >= rack.min().y + (0.06 + Shape::PLINTH) * 1.3 - 1e-4,
+                "{} stands on the plinth",
+                unit.key
+            );
+        }
+    }
+    let hub = layout.get("i/b/hub").unwrap();
+    assert!(hub.min().y > large.max().y && hub.min().y - large.max().y < 1.0, "its hub hovers close over it");
+    assert!(across(hub, large) < 1e-3, "over its middle");
+    let tie = layout.links().iter().find(|link| layout.wire(link.2).kind == "runs on").unwrap();
+    assert_eq!(layout.wire(tie.2).line, Line::Tie);
+}
+
+#[test]
 fn a_crowd_on_an_island_is_set_on_rings() {
     let started = std::time::Instant::now();
     let layout = Layout::build(&sea(400, 1));

@@ -42,6 +42,8 @@ pub enum Shape {
     Cloud,
     /// An island: round ground with a shore, on which things that belong together stand.
     Isle,
+    /// A rack on a plinth of its own: the place of one group of things that are alike.
+    Station,
 }
 
 /// The room a shape keeps around what stands inside it, each as a part of the kind's smallest side.
@@ -70,12 +72,12 @@ impl Fit {
     }
 
     const fn ground(apart: f32) -> Fit {
-        Fit { floor: 0.5, rim: 2.0, head: 0.0, apron: 0.0, apart, shore: Shape::SHORE }
+        Fit { floor: 0.5, rim: 1.2, head: 0.0, apron: 0.0, apart, shore: Shape::SHORE }
     }
 }
 
 impl Shape {
-    pub const ALL: [Shape; 21] = [
+    pub const ALL: [Shape; 22] = [
         Shape::Box,
         Shape::Cylinder,
         Shape::Sphere,
@@ -97,6 +99,7 @@ impl Shape {
         Shape::Laptop,
         Shape::Cloud,
         Shape::Isle,
+        Shape::Station,
     ];
 
     /// Whether the shape is a piece of ground that marks off a network: what is inside it is in one
@@ -112,14 +115,28 @@ impl Shape {
     }
 
     /// Whether the shape stands on a circle and not on a rectangle: it is set out by its widest
-    /// side, where a box is set out by its corners.
+    /// side, where a box is set out by its corners. A station counts: the corners of its plinth
+    /// are round.
     pub const fn round(self) -> bool {
+        const ROUND: [Shape; 7] =
+            [Shape::Cylinder, Shape::Sphere, Shape::Hub, Shape::Tower, Shape::Globe, Shape::Drum, Shape::Station];
+        let mut at = 0;
+        while at < ROUND.len() {
+            if ROUND[at] as u8 == self as u8 {
+                return true;
+            }
+            at += 1;
+        }
         self.ground()
-            || matches!(self, Shape::Cylinder | Shape::Sphere | Shape::Hub | Shape::Tower | Shape::Globe | Shape::Drum)
     }
 
     /// How thick round ground is drawn when it is shut, in units.
     pub const LID: f32 = 1.6;
+
+    /// How far the plinth of a station reaches beyond its rack on every side, and how thick it
+    /// is, in units.
+    pub const MARGIN: f32 = 0.3;
+    pub const PLINTH: f32 = 0.1;
 
     /// The part of its radius, in from its rim, at which round ground is marked: its shore lies
     /// outside the mark, and links meet it on the mark.
@@ -130,10 +147,11 @@ impl Shape {
     pub const fn fit(self) -> Option<Fit> {
         match self {
             Shape::Rack => Some(Fit::framed(0.06, 0.1, 0.46)),
+            Shape::Station => Some(Fit::framed(0.06 + Shape::PLINTH, 0.1 + Shape::MARGIN, 0.46)),
             Shape::Unit => Some(Fit::framed(0.07, 0.07, 0.34)),
             Shape::Hall => Some(Fit::ground(1.0)),
             Shape::Plot | Shape::Plaza => Some(Fit::ground(4.0)),
-            Shape::Isle => Some(Fit::ground(2.5)),
+            Shape::Isle => Some(Fit::ground(1.5)),
             _ => None,
         }
     }
@@ -161,6 +179,9 @@ pub enum Line {
     Pipe,
     /// A dashed pipe: a tunnel through a network that is not one's own.
     Tunnel,
+    /// Nothing, until one of its ends is chosen: a tie one asks about, such as the machine a
+    /// thing runs on.
+    Tie,
 }
 
 /// How a kind sets out what is inside it.

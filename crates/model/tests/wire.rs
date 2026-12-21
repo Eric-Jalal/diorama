@@ -114,7 +114,22 @@ fn a_kind_says_how_its_links_are_drawn_and_whether_it_marks_off_a_network() {
     assert!(!Shape::Hall.bounds() && !Shape::Rack.bounds());
     let written = serde_json::to_string(&Delta::Kind(Kind::new("vpn").line(diorama_model::Line::Tunnel))).unwrap();
     assert!(written.contains(r#""line":"tunnel""#), "{written}");
-    assert_eq!(Shape::ALL.len(), 21);
+    assert_eq!(Shape::ALL.len(), 22);
+}
+
+#[test]
+fn a_rack_on_a_plinth_is_a_shape_and_a_tie_a_way_to_draw_a_link() {
+    let rack = line(r#"{"op":"kind","name":"deployment","shape":"station","arrange":"stack","size":[2.1,1.3,2.0]}"#);
+    let Delta::Kind(rack) = rack else { panic!("a kind") };
+    assert_eq!((rack.shape, rack.arrange, rack.unit()), (Shape::Station, diorama_model::Arrange::Stack, 1.3));
+    let (station, plain) = (Shape::Station.fit().unwrap(), Shape::Rack.fit().unwrap());
+    assert!((station.rim - plain.rim - Shape::MARGIN).abs() < 1e-6, "its plinth reaches beyond its rack on every side");
+    assert!((station.floor - plain.floor - Shape::PLINTH).abs() < 1e-6, "and lifts it");
+    assert_eq!(station.head, plain.head);
+    assert!(Shape::Station.round() && !Shape::Station.ground() && !Shape::Station.bounds());
+    let tie = line(r#"{"op":"kind","name":"runs on","line":"tie"}"#);
+    let Delta::Kind(tie) = tie else { panic!("a kind") };
+    assert_eq!(tie.line, diorama_model::Line::Tie);
 }
 
 #[test]

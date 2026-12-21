@@ -7,7 +7,7 @@
 
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 /// What a surface is made of. The numbers are the ones `solid.wgsl` switches on.
 pub mod paint {
@@ -398,6 +398,25 @@ pub fn hoop(sides: usize, reach: f32, anchor: f32, lift: f32, out: f32) -> Vec<P
         .collect()
 }
 
+/// A ring round the rim of the box with its corners rounded: at height `anchor` of the box plus
+/// `lift` units, `inset` units in from the rim, each corner a quarter circle of `radius` units.
+/// However the box is stretched, the corners stay as round.
+pub fn rounded(anchor: f32, lift: f32, inset: f32, radius: f32) -> Vec<P> {
+    const STEPS: usize = 6;
+    let mut ring = Vec::with_capacity(4 * (STEPS + 1));
+    for (corner, (x, z)) in [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)].into_iter().enumerate() {
+        for step in 0..=STEPS {
+            let (sin, cos) = ((corner as f32 + step as f32 / STEPS as f32) * FRAC_PI_2).sin_cos();
+            let middle = inset + radius;
+            ring.push(P {
+                anchor: Vec3::new(0.5 * x, anchor, 0.5 * z),
+                offset: Vec3::new(cos * radius - x * middle, lift, sin * radius - z * middle),
+            });
+        }
+    }
+    ring
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -452,6 +471,24 @@ mod tests {
         let tall =
             mesh.vertices.iter().map(|vertex| vertex.at(Vec3::new(4.0, 9.0, 4.0), 2.0).y).fold(f32::MIN, f32::max);
         assert_eq!(tall, 4.5, "and as tall as the rack");
+    }
+
+    #[test]
+    fn the_corners_of_a_rounded_ring_stay_as_round_when_the_box_is_stretched() {
+        let ring = rounded(-0.5, 0.1, 0.05, 0.3);
+        assert_eq!(ring.len(), 28, "seven points a corner");
+        for size in [Vec3::new(4.0, 2.0, 4.0), Vec3::new(30.0, 2.0, 6.0)] {
+            let places: Vec<Vec3> = ring.iter().map(|point| point.place(size, 1.0)).collect();
+            let wide = places.iter().map(|place| place.x).fold(f32::MIN, f32::max);
+            let deep = places.iter().map(|place| place.z).fold(f32::MIN, f32::max);
+            assert!((wide - (size.x / 2.0 - 0.05)).abs() < 1e-5 && (deep - (size.z / 2.0 - 0.05)).abs() < 1e-5);
+            assert!(places.iter().all(|place| (place.y - (-size.y / 2.0 + 0.1)).abs() < 1e-5));
+            let middle = Vec3::new(size.x / 2.0 - 0.35, places[0].y, size.z / 2.0 - 0.35);
+            for place in &places[..7] {
+                assert!((place.distance(middle) - 0.3).abs() < 1e-5, "the first corner is a quarter circle");
+            }
+            assert!((places[6] - places[7]).z.abs() < 1e-5, "and a straight side runs to the next corner");
+        }
     }
 
     #[test]

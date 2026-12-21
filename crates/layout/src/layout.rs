@@ -368,7 +368,7 @@ impl Layout {
             return (Vec2::ZERO, 0.0);
         }
         let rounds: Vec<f32> = kids.iter().map(|&kid| self.items[kid].footing() + gap / 2.0).collect();
-        let places = if rounds.len() > CROWD { rings(&rounds) } else { packed(&rounds) };
+        let places = if rounds.len() > CROWD { rings(&rounds) } else { tightened(packed(&rounds), &rounds) };
         let (middle, reach) = enclosing(&places, &rounds);
         for (&kid, place) in kids.iter().zip(&places) {
             self.items[kid].offset = Vec3::new(place.x - middle.x, floor, place.y - middle.y);
@@ -543,7 +543,7 @@ fn shelves(sizes: &[Vec3], gaps: Vec2, limit: f32) -> (Vec2, Vec<Vec2>) {
 
 /// How far above a thing the lowest of what hovers over it begins.
 fn clearance(size: Vec3) -> f32 {
-    (0.08 * size.x.max(size.z)).max(1.2)
+    (0.08 * size.x.max(size.z)).max(0.5)
 }
 
 /// Sets circles down one after the other: the first in the middle, the second beside it, and
@@ -595,6 +595,49 @@ fn beside(places: &[Vec2], rounds: &[f32], round: f32) -> Vec2 {
         Vec2::X * (edge + round)
     };
     best.map_or_else(beyond, |(_, place)| place)
+}
+
+/// Draws packed circles together. Each is pulled a little toward the middle of them all, less
+/// each time, and pushed off whatever it then overlaps. What comes out is as round a group as
+/// the circles allow. Should they not come apart again, they are left as they were packed.
+fn tightened(packed: Vec<Vec2>, rounds: &[f32]) -> Vec<Vec2> {
+    const STEPS: usize = 120;
+    let weigh = |at: usize| rounds[at] * rounds[at];
+    let whole: f32 = (0..rounds.len()).map(weigh).sum();
+    let mut places = packed.clone();
+    for step in 0..STEPS {
+        let middle = places.iter().enumerate().map(|(at, place)| *place * weigh(at)).sum::<Vec2>() / whole;
+        let pull = 0.08 * (1.0 - step as f32 / STEPS as f32);
+        places.iter_mut().for_each(|place| *place += (middle - *place) * pull);
+        parted(&mut places, rounds, 6);
+    }
+    if parted(&mut places, rounds, 400) { places } else { packed }
+}
+
+/// Pushes circles that overlap apart, the smaller of two the further, up to `times` times
+/// over. Says whether none overlaps any more.
+fn parted(places: &mut [Vec2], rounds: &[f32], times: usize) -> bool {
+    for _ in 0..times {
+        let mut worst = 0.0f32;
+        for one in 0..places.len() {
+            for other in one + 1..places.len() {
+                let between = places[other] - places[one];
+                let overlap = rounds[one] + rounds[other] - between.length();
+                if overlap <= 0.0 {
+                    continue;
+                }
+                worst = worst.max(overlap);
+                let way = between.try_normalize().unwrap_or(Vec2::from_angle((one * 7 + other) as f32));
+                let (heavy, light) = (rounds[one] * rounds[one], rounds[other] * rounds[other]);
+                places[one] -= way * overlap * light / (heavy + light);
+                places[other] += way * overlap * heavy / (heavy + light);
+            }
+        }
+        if worst < 1e-4 {
+            return true;
+        }
+    }
+    false
 }
 
 /// Circles set on the rings of a honeycomb, each in a cell the size of the largest: for a
