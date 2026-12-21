@@ -6,7 +6,7 @@ connections between them become a world you can orbit, dive into and read.
 Kubernetes is the first provider. The engine itself knows nothing about Kubernetes: sources
 describe a world as a stream of small changes, and the engine places, draws and updates it.
 
-![An estate: the internet, two networks and an office](docs/shots/17-estate.png)
+![An estate: the internet, two networks and an office](docs/shots/19-round-ground.png)
 
 A cluster is a hall, a node a rack in it, a pod a unit of the rack, a container a shipping
 container in the pod with its sidecar hitched beside it. Every thing says what it is and what

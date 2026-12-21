@@ -33,7 +33,9 @@ ways ([`Lies`](https://github.com/Eric-Jalal/diorama/blob/3d56a58aa7b2d845486074
 | Lies | Shapes | Seen from behind |
 |---|---|---|
 | on the face | rack (its header), unit (its face; open, its rail), crate, clip, card, gate, a plain box | written on the back, the right way round |
-| on the floor, along the front | hall, the floor of a plain open thing | turned to read from that side |
+| on the floor, along the front | ~~hall,~~ the floor of a plain open thing | turned to read from that side |
+| **since 2026-12-21**: round the shore | open round ground: hall, plot, plaza, isle | the name is on whichever side the eye is on ([islands.md](islands.md), D37) |
+| **since 2026-12-21**: across the top | round ground that is shut | level with the eye's right, from any side (D39) |
 | on a board of its own, under it | hub, sphere, cylinder, octahedron, hexagon | the board always faces the eye |
 
 [`Plate::board`](https://github.com/Eric-Jalal/diorama/blob/3d56a58aa7b2d845486074f43ccc1d23c4fc6264/crates/render/src/shapes.rs#L338) turns a plate into a board to write on
@@ -95,8 +97,9 @@ names.
 
 ## Open
 
-- 2026-12-16: a name on a floor is written at the front only. A hall seen from the side has
-  its name sideways.
+- 2026-12-16: a name on a floor is written at the front only. ~~A hall seen from the side has
+  its name sideways.~~ **Resolved for round ground 2026-12-21** ([islands.md](islands.md), D37);
+  the floor of a plain open box is still written at the front only.
 - 2026-12-16: no kerning, and only Latin letters and a few signs are in the field.
 - 2026-12-16: two eyes share one set of boards; a board that faces the eye faces the point
   between them.

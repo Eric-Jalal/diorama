@@ -25,7 +25,8 @@ A kind names a shape and an arrangement
 | `crate` | a shipping container: ribbed walls, a door with lock bars | (holds nothing) |
 | `clip` | a small module with a bar that hitches it to its neighbour | |
 | `card` | a thin card | |
-| `hall` | a slab with a tiled top and a line of light | a tiled floor with a line of light set in from its edge |
+| `hall` | ~~a slab with a tiled top and a line of light~~ | ~~a tiled floor with a line of light set in from its edge~~ |
+| | **Obsolete since 2026-12-21**: a low disc with a tiled top (see [islands.md](islands.md), D39) | **Obsolete since 2026-12-21**: a round floor of tiles, marked by a line of light 9% of its radius in from its rim (D35, D36) |
 | `hub` | six sides, a ring of light, glass on top | |
 | `gate` | two posts and a lintel, lit inside | |
 
@@ -90,6 +91,8 @@ of the units ([`socket`](https://github.com/Eric-Jalal/diorama/blob/745b3eafaf02
 before do not exist on a rack or a hub.
 
 **D17, 2026-12-16. An open thing is still its whole box; a ray meets only its floor.**
+(Since 2026-12-21 the floor of round ground is met as a disc, and shut ground on its lid:
+[islands.md](islands.md), D39 and D40.)
 ([`grip`](https://github.com/Eric-Jalal/diorama/blob/1a6c4da661d29c19485d4570b29b92d50791c536/crates/layout/src/scene.rs#L24)) The frame of an open rack spans the rack, so
 the thing drawn is the whole box, while a click passes through the frame to the unit behind
 it.
@@ -110,8 +113,9 @@ it.
 - [`a_detail_keeps_its_size_when_the_thing_is_stretched`](https://github.com/Eric-Jalal/diorama/blob/e9f935d575843661a380a29c1f0364f07d61cad4/crates/render/src/mesh.rs#L357).
 - In `crates/layout/tests/layout.rs`: the units of a rack are alike and inside its frame; a
   row keeps each thing its size with faces flush; racks are equally tall and rows leave an
-  aisle; a hall keeps room in front for its name; a link meets a unit on its face and a rack
-  on its top.
+  aisle; ~~a hall keeps room in front for its name~~ (**obsolete since 2026-12-21**: a hall is
+  round and keeps a shore all round, see [islands.md](islands.md)); a link meets a unit on its
+  face and a rack on its top.
 - The three kind lines above are read by the engine in
   `the_lines_the_documents_show_are_lines_the_engine_reads`.
 

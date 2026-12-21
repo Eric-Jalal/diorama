@@ -51,6 +51,9 @@ The first four have no idea what Kubernetes is, and build for a headset as they 
 - 2026-12-16: seven more shapes (`plot`, `plaza`, `tower`, `globe`, `drum`, `laptop`, `cloud`), and a
   kind may say how the links of that kind are drawn (`thread`, `cable`, `pipe`, `tunnel`). A plot or a
   plaza marks off a network. See [graphics/networks.md](graphics/networks.md).
+- 2026-12-21: one more shape (`isle`) and one more arrangement (`pack`). Ground is round: a hall, a
+  plot, a plaza and an island are discs that keep a shore for their name. See
+  [graphics/islands.md](graphics/islands.md).
   A kind is data. A source may define or redefine one at any time; an unknown kind is a plain box.
 - **Status** is one of `unknown`, `done`, `ok`, `progressing`, `warn`, `error`. A closed parent
   shows the worst status inside it.

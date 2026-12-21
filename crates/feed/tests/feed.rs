@@ -179,6 +179,17 @@ fn the_lines_the_documents_show_are_lines_the_engine_reads() {
     assert_eq!(world.kind("node").arrange, diorama_model::Arrange::Stack);
     assert_eq!(world.kind("pod").arrange, diorama_model::Arrange::Row);
 
+    let islands = std::fs::read_to_string(root.join("docs/graphics/islands.md")).unwrap();
+    let kinds: Vec<&str> = islands.lines().filter(|line| line.starts_with(r#"{"op":"#)).collect();
+    assert_eq!(kinds.len(), 2, "round ground is shown on two kinds");
+    for line in kinds {
+        let Line::Delta(delta) = read(line) else { panic!("the guide shows a line that is not a change: {line}") };
+        world.apply(delta);
+    }
+    assert_eq!(world.kind("namespace").shape, diorama_model::Shape::Isle);
+    assert_eq!(world.kind("namespace").arrange, diorama_model::Arrange::Pack);
+    assert!(world.kind("vpc").shape.ground() && world.kind("vpc").shape.bounds());
+
     let bastion = std::fs::read_to_string(root.join("examples/bastion/access.jsonl")).unwrap();
     let mut world = World::new();
     for line in bastion.lines() {
