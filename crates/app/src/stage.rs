@@ -220,7 +220,7 @@ impl Stage {
             let center = shown.center - Vec3::Y * (shown.size.y - thick) / 2.0;
             (center, Vec3::new(shown.size.x, thick, shown.size.z))
         };
-        match (shown.open, item.shape.ground(), item.shape.fit().is_some()) {
+        match (shown.open, item.shape.low(), item.shape.fit().is_some()) {
             (false, true, _) => {
                 let (center, size) = low(Shape::LID * item.unit);
                 (center, size, item.unit)

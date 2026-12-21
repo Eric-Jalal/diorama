@@ -25,6 +25,7 @@ const TRAY: u32 = 11u;
 const GROUND: u32 = 12u;
 const DASH: u32 = 13u;
 const GLOBE: u32 = 14u;
+const SHELL: u32 = 15u;
 const SCALED: u32 = 256u;
 
 @vertex
@@ -199,4 +200,33 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     let rim = pow(1.0 - max(dot(normal, gaze), 0.0), 2.5);
     color += scene.accent.rgb * rim * in.mark.x * 0.45;
     return vec4<f32>(hazed(color, in.world), 1.0);
+}
+
+// A shell one sees through. The film shows little face on and more at a glancing angle. On it
+// is a lattice of cells, worked out from how near each corner of the pane a place is: a place
+// belongs to the corner it is nearest, and the lines run where two corners are as near. On a
+// ball of nearly equal triangles those cells are six-sided.
+@fragment
+fn glass(in: Out, @builtin(front_facing) outside: bool) -> @location(0) vec4<f32> {
+    let normal = normalize(in.normal) * select(-1.0, 1.0, outside);
+    let gaze = normalize(view.eye.xyz - in.world);
+    let own = in.color.rgb;
+    let bright = mix(own / max(max(own.r, own.g), max(own.b, 1e-4)), vec3<f32>(1.0), 0.3);
+    let shone = mix(bright, in.glow.rgb, min(in.glow.a * in.mark.w, 1.0));
+    let near = vec3<f32>(in.along.x, in.along.y, 1.0 - in.along.x - in.along.y);
+    let most = max(near.x, max(near.y, near.z));
+    let least = min(near.x, min(near.y, near.z));
+    let gap = 2.0 * most + least - 1.0;
+    // The lattice fades as its cells near the size of a few pixels, is fainter on the far side
+    // of the shell, and fainter face on than toward the rim, where it gives the shell its form.
+    let grain = max(fwidth(gap), 1e-6);
+    let fine = 1.0 - smoothstep(0.05, 0.2, grain);
+    let facing = abs(dot(normal, gaze));
+    let strength = select(0.1, 0.4, outside) * (0.45 + 0.55 * pow(1.0 - facing, 1.5));
+    let lattice = (1.0 - smoothstep(0.4, 1.4, gap / grain)) * fine * strength;
+    let glance = pow(1.0 - facing, 2.5);
+    let film = 0.025 + 0.17 * glance;
+    let alpha = clamp(film + lattice, 0.0, 1.0);
+    let color = mix(own * 0.7, shone * 1.9, lattice / max(alpha, 1e-4));
+    return vec4<f32>(hazed(color, in.world), alpha);
 }

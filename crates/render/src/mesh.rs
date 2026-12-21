@@ -6,6 +6,8 @@
 //! becomes, the post stays as thick.
 
 use bytemuck::{Pod, Zeroable};
+#[cfg(test)]
+use glam::Vec2;
 use glam::Vec3;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
@@ -39,6 +41,9 @@ pub mod paint {
     pub const DASH: u32 = 13;
     /// Dark, with lines of latitude and longitude lit in the thing's own colour.
     pub const GLOBE: u32 = 14;
+    /// A shell one sees through: a film, and a lattice of cells in the thing's own colour. It
+    /// is drawn after everything solid, and casts no shadow.
+    pub const SHELL: u32 = 15;
     /// Set on a vertex whose normal must follow the thing's size (round shapes that are stretched).
     pub const SCALED: u32 = 256;
 }
@@ -157,6 +162,24 @@ impl Mesh {
         let [a, b, c, d] = corners;
         self.triangle([a, b, c], toward, normals.map(|[na, nb, nc, _]| [na, nb, nc]));
         self.triangle([a, c, d], toward, normals.map(|[na, _, nc, nd]| [na, nc, nd]));
+    }
+
+    /// One pane of a shell, with the way each corner faces. Its corners are marked so that the
+    /// shader knows, at every place on the pane, how near each corner is: that is what the
+    /// lattice of a shell is drawn from.
+    pub fn pane(&mut self, corners: [P; 3], normals: [Vec3; 3]) -> &mut Mesh {
+        let face = (corners[1].at() - corners[0].at()).cross(corners[2].at() - corners[0].at());
+        let order = if face.dot(normals[0] + normals[1] + normals[2]) < 0.0 { [0, 2, 1] } else { [0, 1, 2] };
+        for (at, along) in order.into_iter().zip([[1.0, 0.0], [0.0, 1.0], [0.0, 0.0]]) {
+            self.vertices.push(Vertex {
+                anchor: corners[at].anchor.into(),
+                offset: corners[at].offset.into(),
+                normal: normals[at].into(),
+                along,
+                paint: self.paint,
+            });
+        }
+        self
     }
 
     /// A box with square edges between two points, given in either order.
@@ -398,6 +421,45 @@ pub fn hoop(sides: usize, reach: f32, anchor: f32, lift: f32, out: f32) -> Vec<P
         .collect()
 }
 
+/// The upper half of a ball made of nearly equal triangles, of radius one about the origin: a
+/// twenty-sided solid with a corner at each pole, each side cut into `steps` squared triangles
+/// and pushed out onto the ball. With an even number of steps the cut at the equator runs along
+/// edges, so the half ends in a clean rim.
+pub fn geodesic(steps: usize) -> Vec<[Vec3; 3]> {
+    let (high, wide) = (1.0 / 5f32.sqrt(), 2.0 / 5f32.sqrt());
+    let around = |fifth: f32, height: f32| {
+        let (sin, cos) = (fifth * TAU / 5.0).sin_cos();
+        Vec3::new(cos * wide, height, sin * wide)
+    };
+    let mut faces = Vec::new();
+    for side in 0..5 {
+        let (here, next) = (side as f32, side as f32 + 1.0);
+        let (upper, after) = (around(here, high), around(next, high));
+        let (lower, beyond) = (around(here + 0.5, -high), around(next + 0.5, -high));
+        faces.extend([[Vec3::Y, upper, after], [upper, lower, after], [lower, beyond, after]]);
+    }
+    let mut panes = Vec::new();
+    for [first, second, third] in faces {
+        let at = |across: usize, up: usize| {
+            let flat = first
+                + (second - first) * (across as f32 / steps as f32)
+                + (third - first) * (up as f32 / steps as f32);
+            let place = flat.normalize();
+            if place.y.abs() < 1e-6 { Vec3::new(place.x, 0.0, place.z).normalize() } else { place }
+        };
+        for across in 0..steps {
+            for up in 0..steps - across {
+                panes.push([at(across, up), at(across + 1, up), at(across, up + 1)]);
+                if across + up + 1 < steps {
+                    panes.push([at(across + 1, up), at(across + 1, up + 1), at(across, up + 1)]);
+                }
+            }
+        }
+    }
+    panes.retain(|pane| pane.iter().all(|corner| corner.y >= 0.0) && pane.iter().any(|corner| corner.y > 1e-6));
+    panes
+}
+
 /// A ring round the rim of the box with its corners rounded: at height `anchor` of the box plus
 /// `lift` units, `inset` units in from the rim, each corner a quarter circle of `radius` units.
 /// However the box is stretched, the corners stay as round.
@@ -488,6 +550,62 @@ mod tests {
                 assert!((place.distance(middle) - 0.3).abs() < 1e-5, "the first corner is a quarter circle");
             }
             assert!((places[6] - places[7]).z.abs() < 1e-5, "and a straight side runs to the next corner");
+        }
+    }
+
+    #[test]
+    fn half_a_ball_of_nearly_equal_triangles_ends_in_a_clean_rim() {
+        let panes = geodesic(6);
+        assert_eq!(panes.len(), 360, "half of twenty sides of thirty-six triangles");
+        let mut rim = 0;
+        let (mut least, mut most) = (f32::MAX, 0.0f32);
+        for pane in &panes {
+            assert!(pane.iter().all(|corner| (corner.length() - 1.0).abs() < 1e-5 && corner.y >= 0.0));
+            let on_rim = pane.iter().filter(|corner| corner.y == 0.0).count();
+            assert!(on_rim < 3, "no pane lies flat on the rim");
+            rim += (on_rim == 2) as usize;
+            let area = (pane[1] - pane[0]).cross(pane[2] - pane[0]).length() / 2.0;
+            (least, most) = (least.min(area), most.max(area));
+        }
+        assert_eq!(rim, 30, "thirty panes stand on the rim, six for each fifth of the way round");
+        assert!(most < 2.2 * least, "the panes are nearly equal: {least} to {most}");
+        assert!(panes.iter().any(|pane| pane.contains(&Vec3::Y)), "the pole is a corner");
+        assert!(geodesic(4).len() == 160 && geodesic(2).len() == 40);
+    }
+
+    #[test]
+    fn the_panes_of_a_shell_are_kept_apart_from_what_is_solid() {
+        use diorama_model::Shape;
+        let shapes = Shapes::build();
+        for shape in Shape::ALL {
+            for open in [false, true] {
+                let mesh = crate::shapes::mesh_of(shape, open);
+                let (solid, panes) = (shapes.range(mesh), shapes.panes(mesh));
+                let solid = &shapes.vertices[solid.start as usize..solid.end as usize];
+                assert!(
+                    solid.iter().all(|vertex| vertex.paint & 255 != paint::SHELL),
+                    "{shape:?}: a pane among the solid"
+                );
+                assert_eq!(panes.is_empty(), shape != Shape::Dome, "{shape:?}: only a dome has panes");
+                let panes = &shapes.vertices[panes.start as usize..panes.end as usize];
+                assert!(panes.len() == 360 * 3 || panes.is_empty());
+                for pane in panes.chunks(3) {
+                    assert!(pane.iter().all(|vertex| vertex.paint == paint::SHELL | paint::SCALED));
+                    let marks: Vec<[f32; 2]> = pane.iter().map(|vertex| vertex.along).collect();
+                    assert_eq!(marks, [[1.0, 0.0], [0.0, 1.0], [0.0, 0.0]], "each corner is marked as itself");
+                    let (size, unit) = (Vec3::new(30.0, 12.0, 30.0), 0.5);
+                    let [a, b, c] = [0, 1, 2].map(|at| pane[at].at(size, unit));
+                    let out = Vec3::from(pane[0].normal) / size;
+                    assert!((b - a).cross(c - a).dot(out) > 0.0, "{shape:?}: a pane is wound to face outward");
+                    for place in [a, b, c] {
+                        let reach = Vec2::new(place.x, place.z).length();
+                        assert!(reach <= 15.0 * (1.0 - Shape::SHORE) + 1e-3, "the shell rises from the marked circle");
+                        assert!(
+                            place.y <= 6.0 + 1e-4 && place.y >= -6.0 + 0.5 * if open { 0.5 } else { Shape::LID } - 1e-4
+                        );
+                    }
+                }
+            }
         }
     }
 

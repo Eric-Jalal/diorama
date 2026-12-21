@@ -185,3 +185,53 @@ fn a_block_throws_a_shadow_and_one_that_floats_does_not() {
     let (under_floating, beside) = seen(1.0);
     assert!(under_floating * 10 > beside * 9, "what floats throws no shadow: {under_floating} and {beside}");
 }
+
+#[test]
+fn a_shell_is_seen_and_seen_through_and_throws_no_shadow() {
+    let Ok(gpu) = Gpu::headless() else {
+        eprintln!("no graphics adapter here; nothing drawn");
+        return;
+    };
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, Offscreen::FORMAT, 26.0);
+    let view = eye(Vec3::new(0.0, 9.0, 24.0), Vec3::new(0.0, 3.0, 0.0));
+    let pixel = |place: Vec3| {
+        let seen = view.project.project_point3(place);
+        (((seen.x * 0.5 + 0.5) * SIZE[0] as f32) as u32, ((0.5 - seen.y * 0.5) * SIZE[1] as f32) as u32)
+    };
+    let mut drawn = |ground: Shape, name: &str| {
+        let mut frame = Frame::default();
+        frame.solid(ground, true, Solid { unit: 0.5, ..solid([0.0, 4.5, 0.0], [20.0, 9.0, 20.0], 0x3D66A8) });
+        frame.solid(Shape::Box, false, solid([0.0, 1.25, 0.0], [2.0, 2.0, 2.0], 0xE8EAED));
+        frame.light = Light { focus: Vec3::ZERO, reach: 14.0 };
+        let offscreen = Offscreen::new(&gpu.device, SIZE);
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        renderer.load(&gpu.device, &gpu.queue, &mut encoder, &frame);
+        renderer.draw(&gpu.device, &gpu.queue, &mut encoder, offscreen.view(), SIZE, &view, 0);
+        gpu.queue.submit([encoder.finish()]);
+        let pixels = offscreen.read(&gpu.device, &gpu.queue);
+        save(name, &pixels);
+        pixels
+    };
+    let (under, open) = (drawn(Shape::Dome, "shell-test.png"), drawn(Shape::Plaza, "shell-test-open.png"));
+    let apart = |x: u32, y: u32| {
+        let (one, other) = (at(&under, x, y), at(&open, x, y));
+        (0..3).map(|part| (one[part] as i32 - other[part] as i32).unsigned_abs()).sum::<u32>()
+    };
+    let (x, y) = pixel(Vec3::new(0.0, 1.5, 1.0));
+    assert!(bright(at(&under, x, y)) > 380, "the block under the shell is seen: {:?}", at(&under, x, y));
+    assert!(
+        apart(x, y) < 90,
+        "and nearly as it is without the shell: {:?} and {:?}",
+        at(&under, x, y),
+        at(&open, x, y)
+    );
+    let (x, y) = pixel(Vec3::new(0.0, 0.52, 6.0));
+    assert!(apart(x, y) < 90, "the floor under the shell is not in its shadow: {}", apart(x, y));
+    let over: Vec<(u32, u32)> = (0..SIZE[0]).flat_map(|x| (0..SIZE[1] / 2).map(move |y| (x, y))).collect();
+    let tinted = over.iter().filter(|&&(x, y)| apart(x, y) > 8).count();
+    assert!(tinted > 6000, "the shell shows against the sky behind it: {tinted} pixels differ");
+    let lattice = over.iter().filter(|&&(x, y)| apart(x, y) > 40).count();
+    assert!(lattice > 300 && lattice < tinted / 2, "its lattice is lines, not a sheet: {lattice} of {tinted}");
+    let beside = pixel(Vec3::new(-14.5, 3.0, 0.0));
+    assert_eq!(apart(beside.0, beside.1), 0, "beside the shell nothing changes");
+}

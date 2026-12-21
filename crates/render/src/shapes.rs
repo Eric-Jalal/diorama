@@ -2,16 +2,18 @@
 //! the thing's kind declares.
 
 use crate::mesh::paint::*;
-use crate::mesh::{Mesh, P, Toward, Vertex, hoop, p, ring, rounded};
+use crate::mesh::{Mesh, P, Toward, Vertex, geodesic, hoop, p, ring, rounded};
 use crate::{Board, Label};
 use diorama_model::Shape;
 use glam::Vec3;
 use std::ops::Range;
 
-/// Every shape, closed and open, in one vertex buffer.
+/// Every shape, closed and open, in one vertex buffer: for each, what is solid, and after it the
+/// panes one sees through.
 pub struct Shapes {
     pub vertices: Vec<Vertex>,
     ranges: Vec<Range<u32>>,
+    panes: Vec<Range<u32>>,
 }
 
 /// How many meshes there are: each shape closed and open.
@@ -24,7 +26,7 @@ pub fn mesh_of(shape: Shape, open: bool) -> usize {
 
 impl Shapes {
     pub fn build() -> Shapes {
-        let mut shapes = Shapes { vertices: Vec::new(), ranges: Vec::new() };
+        let mut shapes = Shapes { vertices: Vec::new(), ranges: Vec::new(), panes: Vec::new() };
         for shape in Shape::ALL {
             shapes.add(|mesh| closed(shape, mesh));
             shapes.add(|mesh| opened(shape, mesh));
@@ -32,16 +34,26 @@ impl Shapes {
         shapes
     }
 
+    /// The solid part of a mesh.
     pub fn range(&self, mesh: usize) -> Range<u32> {
         self.ranges[mesh].clone()
+    }
+
+    /// The part of a mesh one sees through; for most shapes, nothing.
+    pub fn panes(&self, mesh: usize) -> Range<u32> {
+        self.panes[mesh].clone()
     }
 
     fn add(&mut self, build: impl FnOnce(&mut Mesh)) {
         let mut mesh = Mesh::default();
         build(&mut mesh);
-        let start = self.vertices.len() as u32;
-        self.vertices.extend(mesh.vertices);
-        self.ranges.push(start..self.vertices.len() as u32);
+        let sheer = |triangle: &&[Vertex]| triangle[0].paint & 255 == SHELL;
+        let (panes, solid): (Vec<&[Vertex]>, Vec<&[Vertex]>) = mesh.vertices.chunks(3).partition(sheer);
+        for (part, ranges) in [(solid, &mut self.ranges), (panes, &mut self.panes)] {
+            let start = self.vertices.len() as u32;
+            self.vertices.extend(part.into_iter().flatten());
+            ranges.push(start..self.vertices.len() as u32);
+        }
     }
 }
 
@@ -74,6 +86,7 @@ fn closed(shape: Shape, mesh: &mut Mesh) {
         Shape::Plot => lid(mesh, GROUND, Marked::Wall),
         Shape::Plaza => lid(mesh, GROUND, Marked::Dashes),
         Shape::Isle => lid(mesh, GROUND, Marked::Line),
+        Shape::Dome => dome(mesh, Shape::LID),
         Shape::Tower => tower(mesh),
         Shape::Globe => globe(mesh),
         Shape::Drum => drum(mesh),
@@ -94,6 +107,7 @@ fn opened(shape: Shape, mesh: &mut Mesh) {
         Shape::Plot => ground(mesh, GROUND, Marked::Wall),
         Shape::Plaza => ground(mesh, GROUND, Marked::Dashes),
         Shape::Isle => ground(mesh, GROUND, Marked::Line),
+        Shape::Dome => dome(mesh, 0.5),
         _ => floor(mesh),
     }
 }
@@ -267,6 +281,8 @@ enum Marked {
     Dashes,
     /// A low wall with a line of light along its top: ground one must be let into.
     Wall,
+    /// The foot of a shell: a ring of metal with a line of light on it.
+    Ring,
 }
 
 /// How many sides a disc of ground has.
@@ -278,17 +294,43 @@ const WALL: f32 = 2.4;
 /// radius in from its rim (`Shape::SHORE`); outside the mark lies the shore its name is written
 /// round.
 fn ground(mesh: &mut Mesh, top: u32, marked: Marked) {
-    let rings = [ring(SIDES, -0.5, 0.0, -0.14), ring(SIDES, -0.5, 0.36, 0.0), ring(SIDES, -0.5, 0.5, -0.12)];
+    disc(mesh, top, marked, 0.5);
+}
+
+/// A disc of ground `thick` units thick at the foot of its box, marked a part of its radius in
+/// from its rim.
+fn disc(mesh: &mut Mesh, top: u32, marked: Marked, thick: f32) {
+    let rings = [ring(SIDES, -0.5, 0.0, -0.14), ring(SIDES, -0.5, thick - 0.14, 0.0), ring(SIDES, -0.5, thick, -0.12)];
     mesh.paint(TRAY | SCALED).band(&rings[0], &rings[1], false).band(&rings[1], &rings[2], false);
     mesh.paint(top | SCALED).cap(&rings[2], true);
     let edge = 0.5 * (1.0 - Shape::SHORE);
     match marked {
-        Marked::Line => strip(mesh, ACCENT, (-0.5, 0.5), 0.04, (edge, 0.0), 0.24),
-        Marked::Dashes => strip(mesh, DASH, (-0.5, 0.5), 0.04, (edge, 0.0), 0.3),
+        Marked::Line => strip(mesh, ACCENT, (-0.5, thick), 0.04, (edge, 0.0), 0.24),
+        Marked::Dashes => strip(mesh, DASH, (-0.5, thick), 0.04, (edge, 0.0), 0.3),
         Marked::Wall => {
-            strip(mesh, TRAY, (-0.5, 0.5), WALL, (edge, 0.0), 0.5);
-            strip(mesh, ACCENT, (-0.5, 0.5 + WALL), 0.14, (edge, 0.0), 0.5);
+            strip(mesh, TRAY, (-0.5, thick), WALL, (edge, 0.0), 0.5);
+            strip(mesh, ACCENT, (-0.5, thick + WALL), 0.14, (edge, 0.0), 0.5);
         }
+        Marked::Ring => {
+            strip(mesh, METAL, (-0.5, thick), 0.34, (edge, 0.2), 0.62);
+            strip(mesh, ACCENT, (-0.5, thick + 0.34), 0.07, (edge, 0.02), 0.26);
+        }
+    }
+}
+
+/// Ground under a shell: a disc `thick` units thick, and over it half an egg of panes that
+/// rises from the marked circle to the top of the box. The panes are those of a ball of nearly
+/// equal triangles; the lattice drawn on them is worked out in the shader.
+fn dome(mesh: &mut Mesh, thick: f32) {
+    disc(mesh, GROUND, Marked::Ring, thick);
+    let foot = 0.5 * (1.0 - Shape::SHORE);
+    let at = |place: Vec3| P {
+        anchor: Vec3::new(place.x * foot, place.y - 0.5, place.z * foot),
+        offset: Vec3::Y * thick * (1.0 - place.y),
+    };
+    mesh.paint(SHELL | SCALED);
+    for pane in geodesic(6) {
+        mesh.pane(pane.map(at), pane);
     }
 }
 
@@ -301,7 +343,7 @@ fn lid(mesh: &mut Mesh, top: u32, marked: Marked) {
     match marked {
         Marked::Line => strip(mesh, ACCENT, (0.5, 0.0), 0.04, (0.5, -0.6), 0.26),
         Marked::Dashes => strip(mesh, DASH, (0.5, 0.0), 0.04, (0.5, -0.6), 0.3),
-        Marked::Wall => {
+        Marked::Wall | Marked::Ring => {
             strip(mesh, TRAY, (0.5, 0.0), 0.46, (0.5, -0.3), 0.5);
             strip(mesh, ACCENT, (0.5, 0.46), 0.12, (0.5, -0.3), 0.5);
         }
@@ -485,6 +527,10 @@ pub fn plate(shape: Shape, open: bool) -> Plate {
             lies: Lies::Rim,
             upright: false,
         },
+        (Shape::Dome, false) => {
+            let floor = p([0.0, -0.5, 0.0], [0.0, Shape::LID + 0.03, 0.0]);
+            Plate { low: floor, high: floor, lies: Lies::Top, upright: false }
+        }
         (shape, false) if shape.ground() => Plate { low: over, high: over, lies: Lies::Top, upright: false },
         (Shape::Rack | Shape::Station, _) => {
             let seat = if shape == Shape::Station { Seat::STATION } else { Seat::WHOLE };

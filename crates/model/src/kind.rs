@@ -44,6 +44,9 @@ pub enum Shape {
     Isle,
     /// A rack on a plinth of its own: the place of one group of things that are alike.
     Station,
+    /// Round ground under a shell one sees through: a network one must be let into, with all
+    /// that is in it under one roof.
+    Dome,
 }
 
 /// The room a shape keeps around what stands inside it, each as a part of the kind's smallest side.
@@ -64,20 +67,24 @@ pub struct Fit {
     /// outside the line that marks its edge. It grows with the ground, so the name of a large
     /// thing is large.
     pub shore: f32,
+    /// The least height of the shell over round ground, as a part of the radius it rises from;
+    /// nothing for ground under the open sky. The shell is made higher, and then wider, until
+    /// everything under it is inside.
+    pub roof: f32,
 }
 
 impl Fit {
     const fn framed(floor: f32, rim: f32, head: f32) -> Fit {
-        Fit { floor, rim, head, apron: 0.0, apart: 1.0, shore: 0.0 }
+        Fit { floor, rim, head, apron: 0.0, apart: 1.0, shore: 0.0, roof: 0.0 }
     }
 
     const fn ground(apart: f32) -> Fit {
-        Fit { floor: 0.5, rim: 1.2, head: 0.0, apron: 0.0, apart, shore: Shape::SHORE }
+        Fit { floor: 0.5, rim: 1.2, head: 0.0, apron: 0.0, apart, shore: Shape::SHORE, roof: 0.0 }
     }
 }
 
 impl Shape {
-    pub const ALL: [Shape; 22] = [
+    pub const ALL: [Shape; 23] = [
         Shape::Box,
         Shape::Cylinder,
         Shape::Sphere,
@@ -100,18 +107,25 @@ impl Shape {
         Shape::Cloud,
         Shape::Isle,
         Shape::Station,
+        Shape::Dome,
     ];
 
     /// Whether the shape is a piece of ground that marks off a network: what is inside it is in one
     /// zone, and a link that leaves it crosses a boundary.
     pub const fn bounds(self) -> bool {
-        matches!(self, Shape::Plot | Shape::Plaza)
+        matches!(self, Shape::Plot | Shape::Plaza | Shape::Dome)
     }
 
     /// Whether the shape is round ground: a disc that things stand on, inside a circle. Seen from
     /// far off it is a low disc with its name across it, however tall what stands on it is.
     pub const fn ground(self) -> bool {
-        matches!(self, Shape::Hall | Shape::Plot | Shape::Plaza | Shape::Isle)
+        matches!(self, Shape::Hall | Shape::Plot | Shape::Plaza | Shape::Isle | Shape::Dome)
+    }
+
+    /// Whether the shape, shut, is drawn as a low disc at its foot. Ground under the open sky
+    /// is; ground under a shell keeps its shell, and so its whole height.
+    pub const fn low(self) -> bool {
+        self.ground() && !matches!(self, Shape::Dome)
     }
 
     /// Whether the shape stands on a circle and not on a rectangle: it is set out by its widest
@@ -138,6 +152,9 @@ impl Shape {
     pub const MARGIN: f32 = 0.3;
     pub const PLINTH: f32 = 0.1;
 
+    /// The least height of a dome's shell, as a part of the radius it rises from.
+    pub const ROOF: f32 = 0.45;
+
     /// The part of its radius, in from its rim, at which round ground is marked: its shore lies
     /// outside the mark, and links meet it on the mark.
     pub const SHORE: f32 = 0.09;
@@ -152,6 +169,7 @@ impl Shape {
             Shape::Hall => Some(Fit::ground(1.0)),
             Shape::Plot | Shape::Plaza => Some(Fit::ground(4.0)),
             Shape::Isle => Some(Fit::ground(1.5)),
+            Shape::Dome => Some(Fit { rim: 2.4, roof: Shape::ROOF, ..Fit::ground(4.0) }),
             _ => None,
         }
     }

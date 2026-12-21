@@ -49,6 +49,9 @@ struct Pipes {
     shadow: wgpu::RenderPipeline,
     sky: wgpu::RenderPipeline,
     solid: wgpu::RenderPipeline,
+    /// What one sees through: its far side, drawn before names and lines, and its near side,
+    /// drawn after them.
+    glass: [wgpu::RenderPipeline; 2],
     label: wgpu::RenderPipeline,
     line: wgpu::RenderPipeline,
     quad: wgpu::RenderPipeline,
@@ -143,11 +146,11 @@ fn pipes(device: &wgpu::Device, layouts: &Layouts, format: wgpu::TextureFormat) 
         },
         alpha: wgpu::BlendComponent::REPLACE,
     });
-    let scene = |label, source, buffers, depth, blend, cull| {
+    let drawn = |label, source, buffers, depth, blend, cull, paints| {
         Recipe {
             label,
             sources: &[LIGHT, source],
-            paints: Some("fragment"),
+            paints: Some(paints),
             layout: &layouts.view,
             buffers,
             onto: Some(LIT),
@@ -158,6 +161,10 @@ fn pipes(device: &wgpu::Device, layouts: &Layouts, format: wgpu::TextureFormat) 
         }
         .build(device)
     };
+    let scene =
+        |label, source, buffers, depth, blend, cull| drawn(label, source, buffers, depth, blend, cull, "fragment");
+    let shaped = format!("{PLACE}\n{}", include_str!("shaders/solid.wgsl"));
+    let glass = |cull| drawn("glass", &shaped, &shapes, Depth::tested(false), over, Some(cull), "glass");
     let screen = |label, sources: &[&str], paints, layout, onto, blend| {
         Recipe {
             label,
@@ -199,14 +206,8 @@ fn pipes(device: &wgpu::Device, layouts: &Layouts, format: wgpu::TextureFormat) 
         }
         .build(device),
         sky: scene("sky", include_str!("shaders/sky.wgsl"), &[], backdrop, None, None),
-        solid: scene(
-            "solid",
-            &format!("{PLACE}\n{}", include_str!("shaders/solid.wgsl")),
-            &shapes,
-            Depth::tested(true),
-            None,
-            Some(wgpu::Face::Back),
-        ),
+        solid: scene("solid", &shaped, &shapes, Depth::tested(true), None, Some(wgpu::Face::Back)),
+        glass: [glass(wgpu::Face::Front), glass(wgpu::Face::Back)],
         label: scene(
             "label",
             include_str!("shaders/label.wgsl"),
@@ -383,6 +384,18 @@ impl Renderer {
         }
     }
 
+    /// Draws the panes of every shape that has some, with the pipeline already set.
+    fn panes(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_vertex_buffer(0, self.corners.slice(..));
+        for (mesh, stream) in self.solids.iter().enumerate() {
+            let panes = self.shapes.panes(mesh);
+            if stream.count > 0 && !panes.is_empty() {
+                pass.set_vertex_buffer(1, stream.buffer.slice(..));
+                pass.draw(panes, 0..stream.count);
+            }
+        }
+    }
+
     fn hold(&mut self, device: &wgpu::Device, slot: usize, size: [u32; 2]) {
         while self.eyes.len() <= slot {
             let view = kit::uniform(device, "view", size_of::<ViewBlock>());
@@ -448,6 +461,8 @@ impl Renderer {
             pass.draw(0..3, 0..1);
             pass.set_pipeline(&self.pipes.solid);
             self.shapes(&mut pass);
+            pass.set_pipeline(&self.pipes.glass[0]);
+            self.panes(&mut pass);
             if self.labels.count > 0 {
                 pass.set_pipeline(&self.pipes.label);
                 pass.set_vertex_buffer(0, self.labels.buffer.slice(..));
@@ -458,6 +473,8 @@ impl Renderer {
                 pass.set_vertex_buffer(0, self.lines.buffer.slice(..));
                 pass.draw(0..6, 0..self.lines.count);
             }
+            pass.set_pipeline(&self.pipes.glass[1]);
+            self.panes(&mut pass);
         }
         wash(encoder, &layers.shade[0], &self.pipes.shade, &layers.shading, false);
         wash(encoder, &layers.shade[1], &self.pipes.soften[0], &layers.softening[0], false);

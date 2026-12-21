@@ -523,6 +523,79 @@ fn a_rack_on_a_plinth_is_packed_by_its_widest_side_and_holds_its_units_inside_th
 }
 
 #[test]
+fn a_shell_rises_over_everything_under_it_and_is_never_higher_than_it_is_wide() {
+    let kinds = |world: &mut World| {
+        world.apply_all([
+            Delta::Kind(Kind::new("vpc").shape(Shape::Dome).arrange(Arrange::Pack).size(20.0, 0.5, 20.0)),
+            Delta::Kind(Kind::new("host").size(1.5, 1.5, 1.5)),
+            Delta::Kind(Kind::new("mast").shape(Shape::Tower).size(1.5, 14.0, 1.5)),
+            Delta::Kind(Kind::new("island").shape(Shape::Isle).arrange(Arrange::Pack).size(5.0, 0.4, 5.0)),
+            Delta::Kind(Kind::new("gate").shape(Shape::Gate).size(1.9, 1.7, 0.6).plane(2)),
+            Delta::Put(Entity::new("v", "vpc")),
+        ]);
+    };
+    let under = |layout: &Layout, dome: &Item| {
+        let mark = dome.radius() * (1.0 - Shape::SHORE);
+        let rise = dome.size.y - dome.floor;
+        for &kid in &dome.children {
+            let kid = layout.item(kid);
+            let out = (across(kid, dome) + kid.footing()) / mark;
+            let roof = rise * (1.0 - out * out).sqrt();
+            assert!(out < 1.0 && kid.tall <= roof + 1e-3, "{} is under the shell: {} under {roof}", kid.key, kid.tall);
+        }
+        (mark, rise)
+    };
+
+    let mut empty = World::new();
+    kinds(&mut empty);
+    let layout = Layout::build(&empty);
+    let dome = layout.get("v").unwrap();
+    let mark = 10.0 * (1.0 - Shape::SHORE);
+    assert!((dome.size.y - (0.25 + Shape::ROOF * mark)).abs() < 1e-4, "an empty dome has its shell: {}", dome.size.y);
+    assert_eq!(dome.zone, layout.find("v"), "a dome marks off a network");
+
+    let mut low = World::new();
+    kinds(&mut low);
+    for host in 0..7 {
+        put(&mut low, Entity::new(format!("v/h{host}"), "host").inside("v"));
+    }
+    let layout = Layout::build(&low);
+    let dome = layout.get("v").unwrap();
+    let (mark, rise) = under(&layout, dome);
+    assert!(rise >= Shape::ROOF * mark - 1e-4 && rise < mark, "a shell over low things is the least height: {rise}");
+    packed_well(&layout);
+
+    let mut tall = World::new();
+    kinds(&mut tall);
+    put(&mut tall, Entity::new("v/a", "host").inside("v"));
+    put(&mut tall, Entity::new("v/mast", "mast").inside("v"));
+    put(&mut tall, Entity::new("v/island", "island").inside("v"));
+    put(&mut tall, Entity::new("v/island/h", "host").inside("v/island"));
+    put(&mut tall, Entity::new("v/island/gate", "gate").inside("v/island"));
+    let layout = Layout::build(&tall);
+    let dome = layout.get("v").unwrap();
+    let (mark, rise) = under(&layout, dome);
+    assert!(rise > 14.0, "the shell clears the mast");
+    assert!(rise <= mark + 1e-3, "and is not higher than it is wide: {rise} over a circle of {mark}");
+    let gate = layout.get("v/island/gate").unwrap();
+    assert!(gate.max().y < dome.max().y, "what hovers over an island under the shell is under the shell too");
+    assert_eq!(dome.size.x, dome.size.z);
+
+    let scene = Scene::build(&layout, &{
+        let mut lod = Lod::new();
+        lod.update(&layout, Vec3::splat(9000.0), &HashSet::new());
+        lod
+    });
+    let shut = scene.solid(layout.find("v").unwrap()).unwrap();
+    assert_eq!(shut.grip(), (dome.center, dome.size), "shut, a dome is met anywhere on it, shell and all");
+    let above = dome.center + Vec3::new(dome.radius() * 0.8, 60.0, dome.radius() * 0.8);
+    assert!(scene.pick(above, Vec3::NEG_Y).is_none(), "but not on the corners of its box");
+    let open = Scene::build(&layout, &everything_open(&layout));
+    let (floor, reach) = open.solid(layout.find("v").unwrap()).unwrap().grip();
+    assert!(reach.y < 0.3 && floor.y < 0.3, "open, only its floor is met, so one reaches through the shell");
+}
+
+#[test]
 fn a_crowd_on_an_island_is_set_on_rings() {
     let started = std::time::Instant::now();
     let layout = Layout::build(&sea(400, 1));

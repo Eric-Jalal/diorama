@@ -114,7 +114,19 @@ fn a_kind_says_how_its_links_are_drawn_and_whether_it_marks_off_a_network() {
     assert!(!Shape::Hall.bounds() && !Shape::Rack.bounds());
     let written = serde_json::to_string(&Delta::Kind(Kind::new("vpn").line(diorama_model::Line::Tunnel))).unwrap();
     assert!(written.contains(r#""line":"tunnel""#), "{written}");
-    assert_eq!(Shape::ALL.len(), 22);
+    assert_eq!(Shape::ALL.len(), 23);
+}
+
+#[test]
+fn ground_under_a_shell_is_a_shape_that_marks_off_a_network() {
+    let kind = line(r#"{"op":"kind","name":"vpc","shape":"dome","arrange":"pack","size":[20,0.5,20]}"#);
+    let Delta::Kind(kind) = kind else { panic!("a kind") };
+    assert_eq!(kind.shape, Shape::Dome);
+    assert!(Shape::Dome.ground() && Shape::Dome.round() && Shape::Dome.bounds());
+    assert!(!Shape::Dome.low() && Shape::Plot.low(), "shut, a dome keeps its shell; open ground is a low disc");
+    let fit = Shape::Dome.fit().unwrap();
+    assert_eq!((fit.roof, fit.shore), (Shape::ROOF, Shape::SHORE));
+    assert!(Shape::ALL.iter().filter(|shape| shape.fit().is_some_and(|fit| fit.roof > 0.0)).count() == 1);
 }
 
 #[test]

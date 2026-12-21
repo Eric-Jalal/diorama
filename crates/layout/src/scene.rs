@@ -15,6 +15,8 @@ pub struct Solid {
     floor: f32,
     /// Round ground: a ray meets a disc, and a link meets its edge.
     ground: bool,
+    /// Shut, it is a low disc at its foot.
+    low: bool,
     unit: f32,
 }
 
@@ -27,6 +29,7 @@ impl Solid {
             open,
             floor: item.floor,
             ground: item.shape.ground(),
+            low: item.shape.low(),
             unit: item.unit,
         }
     }
@@ -35,7 +38,7 @@ impl Solid {
     /// floor, so that what is inside it can be reached. Round ground that is shut is a low disc,
     /// however tall what stands on it is.
     pub fn grip(&self) -> (Vec3, Vec3) {
-        let thick = match (self.open, self.ground) {
+        let thick = match (self.open, self.low) {
             (true, _) => self.floor,
             (false, true) => (Shape::LID * self.unit).min(self.size.y),
             (false, false) => return (self.center, self.size),
@@ -60,8 +63,9 @@ impl Solid {
                 let reach = size.x.min(size.z) / 2.0 * (1.0 - Shape::SHORE);
                 top + Vec3::new(way.x, 0.0, way.y) * reach
             }
-            (true, false) | (false, true) => top,
-            (false, false) => self.center + Vec3::from(item.shape.port()) * self.size,
+            (true, false) => top,
+            (false, true) if self.low => top,
+            (false, _) => self.center + Vec3::from(item.shape.port()) * self.size,
         }
     }
 }

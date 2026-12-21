@@ -6,15 +6,16 @@ connections between them become a world you can orbit, dive into and read.
 Kubernetes is the first provider. The engine itself knows nothing about Kubernetes: sources
 describe a world as a stream of small changes, and the engine places, draws and updates it.
 
-![An estate: the internet, two networks and an office, a cluster in each network](docs/shots/24-estate-workloads.png)
+![An estate: the internet, two networks under domes and an office, a cluster in each network](docs/shots/25-domes.png)
 
 A cluster is set out by what its pods do. A namespace is an island; a deployment, a stateful
 set or a daemon set is a rack on it, with one unit for each of its pods and its service
 hovering over it; a container is a shipping container in the pod with its sidecar hitched
-beside it. Every thing says what it is and what it is called, on itself. Networks are ground
-one must be let into; what connects them is drawn as what it is, and a link nobody declared
-stands out.
+beside it. Every thing says what it is and what it is called, on itself. A network is ground
+under a shell one sees through, with all that is in it under it; what connects networks is
+drawn as what it is, and a link nobody declared stands out.
 
+![Two networks from near](docs/shots/26-domes-near.png)
 ![A cluster by workload](docs/shots/21-workloads.png)
 ![Racks from near](docs/shots/22-racks.png)
 
@@ -53,7 +54,7 @@ named; it never uses whichever one happens to be current.
 - [docs/architecture.md](docs/architecture.md): how it is built, and the lines of JSON a source speaks.
 - [docs/vision-pro.md](docs/vision-pro.md): what is in place for Apple Vision Pro and what is not.
 - [docs/graphics/](docs/graphics/README.md): how it draws: the light, the shapes, the names, the
-  networks, each with what was decided and when.
+  networks, the islands, the workloads and the domes, each with what was decided and when.
 
 ## Check
 
