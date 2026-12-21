@@ -127,3 +127,5 @@ change.
   nearer than two that do not.
 - 2026-12-21: the board of a service is as large as the name of the rack under it, and hides
   part of what stands behind it from a low eye.
+- 2026-12-21, later: islands are named from afar by signs ([names.md](names.md), D56); racks
+  are not.

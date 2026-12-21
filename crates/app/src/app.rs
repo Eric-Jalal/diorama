@@ -107,7 +107,7 @@ impl App {
 
     pub fn home(&mut self) {
         let (center, reach) = self.stage.reach();
-        self.camera.frame(center, reach * 0.66);
+        self.camera.frame(center, reach * 0.7);
     }
 
     fn on_stage(&self) -> bool {
@@ -413,6 +413,39 @@ mod tests {
         app.choose(None, false);
         run(&mut app, 5);
         assert_eq!(dashed(&app), 0);
+    }
+
+    #[test]
+    fn ground_too_far_to_carry_its_name_gets_a_sign_and_signs_keep_apart() {
+        let mut app = app(0);
+        run(&mut app, 5);
+        // The dark plate behind each sign, as it lies on the screen.
+        let backings = |app: &App| -> Vec<[f32; 4]> {
+            let project = app.eye().project;
+            let pixel = |place: glam::Vec3| {
+                let seen = project.project_point3(place);
+                [(seen.x * 0.5 + 0.5) * app.screen[0], (0.5 - seen.y * 0.5) * app.screen[1]]
+            };
+            let dark = |label: &&diorama_render::Label| label.round >= 0.0 && label.color[0] < 0.02;
+            let lies = |label: &diorama_render::Label| {
+                let corner = glam::Vec3::from(label.corner);
+                let far = corner + glam::Vec3::from(label.right) * label.wide + glam::Vec3::from(label.up) * label.tall;
+                let (one, other) = (pixel(corner), pixel(far));
+                [one[0].min(other[0]), one[1].min(other[1]), one[0].max(other[0]), one[1].max(other[1])]
+            };
+            app.frame.signs.iter().filter(dark).map(lies).collect()
+        };
+        let signs = backings(&app);
+        let islands = keys(&app, "namespace").len();
+        assert!(signs.len() >= islands - 1, "from the home view the islands are named: {} of {islands}", signs.len());
+        for (at, one) in signs.iter().enumerate() {
+            assert!(one[2] - one[0] > 60.0 && one[3] - one[1] > 20.0, "a sign is large enough to read: {one:?}");
+            for other in &signs[at + 1..] {
+                let apart = one[2] <= other[0] || other[2] <= one[0] || one[3] <= other[1] || other[3] <= one[1];
+                assert!(apart, "no sign lies over another: {one:?} and {other:?}");
+            }
+        }
+        assert!(app.frame.signs.iter().any(|label| label.round < 0.0), "a sign is written on");
     }
 
     #[test]

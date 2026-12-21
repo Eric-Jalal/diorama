@@ -1,7 +1,7 @@
-use crate::lettering::{Inks, letter, most};
+use crate::lettering::{Inks, letter, line, most};
 use diorama_layout::{Item, Layout, Lod, Scene};
 use diorama_model::{Arrange, Key, Line as Drawn, Shape, Status, World};
-use diorama_render::{Frame, Lies, Line, Painter, Script, Solid, hex, linear, plate};
+use diorama_render::{Board, Frame, Lies, Line, Painter, Script, Solid, hex, linear, plate};
 
 const CALM: u32 = 0x35D07F;
 use glam::Vec3;
@@ -14,6 +14,17 @@ pub enum Edges {
     All,
     Chosen,
     Hidden,
+}
+
+/// Ground whose own name is too small to read, and so wants a sign: where the sign stands, how
+/// many pixels across the ground is, and how strongly the sign is wanted.
+struct Wanted {
+    item: usize,
+    at: Vec3,
+    /// The place on the far side of the ground, where the sign stands if it cannot hang here.
+    beyond: Vec3,
+    across: f32,
+    alpha: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -32,6 +43,16 @@ pub struct Sight {
     pub up: Vec3,
     pub focal: f32,
     pub scale: f32,
+}
+
+impl Sight {
+    /// Where a place in the world is on the screen, in pixels right of and above its middle;
+    /// nothing for a place behind the eye.
+    pub fn pixel(&self, place: Vec3) -> Option<[f32; 2]> {
+        let from = place - self.eye;
+        let depth = from.dot(self.up.cross(self.right));
+        (depth > 1e-3).then(|| [from.dot(self.right) / depth * self.focal, from.dot(self.up) / depth * self.focal])
+    }
 }
 
 pub struct Stage {
@@ -262,6 +283,7 @@ impl Stage {
     /// it. A name whose letters would be too small to read is left out: one is too far away.
     fn names(&self, frame: &mut Frame, script: &Script, sight: &Sight) {
         let (least, full) = (7.0 * sight.scale, 10.0 * sight.scale);
+        let (mut wanted, mut written_on) = (Vec::new(), Vec::new());
         for shown in &self.shown {
             let item = self.layout.item(shown.item);
             let (center, size, unit) = Stage::drawn(item, shown);
@@ -274,9 +296,35 @@ impl Stage {
             let most = most(alone, board.wide, board.tall);
             let letters = most * board.tall * sight.focal / distance;
             let clear = |low: f32, high: f32, value: f32| ((value - low) / (high - low)).clamp(0.0, 1.0);
+            // The name of ground is written on it once its letters are as large as a sign's;
+            // until then a sign stands for it, so that the one gives way to the other.
+            let ground = matches!(plate.lies, Lies::Rim | Lies::Top);
+            let (least, full) = if ground { (11.0 * sight.scale, 14.0 * sight.scale) } else { (least, full) };
             let alpha = clear(least, full, letters) * clear(0.08, 0.3, facing);
+            // Ground whose name is too small to read gets a sign, if the ground itself is large
+            // enough on the screen to be worth naming and is not named by a tag already.
+            let (chosen, pointed) = self.marked(item);
+            if ground && !chosen && !pointed {
+                let across = size.x.max(size.z) * sight.focal / (center - sight.eye).length().max(1e-4);
+                let need = (1.0 - clear(least, full, letters)) * clear(34.0 * sight.scale, 50.0 * sight.scale, across);
+                let at = if plate.lies == Lies::Rim { board.at(board.wide / 2.0, 0.0) } else { board.middle() };
+                let beyond = Vec3::new(2.0 * center.x - at.x, at.y, 2.0 * center.z - at.z);
+                if need > 0.02 {
+                    wanted.push(Wanted { item: shown.item, at, beyond, across, alpha: need });
+                }
+            }
             if alpha <= 0.02 {
                 continue;
+            }
+            // Where the name of ground is written on it, no sign may lie.
+            if ground && alpha > 0.3 {
+                let corners = [(0.0, 0.0), (board.wide, 0.0), (0.0, board.tall), (board.wide, board.tall)];
+                let seen: Vec<[f32; 2]> = corners.iter().filter_map(|&(x, y)| sight.pixel(board.at(x, y))).collect();
+                if seen.len() == 4 {
+                    let low = seen.iter().fold([f32::MAX; 2], |low, at| [low[0].min(at[0]), low[1].min(at[1])]);
+                    let high = seen.iter().fold([f32::MIN; 2], |high, at| [high[0].max(at[0]), high[1].max(at[1])]);
+                    written_on.push([low[0], low[1], high[0], high[1]]);
+                }
             }
             let body = linear(item.color);
             let bright = 0.5 / body.iter().copied().fold(0.08, f32::max);
@@ -303,6 +351,70 @@ impl Stage {
             if let Some(bend) = bend {
                 frame.labels[written..].iter_mut().for_each(|label| bend.seat(&board, label));
             }
+        }
+        self.signs(frame, script, sight, wanted, written_on);
+    }
+
+    /// A name one can read for ground whose own is too small: its kind and its name on a board
+    /// that hangs from its shore where that is nearest the eye, faces the eye, and is as large
+    /// on the screen from any distance. It hangs outside the ground it names, so it does not
+    /// cover it, and nothing hides it. The largest ground is served first, and a sign that
+    /// would lie over one already set is left out.
+    fn signs(
+        &self,
+        frame: &mut Frame,
+        script: &Script,
+        sight: &Sight,
+        mut wanted: Vec<Wanted>,
+        mut taken: Vec<[f32; 4]>,
+    ) {
+        const MOST: f32 = 0.72;
+        wanted.sort_by(|one, other| other.across.total_cmp(&one.across));
+        let ahead = sight.up.cross(sight.right);
+        let letters = 13.0 * sight.scale;
+        for sign in wanted.into_iter().take(64) {
+            let item = self.layout.item(sign.item);
+            let (kind, name) = (item.kind.to_uppercase(), script.fitted(&item.label, 22.0));
+            let long = line(script, &kind, &name);
+            // It hangs under the near shore; if another sign is there, it stands over the far one.
+            let hung = [(sign.at, true), (sign.beyond, false)].into_iter().find_map(|(at, under)| {
+                let depth = (at - sight.eye).dot(ahead);
+                if depth <= 1e-3 {
+                    return None;
+                }
+                let em = letters * depth / sight.focal;
+                let (wide, tall) = (em * long, em / MOST);
+                let foot = at + sight.up * if under { -(tall + 0.6 * em) } else { 0.6 * em };
+                let board =
+                    Board { corner: foot - sight.right * wide / 2.0, right: sight.right, up: sight.up, wide, tall };
+                // Where it lies on the screen, in pixels from the middle, with the margin of its backing.
+                let [x, y] = sight.pixel(board.middle())?;
+                let half = [(long / 2.0 + 0.9) * letters, (0.5 / MOST + 0.3) * letters];
+                let area = [x - half[0], y - half[1], x + half[0], y + half[1]];
+                let over = |other: &[f32; 4]| {
+                    area[0] < other[2] && other[0] < area[2] && area[1] < other[3] && other[1] < area[3]
+                };
+                (!taken.iter().any(over)).then_some((board, area))
+            });
+            let Some((board, area)) = hung else {
+                continue;
+            };
+            taken.push(area);
+            let body = linear(item.color);
+            let bright = 0.5 / body.iter().copied().fold(0.08, f32::max);
+            let inks = Inks {
+                name: [0.93, 0.95, 0.97, sign.alpha],
+                chip: faded(body.map(|part| (part * bright.max(1.0)).min(1.0)), sign.alpha),
+                kind: [0.012, 0.014, 0.02, sign.alpha],
+                backing: Some([0.012, 0.014, 0.02, 0.8 * sign.alpha]),
+                centred: false,
+                most: MOST,
+                bare: false,
+            };
+            let written = frame.labels.len();
+            letter(frame, script, &board, &kind, &name, &inks);
+            let drawn: Vec<_> = frame.labels.drain(written..).collect();
+            frame.signs.extend(drawn);
         }
     }
 
@@ -519,5 +631,99 @@ impl Stage {
             };
             painter.tag(self.pin_of(shown, sight.eye), 9.0 * sight.scale, &text, size, ink, paper);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use diorama_model::{Delta, Entity, Kind};
+    use diorama_render::{Atlas, Field};
+
+    /// Two islands side by side, three hosts on each.
+    fn islands() -> Stage {
+        let mut stage = Stage::new();
+        stage.world.apply_all([
+            Delta::Kind(
+                Kind::new("island").shape(Shape::Isle).arrange(Arrange::Pack).size(6.0, 0.4, 6.0).open_at(1e-4),
+            ),
+            Delta::Kind(Kind::new("host").size(1.2, 1.0, 1.2)),
+        ]);
+        for island in ["east", "west"] {
+            stage.world.apply(Delta::Put(Entity::new(island, "island")));
+            for host in 0..3 {
+                stage.world.apply(Delta::Put(Entity::new(format!("{island}/h{host}"), "host").inside(island)));
+            }
+        }
+        stage
+    }
+
+    /// What is drawn for an eye that looks at a place from a way off, on a screen where a thing
+    /// one unit long at one unit's distance covers a thousand pixels.
+    fn seen(stage: &mut Stage, eye: Vec3, target: Vec3) -> Frame {
+        let ahead = (target - eye).normalize();
+        let right = ahead.cross(Vec3::Y).normalize();
+        let sight = Sight { eye, right, up: right.cross(ahead), focal: 1000.0, scale: 1.0 };
+        (0..90).for_each(|_| stage.update(0.1, eye));
+        let mut frame = Frame::default();
+        let mut painter = Painter::new(Atlas::build(13.0).font);
+        stage.draw(&mut frame, &mut painter, &Field::build().script, &sight);
+        frame
+    }
+
+    fn plates(labels: &[diorama_render::Label]) -> usize {
+        labels.iter().filter(|label| label.round >= 0.0 && label.color[0] < 0.02).count()
+    }
+
+    #[test]
+    fn a_sign_stands_for_ground_until_its_own_name_can_be_read() {
+        let mut stage = islands();
+        stage.update(1.0, Vec3::new(0.0, 500.0, 500.0));
+        let (east, reach) = stage.place("east").unwrap();
+        let (west, _) = stage.place("west").unwrap();
+        let (between, up) = ((east + west) / 2.0, Vec3::new(0.0, 0.6, 0.8));
+        let written = |frame: &Frame| frame.labels.iter().filter(|label| label.round < 0.0).count();
+
+        let far = seen(&mut stage, between + up * reach * 24.0, between);
+        assert_eq!(plates(&far.signs), 2, "each island has a sign");
+        assert_eq!(written(&far), 0, "and neither carries its own name: the letters would be too small");
+        let letters: Vec<f32> = far.signs.iter().filter(|label| label.round < 0.0).map(|label| label.tall).collect();
+        assert_eq!(letters.len(), "ISLANDeast".len() * 2, "a sign says what the thing is and what it is called");
+
+        let near = seen(&mut stage, east + up * reach * 2.2, east);
+        assert!(written(&near) >= "ISLAND east".len() - 1, "from near, an island carries its own name round its shore");
+        assert!(plates(&near.signs) <= 1, "and has no sign; the other island may still have one");
+
+        stage.selected = Some("west".to_string());
+        let chosen = seen(&mut stage, between + up * reach * 24.0, between);
+        assert_eq!(plates(&chosen.signs), 1, "what is chosen has a tag, and so no sign");
+
+        stage.selected = None;
+        let lost = seen(&mut stage, between + up * reach * 400.0, between);
+        assert!(lost.signs.is_empty(), "an island a few pixels across is not worth a sign");
+    }
+
+    #[test]
+    fn a_sign_hangs_outside_the_ground_it_names_and_is_as_large_from_any_distance() {
+        let mut stage = islands();
+        stage.update(1.0, Vec3::new(0.0, 500.0, 500.0));
+        let (east, reach) = stage.place("east").unwrap();
+        let up = Vec3::new(0.0, 0.6, 0.8);
+        let mut tall = |times: f32| {
+            let eye = east + up * reach * times;
+            let ahead = (east - eye).normalize();
+            let right = ahead.cross(Vec3::Y).normalize();
+            let sight = Sight { eye, right, up: right.cross(ahead), focal: 1000.0, scale: 1.0 };
+            let frame = seen(&mut stage, eye, east);
+            let plate = frame.signs.iter().find(|label| label.round >= 0.0 && label.color[0] < 0.02).unwrap();
+            let (low, high) = (Vec3::from(plate.corner), Vec3::from(plate.corner) + Vec3::from(plate.up) * plate.tall);
+            let (low, high) = (sight.pixel(low).unwrap(), sight.pixel(high).unwrap());
+            let shore = sight.pixel(east + Vec3::new(0.0, 0.0, reach * 0.6)).unwrap();
+            assert!(high[1] < shore[1], "the sign hangs below the near shore of its island");
+            high[1] - low[1]
+        };
+        let (near, far) = (tall(16.0), tall(30.0));
+        assert!((near - far).abs() < 0.5, "a sign is as tall on the screen from near and from far: {near} and {far}");
+        assert!(near > 20.0, "tall enough to read: {near} pixels");
     }
 }

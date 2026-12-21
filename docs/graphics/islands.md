@@ -108,8 +108,9 @@ another program held eight processor cores, so they cannot be set beside the 7.4
 
 ## Open
 
-- 2026-12-21: a small island beside a large one has a name too small to read from where
-  both are in view. Nothing names it from there.
+- ~~2026-12-21: a small island beside a large one has a name too small to read from where
+  both are in view. Nothing names it from there.~~ **Resolved 2026-12-21**: it has a sign
+  ([names.md](names.md), D56).
 - 2026-12-21: two children packed in a circle leave much of it empty; a network with one
   large and one small subnet is mostly bare ground. (Packed circles are drawn together since
   later the same day, [workloads.md](workloads.md) D48; two circles in a circle still leave

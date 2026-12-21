@@ -119,10 +119,13 @@ impl Default for Light {
     }
 }
 
-/// What is to be drawn: the solids of each mesh, lines, and quads.
+/// What is to be drawn: the solids of each mesh, what is written on them, signs that nothing
+/// hides, lines, and quads on the screen.
 pub struct Frame {
     pub solids: Vec<Vec<Solid>>,
     pub labels: Vec<Label>,
+    /// Writing that is drawn over everything in the world, whatever stands in front of it.
+    pub signs: Vec<Label>,
     pub lines: Vec<Line>,
     pub quads: Vec<Quad>,
     pub light: Light,
@@ -133,6 +136,7 @@ impl Default for Frame {
         Frame {
             solids: vec![Vec::new(); MESHES],
             labels: Vec::new(),
+            signs: Vec::new(),
             lines: Vec::new(),
             quads: Vec::new(),
             light: Light::default(),
@@ -194,6 +198,7 @@ impl Frame {
 
     pub fn clear(&mut self) {
         self.labels.clear();
+        self.signs.clear();
         self.solids.iter_mut().for_each(Vec::clear);
         self.lines.clear();
         self.quads.clear();
