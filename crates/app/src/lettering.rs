@@ -65,6 +65,9 @@ pub struct Inks {
     pub centred: bool,
     /// How large the letters may be, as a part of the plate's height.
     pub most: f32,
+    /// The kind is written without a chip behind it, in the chip's colour: for writing that is
+    /// bent round a shore, where a straight chip would not follow.
+    pub bare: bool,
 }
 
 /// Writes a kind on a chip and a name beside or under it.
@@ -89,9 +92,12 @@ pub fn letter(frame: &mut Frame, script: &Script, board: &Board, kind: &str, nam
         false => (low + (tall - chip[1]) / 2.0, [left + chip[0] + GAP * em, low + (tall - capital * em) / 2.0]),
         true => (low + tall - chip[1], [left, low]),
     };
-    frame.plate(board, [left, chip_low, chip[0], chip[1]], 0.3 * chip[1], inks.chip);
+    if !inks.bare {
+        frame.plate(board, [left, chip_low, chip[0], chip[1]], 0.3 * chip[1], inks.chip);
+    }
     let kind_low = chip_low + (chip[1] - capital * small) / 2.0;
-    frame.write(script, board, left + PAD * small, kind_low, small, kind, inks.kind);
+    let ink = if inks.bare { inks.chip } else { inks.kind };
+    frame.write(script, board, left + PAD * small, kind_low, small, kind, ink);
     frame.write(script, board, name_at[0], name_at[1], em, &set.name, inks.name);
 }
 
@@ -146,7 +152,15 @@ mod tests {
     fn the_writing_stays_on_its_plate() {
         let script = script();
         let board = Board { corner: Vec3::new(2.0, 1.0, 0.0), right: Vec3::X, up: Vec3::Y, wide: 3.0, tall: 0.5 };
-        let inks = Inks { name: [1.0; 4], chip: [0.5; 4], kind: [0.0; 4], backing: None, centred: false, most: MOST };
+        let inks = Inks {
+            name: [1.0; 4],
+            chip: [0.5; 4],
+            kind: [0.0; 4],
+            backing: None,
+            centred: false,
+            most: MOST,
+            bare: false,
+        };
         for (kind, name) in
             [("POD", "web-1"), ("CONTAINER", "config-reloader"), ("POD", "api-4q5zgcpc5-n8v7m-and-more-and-more")]
         {
