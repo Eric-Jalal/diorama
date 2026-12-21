@@ -33,3 +33,5 @@ the commit they were written against.
 - 2026-12-21: [domes.md](domes.md) written with the dome and the pass for what one sees through
   (decisions D50 to D55). Marked in place: the walled plot as the shape of a VPC in
   [networks.md](networks.md), and the order of the passes in [light.md](light.md).
+- 2026-12-21: signs added to [names.md](names.md) (decisions D56 to D58): a name one can read for
+  ground too far to carry its own.
