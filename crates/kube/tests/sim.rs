@@ -1,4 +1,7 @@
-use diorama_kube::{CONTAINER, INGRESS, INIT, Keys, NODE, PENDING, POD, SERVICE, SIDECAR, Sim, kinds};
+use diorama_kube::{
+    By, CONTAINER, DAEMONSET, DEPLOYMENT, INGRESS, INIT, Keys, MACHINES, NAMESPACE, NODE, PENDING, POD, RUNS, SERVICE,
+    SIDECAR, STATEFULSET, Sim, WORKLOADS, kinds,
+};
 use diorama_model::{Delta, Event, Request, Section, Source, SourceState, Status, World, port};
 use std::sync::mpsc::channel;
 use std::time::Duration;
@@ -7,19 +10,35 @@ fn count(world: &World, kind: &str) -> usize {
     world.entities().filter(|entity| entity.kind == kind).count()
 }
 
-fn sound(world: &World, keys: &Keys) {
+fn sound(world: &World, keys: &Keys, by: By) {
+    let home = |entity: &diorama_model::Entity| world.parent(&entity.key).map(|parent| parent.kind.clone());
     for entity in world.entities() {
         if let Some(parent) = &entity.parent {
             assert!(world.get(parent).is_some(), "{} has no {parent}", entity.key);
         }
-        match entity.kind.as_str() {
-            POD => {
-                let home = world.parent(&entity.key).unwrap();
-                assert!(home.kind == NODE || home.kind == PENDING, "{} lives in a {}", entity.key, home.kind);
+        let stands = home(entity).unwrap_or_default();
+        match (entity.kind.as_str(), by) {
+            (POD, _) => {
+                match by {
+                    By::Node => assert!(stands == NODE || stands == PENDING, "{} lives in a {stands}", entity.key),
+                    By::Workload => assert!(WORKLOADS.contains(&stands.as_str()), "{} lives in a {stands}", entity.key),
+                }
                 assert!(world.children(&entity.key).any(|part| part.kind == CONTAINER), "{} is empty", entity.key);
                 assert!(entity.attrs.contains_key("namespace") && entity.load.is_some());
             }
-            CONTAINER | SIDECAR | INIT => assert_eq!(world.parent(&entity.key).unwrap().kind, POD),
+            (CONTAINER | SIDECAR | INIT, _) => assert_eq!(stands, POD),
+            (NODE, By::Workload) => assert_eq!(stands, MACHINES, "the nodes stand on an island of their own"),
+            (SERVICE, By::Workload) => {
+                assert!(WORKLOADS.contains(&stands.as_str()), "{} hovers over a {stands}", entity.key)
+            }
+            (INGRESS, By::Workload) => assert_eq!(stands, NAMESPACE),
+            (kind, By::Workload) if WORKLOADS.contains(&kind) => {
+                assert_eq!(stands, NAMESPACE);
+                let pods: Vec<_> = world.children(&entity.key).filter(|pod| pod.kind == POD).collect();
+                let ready = pods.iter().filter(|pod| pod.status == Status::Ok).count();
+                assert_eq!(entity.attrs["ready"], format!("{ready} of {}", pods.len()), "{}", entity.key);
+                assert_eq!(entity.status == Status::Ok, ready == pods.len() && !pods.is_empty(), "{}", entity.key);
+            }
             _ => assert_eq!(entity.parent.as_deref().unwrap_or(&entity.key), keys.cluster()),
         }
     }
@@ -28,18 +47,50 @@ fn sound(world: &World, keys: &Keys) {
         assert!(world.get(&relation.to).is_some(), "a route to nothing: {}", relation.to);
     }
     let waiting = world.entities().any(|entity| entity.kind == POD && entity.attrs["phase"] == "Pending");
-    assert_eq!(world.get(&keys.pending()).is_some(), waiting, "the pool is there exactly while a pod waits");
+    match by {
+        By::Node => {
+            assert_eq!(world.get(&keys.pending()).is_some(), waiting, "the pool is there exactly while a pod waits")
+        }
+        By::Workload => {
+            assert!(world.get(&keys.pending()).is_none(), "a pod that waits stays in its rack");
+            for pod in world.entities().filter(|entity| entity.kind == POD) {
+                let runs: Vec<_> = world.relations_of(&pod.key).filter(|tie| tie.kind == RUNS).collect();
+                let placed = pod.attrs["phase"] != "Pending";
+                assert_eq!(runs.len(), placed as usize, "{} is tied to the node it runs on, if it runs", pod.key);
+                assert!(runs.iter().all(|tie| world.get(&tie.to).is_some_and(|node| node.kind == NODE)));
+            }
+        }
+    }
 }
 
 #[test]
 fn the_vocabulary_names_every_kind_once() {
     let mut world = World::new();
-    world.apply_all(kinds());
+    world.apply_all(kinds(By::Node));
     assert_eq!(world.kinds().count(), 9);
     assert_eq!(world.kind(SERVICE).plane, 1);
     assert_eq!(world.kind(INGRESS).plane, 2);
     assert!(world.kind(SIDECAR).size[0] < world.kind(CONTAINER).size[0]);
     assert_eq!(world.kind(POD).group_by.as_deref(), Some("namespace"));
+    assert_eq!(world.kind(NODE).arrange, diorama_model::Arrange::Stack, "by node, a node is a rack of pods");
+
+    let mut world = World::new();
+    world.apply_all(kinds(By::Workload));
+    assert_eq!(world.kinds().count(), 6 + 5 + 5);
+    for rack in WORKLOADS {
+        let kind = world.kind(rack);
+        assert_eq!(
+            (kind.shape, kind.arrange),
+            (diorama_model::Shape::Station, diorama_model::Arrange::Stack),
+            "{rack}"
+        );
+    }
+    assert_eq!(world.kind(NAMESPACE).shape, diorama_model::Shape::Isle);
+    assert_eq!(world.kind(NAMESPACE).group_by.as_deref(), Some("namespace"), "an island has its namespace's colour");
+    assert_eq!(world.kind(RUNS).line, diorama_model::Line::Tie);
+    assert!(world.kind(MACHINES).order > world.kind(NAMESPACE).order, "the nodes' island is set down last");
+    assert_eq!(diorama_kube::workload("statefulset"), STATEFULSET);
+    assert_eq!(diorama_kube::workload("rollout"), diorama_kube::WORKLOAD, "an owner nobody knows is a workload");
 }
 
 #[test]
@@ -50,46 +101,70 @@ fn keys_know_their_own_cluster() {
     assert!(keys.owns(&keys.cluster()) && keys.owns(&keys.node("n1")) && keys.owns(&keys.service("a", "b")));
     assert!(!keys.owns("k8s/production/node/n1") && !keys.owns("edge/bastion"));
     assert!(keys.ingress("shop", "www").starts_with(&keys.cluster()));
+    assert_eq!(keys.space("shop"), "k8s/prod/ns/shop");
+    assert_eq!(keys.workload("shop", "deployment", "web"), "k8s/prod/set/shop/deployment/web");
+    assert!(keys.owns(&keys.machines()) && keys.owns(&keys.workload("a", "job", "b")));
 }
 
 #[test]
 fn a_simulated_cluster_starts_whole() {
-    let mut sim = Sim::new("demo", 12, 7);
+    for by in [By::Workload, By::Node] {
+        let mut sim = Sim::new("demo", 12, 7).by(by);
+        let mut world = World::new();
+        world.apply_all(sim.start());
+        sound(&world, &Keys::new("demo"), by);
+        assert_eq!(count(&world, NODE), 12);
+        assert_eq!(count(&world, SERVICE), 13);
+        assert_eq!(count(&world, INGRESS), 3);
+        let pods = count(&world, POD);
+        assert!((90..130).contains(&pods), "{pods} pods");
+        assert!(count(&world, SIDECAR) > 20 && count(&world, INIT) > 20);
+        assert!(world.relations().count() > pods / 2);
+        assert_eq!(world.roots().count(), 1);
+        assert!(world.entities().filter(|entity| entity.kind == POD).all(|pod| pod.status == Status::Ok));
+        let (islands, racks) =
+            (count(&world, NAMESPACE), WORKLOADS.map(|kind| count(&world, kind)).iter().sum::<usize>());
+        assert_eq!((islands, racks), if by == By::Workload { (6, 15) } else { (0, 0) });
+    }
     let mut world = World::new();
-    world.apply_all(sim.start());
-    sound(&world, &Keys::new("demo"));
-    assert_eq!(count(&world, NODE), 12);
-    assert_eq!(count(&world, SERVICE), 13);
-    assert_eq!(count(&world, INGRESS), 3);
-    let pods = count(&world, POD);
-    assert!((90..130).contains(&pods), "{pods} pods");
-    assert!(count(&world, SIDECAR) > 20 && count(&world, INIT) > 20);
-    assert!(world.relations().count() > pods / 2);
-    assert_eq!(world.roots().count(), 1);
-    assert!(world.entities().filter(|entity| entity.kind == POD).all(|pod| pod.status == Status::Ok));
+    world.apply_all(Sim::new("demo", 12, 7).start());
+    assert_eq!(count(&world, NAMESPACE), 6, "a cluster is set out by workload unless it is asked otherwise");
+    assert_eq!((count(&world, DEPLOYMENT), count(&world, STATEFULSET), count(&world, DAEMONSET)), (9, 4, 2));
+    let api = world.get("k8s/demo/set/shop/deployment/api").unwrap();
+    assert_eq!((api.name.as_str(), api.attrs["ready"].as_str()), ("api", "18 of 18"));
+    assert_eq!(world.get("k8s/demo/svc/shop/api").unwrap().parent.as_deref(), Some(api.key.as_str()));
+    assert_eq!(world.children(&api.key).filter(|pod| pod.kind == POD).count(), 18, "one rack holds every replica");
 }
 
 #[test]
 fn it_stays_whole_through_a_long_run_of_trouble() {
-    let mut sim = Sim::new("demo", 9, 3);
-    let keys = Keys::new("demo");
-    let mut world = World::new();
-    world.apply_all(sim.start());
-    let (mut failed, mut waited, mut warned, mut least, mut most) = (0, 0, 0, usize::MAX, 0);
-    for _ in 0..600 {
-        world.apply_all(sim.step());
-        sound(&world, &keys);
-        failed += world.entities().any(|entity| entity.kind == POD && entity.status == Status::Error) as usize;
-        waited += world.get(&keys.pending()).is_some() as usize;
-        warned += world.entities().any(|entity| entity.kind == NODE && entity.status == Status::Warn) as usize;
-        least = least.min(count(&world, POD));
-        most = most.max(count(&world, POD));
+    for by in [By::Workload, By::Node] {
+        let mut sim = Sim::new("demo", 9, 3).by(by);
+        let keys = Keys::new("demo");
+        let mut world = World::new();
+        world.apply_all(sim.start());
+        let (mut failed, mut waited, mut warned, mut least, mut most) = (0, 0, 0, usize::MAX, 0);
+        let mut degraded = 0;
+        for _ in 0..600 {
+            world.apply_all(sim.step());
+            sound(&world, &keys, by);
+            let pods = || world.entities().filter(|entity| entity.kind == POD);
+            failed += pods().any(|pod| pod.status == Status::Error) as usize;
+            waited += pods().any(|pod| pod.attrs["phase"] == "Pending") as usize;
+            warned += world.entities().any(|entity| entity.kind == NODE && entity.status == Status::Warn) as usize;
+            degraded +=
+                world.entities().any(|rack| WORKLOADS.contains(&rack.kind.as_str()) && rack.status != Status::Ok)
+                    as usize;
+            least = least.min(count(&world, POD));
+            most = most.max(count(&world, POD));
+        }
+        assert!(failed > 50 && failed < 600, "pods failed in {failed} of 600 steps");
+        assert!(waited > 20 && waited < 600, "pods waited in {waited} of 600 steps");
+        assert!(warned > 20 && warned < 600, "a node was unwell in {warned} of 600 steps");
+        assert!(least > 40 && most < 160, "between {least} and {most} pods");
+        assert_eq!(count(&world, NODE), 9);
+        assert_eq!(degraded > failed / 2, by == By::Workload, "a rack says when its pods are not all ready");
     }
-    assert!(failed > 50 && failed < 600, "pods failed in {failed} of 600 steps");
-    assert!(waited > 20 && waited < 600, "pods waited in {waited} of 600 steps");
-    assert!(warned > 20 && warned < 600, "a node was unwell in {warned} of 600 steps");
-    assert!(least > 40 && most < 160, "between {least} and {most} pods");
-    assert_eq!(count(&world, NODE), 9);
 }
 
 #[test]

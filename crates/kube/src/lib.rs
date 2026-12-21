@@ -9,5 +9,8 @@ mod sim;
 #[cfg(feature = "client")]
 pub use client::{Cluster, Options, Seen, State, Thing};
 pub use keys::{Keys, Named};
-pub use kinds::{CLUSTER, CONTAINER, INGRESS, INIT, NODE, PENDING, POD, ROUTES, SERVICE, SIDECAR, kinds};
+pub use kinds::{
+    By, CLUSTER, CONTAINER, DAEMONSET, DEPLOYMENT, INGRESS, INIT, JOB, MACHINES, NAMESPACE, NODE, PENDING, POD, ROUTES,
+    RUNS, SERVICE, SIDECAR, STATEFULSET, WORKLOAD, WORKLOADS, kinds, workload,
+};
 pub use sim::Sim;

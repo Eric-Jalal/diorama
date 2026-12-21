@@ -172,15 +172,33 @@ fn request(container: &Container) -> f64 {
     limit.or(named(resources.and_then(|resources| resources.requests.as_ref()))).unwrap_or(0.0)
 }
 
-fn owner(pod: &Pod) -> String {
-    let Some(owner) = pod.metadata.owner_references.as_ref().and_then(|owners| owners.first()) else {
-        return String::new();
-    };
+/// What owns a pod: its kind as Kubernetes writes it, and its name. The replica set of a
+/// deployment is read as the deployment. A pod nobody owns has no owner.
+fn owner(pod: &Pod) -> Option<(String, String)> {
+    let owner = pod.metadata.owner_references.as_ref().and_then(|owners| owners.first())?;
     let hashed = pod.metadata.labels.as_ref().is_some_and(|labels| labels.contains_key("pod-template-hash"));
-    match (owner.kind.as_str(), owner.name.rsplit_once('-'), hashed) {
-        ("ReplicaSet", Some((deployment, _)), true) => format!("Deployment/{deployment}"),
-        (kind, _, _) => format!("{kind}/{}", owner.name),
-    }
+    Some(match (owner.kind.as_str(), owner.name.rsplit_once('-'), hashed) {
+        ("ReplicaSet", Some((deployment, _)), true) => ("Deployment".to_string(), deployment.to_string()),
+        (kind, _, _) => (kind.to_string(), owner.name.clone()),
+    })
+}
+
+/// The group a pod stands in when the cluster is set out by workload: the kind of its owner as a
+/// lower-case word, and the owner's name. The static pods of every node stand together, and so
+/// do the pods nobody owns.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Set {
+    pub form: String,
+    pub name: String,
+}
+
+fn set(owner: Option<&(String, String)>) -> Set {
+    let (form, name) = match owner {
+        Some((kind, _)) if kind == "Node" => ("static".to_string(), "static pods".to_string()),
+        Some((kind, name)) => (kind.to_lowercase(), name.clone()),
+        None => ("bare".to_string(), "bare pods".to_string()),
+    };
+    Set { form, name }
 }
 
 pub struct Mapped {
@@ -190,6 +208,9 @@ pub struct Mapped {
     pub ready: bool,
     pub placed: bool,
     pub budgets: Vec<(Key, f64)>,
+    /// The group of pods it belongs to, and the node it runs on.
+    pub set: Set,
+    pub node: Option<Key>,
 }
 
 pub fn pod(keys: &Keys, pod: &Pod) -> Mapped {
@@ -272,6 +293,7 @@ pub fn pod(keys: &Keys, pod: &Pod) -> Mapped {
         (_, other) => (Status::Unknown, other.to_string()),
     };
     let restarts: i32 = running.into_iter().flatten().map(|state| state.restart_count).sum();
+    let owned = owner(pod);
     let node = spec.and_then(|spec| spec.node_name.clone());
     let home = node.as_ref().map_or(keys.pending(), |node| keys.node(node));
     let entity = Entity::new(key.clone(), POD)
@@ -282,7 +304,7 @@ pub fn pod(keys: &Keys, pod: &Pod) -> Mapped {
         .attr("node", node.clone().unwrap_or_default())
         .attr("ip", status.and_then(|status| status.pod_ip.clone()).unwrap_or_default())
         .attr("restarts", restarts.to_string())
-        .attr("owner", owner(pod))
+        .attr("owner", owned.as_ref().map(|(kind, name)| format!("{kind}/{name}")).unwrap_or_default())
         .attr("qos", status.and_then(|status| status.qos_class.clone()).unwrap_or_default())
         .attr(
             "started",
@@ -298,6 +320,8 @@ pub fn pod(keys: &Keys, pod: &Pod) -> Mapped {
         ready: ready && !leaving,
         placed: node.is_some(),
         budgets,
+        set: set(owned.as_ref()),
+        node: node.as_ref().map(|node| keys.node(node)),
     }
 }
 

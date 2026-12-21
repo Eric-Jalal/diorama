@@ -4,6 +4,10 @@ use diorama_model::Key;
 pub enum Named<'a> {
     Cluster,
     Pending,
+    Machines,
+    Space(&'a str),
+    /// A namespace, the kind of what owns the pods (as a lower-case word) and its name.
+    Workload(&'a str, &'a str, &'a str),
     Node(&'a str),
     Pod(&'a str, &'a str),
     Container(&'a str, &'a str, &'a str),
@@ -27,6 +31,20 @@ impl Keys {
 
     pub fn pending(&self) -> Key {
         format!("{}/pending", self.root)
+    }
+
+    /// The island the nodes stand on when the cluster is set out by workload.
+    pub fn machines(&self) -> Key {
+        format!("{}/nodes", self.root)
+    }
+
+    pub fn space(&self, space: &str) -> Key {
+        format!("{}/ns/{space}", self.root)
+    }
+
+    /// What owns a group of pods: `form` is its kind as a lower-case word.
+    pub fn workload(&self, space: &str, form: &str, name: &str) -> Key {
+        format!("{}/set/{space}/{form}/{name}", self.root)
     }
 
     pub fn node(&self, name: &str) -> Key {
@@ -60,6 +78,9 @@ impl Keys {
         let rest = key.strip_prefix(self.root.as_str())?.strip_prefix('/')?;
         match rest.split('/').collect::<Vec<_>>().as_slice() {
             ["pending"] => Some(Named::Pending),
+            ["nodes"] => Some(Named::Machines),
+            ["ns", space] => Some(Named::Space(space)),
+            ["set", space, form, name] => Some(Named::Workload(space, form, name)),
             ["node", name] => Some(Named::Node(name)),
             ["pod", space, name] => Some(Named::Pod(space, name)),
             ["pod", space, pod, name] => Some(Named::Container(space, pod, name)),

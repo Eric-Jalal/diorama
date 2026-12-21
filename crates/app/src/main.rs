@@ -8,7 +8,7 @@ mod stage;
 mod window;
 
 use diorama_feed::{Fixed, Lines, Pipe};
-use diorama_kube::{Cluster, Options, Sim};
+use diorama_kube::{By, Cluster, Options, Sim};
 use diorama_model::{Delta, Source, World};
 use feeds::Feeds;
 use shot::Shot;
@@ -37,6 +37,11 @@ diorama: a cluster mapped into space
     --inside KEY               stand the cluster inside a thing another source describes,
                                such as a subnet from --file
                                diorama only reads: get, list, watch and logs
+
+  --by workload|node           how a cluster, simulated or real, is set out (workload):
+                               by workload, a namespace is an island and each deployment, stateful
+                               set, daemon set or job a rack of its pods, the nodes standing apart;
+                               by node, each node is a rack of the pods that run on it
 
   --file FILE.jsonl            a world written down as lines of JSON; read again whenever the file changes
   --feed COMMAND               a program that writes such lines as its world changes, and may be asked for details
@@ -69,6 +74,7 @@ struct Plan {
     kubeconfig: Option<PathBuf>,
     namespace: Option<String>,
     inside: Option<String>,
+    by: By,
     plain: bool,
     dump: Option<f32>,
     shot: Option<Shot>,
@@ -78,20 +84,22 @@ impl Plan {
     fn sources(&self) -> Vec<Box<dyn Source>> {
         let given = !(self.clusters.is_empty() && self.files.is_empty() && self.feeds.is_empty());
         if !given && self.plain {
-            return vec![Box::new(Sim::new("demo", self.nodes, self.seed).warmed(self.warm))];
+            return vec![Box::new(Sim::new("demo", self.nodes, self.seed).warmed(self.warm).by(self.by))];
         }
         if !given {
             let smaller = (self.nodes / 3).max(2);
             return vec![
                 Box::new(Fixed::new("estate", ESTATE)),
-                Box::new(Sim::new("prod", self.nodes, self.seed).warmed(self.warm).inside("net/prod/private")),
-                Box::new(Sim::new("dev", smaller, self.seed + 1).warmed(self.warm).inside("net/dev/apps")),
+                Box::new(
+                    Sim::new("prod", self.nodes, self.seed).warmed(self.warm).by(self.by).inside("net/prod/private"),
+                ),
+                Box::new(Sim::new("dev", smaller, self.seed + 1).warmed(self.warm).by(self.by).inside("net/dev/apps")),
             ];
         }
         let cluster = |context: &String| -> Box<dyn Source> {
             let (kubeconfig, namespace) = (self.kubeconfig.clone(), self.namespace.clone());
-            let inside = self.inside.clone();
-            Box::new(Cluster::new(Options { context: context.clone(), kubeconfig, namespace, inside }))
+            let (inside, by) = (self.inside.clone(), self.by);
+            Box::new(Cluster::new(Options { context: context.clone(), kubeconfig, namespace, inside, by }))
         };
         let file = |path: &PathBuf| -> Box<dyn Source> { Box::new(Lines::new(path)) };
         let feed = |command: &String| -> Box<dyn Source> { Box::new(Pipe::new(command)) };
@@ -146,6 +154,7 @@ fn plan(mut words: impl Iterator<Item = String>) -> Result<Option<Plan>, String>
         kubeconfig: None,
         namespace: None,
         inside: None,
+        by: By::default(),
         plain: false,
         dump: None,
         shot: None,
@@ -163,6 +172,13 @@ fn plan(mut words: impl Iterator<Item = String>) -> Result<Option<Plan>, String>
             "--kubeconfig" => plan.kubeconfig = Some(number::<String>(&word, words.next())?.into()),
             "--namespace" => plan.namespace = Some(number(&word, words.next())?),
             "--inside" => plan.inside = Some(number(&word, words.next())?),
+            "--by" => {
+                plan.by = match words.next().as_deref() {
+                    Some("workload") => By::Workload,
+                    Some("node") => By::Node,
+                    _ => return Err("--by is workload or node".into()),
+                }
+            }
             "--plain" => plan.plain = true,
             "--dump" => plan.dump = Some(number(&word, words.next())?),
             "--shot" => shot.path = Some(number::<String>(&word, words.next())?.into()),
