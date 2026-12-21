@@ -1,13 +1,16 @@
 use crate::lettering::{Inks, letter, line, most};
 use diorama_layout::{Item, Layout, Lod, Scene};
 use diorama_model::{Arrange, Key, Line as Drawn, Shape, Status, World};
-use diorama_render::{Board, Frame, Lies, Line, Painter, Script, Solid, hex, linear, plate};
+use diorama_render::{Board, Frame, Lies, Line, Painter, Script, Solid, hex, hung, linear, plate};
 
 const CALM: u32 = 0x35D07F;
 use glam::Vec3;
 use std::collections::{HashMap, HashSet};
 
-const PIECES: usize = 14;
+/// The fewest and the most straight pieces a cable is drawn in, and the sharpest turn, in
+/// degrees, it may make from one piece to the next if more pieces can prevent it.
+const PIECES: (usize, usize) = (12, 72);
+const TURN: f32 = 16.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Edges {
@@ -588,6 +591,8 @@ impl Stage {
     }
 
     /// A cable hangs from what is above it and comes a short way out of a face before it turns.
+    /// It is drawn in as many straight pieces as keep its turns round: a long cable turns
+    /// within a small part of its length, and needs more.
     fn cable(frame: &mut Frame, start: (Vec3, Vec3), end: (Vec3, Vec3), style: Line) {
         let apart = start.0.distance(end.0);
         let slack = |way: Vec3| {
@@ -597,7 +602,17 @@ impl Stage {
                 (0.1 * apart).clamp(0.25, 0.8)
             }
         };
-        frame.cable(start.0, start.1 * slack(start.1), end.0, end.1 * slack(end.1), PIECES, style);
+        let (leave, arrive) = (start.1 * slack(start.1), end.1 * slack(end.1));
+        let sharpest = |pieces: usize| {
+            let at = |step: usize| hung(start.0, leave, end.0, arrive, step as f32 / pieces as f32);
+            let way = |step: usize| (at(step + 1) - at(step)).normalize_or_zero();
+            (1..pieces).map(|step| way(step - 1).angle_between(way(step))).fold(0.0, f32::max).to_degrees()
+        };
+        let mut pieces = PIECES.0;
+        while pieces < PIECES.1 && sharpest(pieces) > TURN {
+            pieces = (pieces * 3 / 2).min(PIECES.1);
+        }
+        frame.cable(start.0, leave, end.0, arrive, pieces, style);
     }
 
     fn pin_of(&self, shown: &Shown, eye: Vec3) -> Vec3 {
@@ -701,6 +716,26 @@ mod tests {
         stage.selected = None;
         let lost = seen(&mut stage, between + up * reach * 400.0, between);
         assert!(lost.signs.is_empty(), "an island a few pixels across is not worth a sign");
+    }
+
+    #[test]
+    fn a_long_cable_turns_as_gently_as_a_short_one() {
+        let sharpest = |apart: f32| {
+            let mut frame = Frame::default();
+            let (start, end) = ((Vec3::ZERO, Vec3::Y), (Vec3::new(apart, 0.0, apart * 0.3), Vec3::Y));
+            Stage::cable(&mut frame, start, end, Line::default());
+            let ways: Vec<Vec3> =
+                frame.lines.iter().map(|line| (Vec3::from(line.end) - Vec3::from(line.start)).normalize()).collect();
+            let turn = ways.windows(2).map(|pair| pair[0].angle_between(pair[1])).fold(0.0, f32::max);
+            (frame.lines.len(), turn.to_degrees())
+        };
+        let (few, _) = sharpest(1.0);
+        let (many, _) = sharpest(140.0);
+        assert!(few < many && many <= PIECES.1, "a long cable is drawn in more pieces than a short one: {few}, {many}");
+        for apart in [1.0, 6.0, 14.0, 24.0, 35.0, 60.0, 90.0, 140.0] {
+            let (pieces, turn) = sharpest(apart);
+            assert!(turn <= TURN, "a cable {apart} long turns gently in {pieces} pieces: {turn} degrees");
+        }
     }
 
     #[test]

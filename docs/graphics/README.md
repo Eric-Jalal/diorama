@@ -35,3 +35,4 @@ the commit they were written against.
   [networks.md](networks.md), and the order of the passes in [light.md](light.md).
 - 2026-12-21: signs added to [names.md](names.md) (decisions D56 to D58): a name one can read for
   ground too far to carry its own.
+- 2026-12-21: D59 added to [networks.md](networks.md): the pieces of a cable.

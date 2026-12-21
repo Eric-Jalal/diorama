@@ -106,6 +106,13 @@ design look like", and a cluster alone no longer is. `--plain` shows the one sim
 cluster as before. The estate is a file ([`ESTATE`](https://github.com/Eric-Jalal/diorama/blob/c5a3201ea7e82b787a661074727218075cea89af/crates/app/src/main.rs#L22)), said
 once by a source that reads text ([`Fixed`](https://github.com/Eric-Jalal/diorama/blob/04df677c7588243893782e6359665b13fa6734d1/crates/feed/src/fixed.rs#L5)).
 
+**D59, 2026-12-21. A cable is drawn in as many pieces as keep its turns round.**
+([`cable`](https://github.com/Eric-Jalal/diorama/blob/bedd613a8531fe3270ce91053e22746dc799d5bf/crates/app/src/stage.rs#L596)) A cable was
+fourteen straight pieces whatever its length. A long one leaves its end upward and turns to
+its course within a small part of its length, so its corners showed. The number of pieces now
+grows from 12, by half each time, to at most 72, until no two pieces meet at more than 16
+degrees. A short, gently hung cable takes fewer pieces than before.
+
 ## What was measured
 
 2026-12-16, MacBook Pro M2 Pro, release build, `--bench 200 --size 2880x1800`:

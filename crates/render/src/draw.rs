@@ -212,12 +212,7 @@ impl Frame {
     /// A line that leaves `start` heading `leave` and arrives at `end` from `arrive`, as a cable
     /// leaves one socket and enters another.
     pub fn cable(&mut self, start: Vec3, leave: Vec3, end: Vec3, arrive: Vec3, pieces: usize, style: Line) {
-        let (first, second) = (start + leave, end + arrive);
-        let along = |step: usize| {
-            let part = step as f32 / pieces as f32;
-            let (a, b, c) = (start.lerp(first, part), first.lerp(second, part), second.lerp(end, part));
-            a.lerp(b, part).lerp(b.lerp(c, part), part)
-        };
+        let along = |step: usize| hung(start, leave, end, arrive, step as f32 / pieces as f32);
         let mut travelled = 0.0;
         for step in 0..pieces {
             let (from, to) = (along(step), along(step + 1));
@@ -226,6 +221,14 @@ impl Frame {
             travelled = reach;
         }
     }
+}
+
+/// A place on the curve of a cable that leaves `start` heading `leave` and arrives at `end` from
+/// `arrive`: `part` is 0 at its start and 1 at its end.
+pub fn hung(start: Vec3, leave: Vec3, end: Vec3, arrive: Vec3, part: f32) -> Vec3 {
+    let (first, second) = (start + leave, end + arrive);
+    let (a, b, c) = (start.lerp(first, part), first.lerp(second, part), second.lerp(end, part));
+    a.lerp(b, part).lerp(b.lerp(c, part), part)
 }
 
 /// The colours and strengths a frame is lit and finished with. Colours are light, not paint: see `hex`.
