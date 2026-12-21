@@ -225,7 +225,9 @@ fn a_fixed_world_is_said_once_and_the_estate_is_such_a_world() {
             Event::Detail { .. } => {}
         }
     }
-    assert_eq!(world.kind("vpc").shape, diorama_model::Shape::Plot);
+    assert_eq!(world.kind("vpc").shape, diorama_model::Shape::Dome, "a network is ground under a shell");
+    assert_eq!(world.kind("subnet").shape, diorama_model::Shape::Plot, "and a subnet walled ground inside it");
+    assert_eq!(world.kind("internet").shape, diorama_model::Shape::Plaza);
     assert_eq!(world.kind("interconnect").line, diorama_model::Line::Pipe);
     assert_eq!(world.get("net/prod/private").unwrap().parent.as_deref(), Some("net/prod"));
     assert!(world.relations().any(|relation| relation.kind == "reaches"), "with the link that should not be there");

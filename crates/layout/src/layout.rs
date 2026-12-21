@@ -246,6 +246,13 @@ impl Layout {
             over: 0.0,
         });
         self.index.insert(entity.key.clone(), index);
+        // Ground under a shell has its shell even when nothing stands on it.
+        if let Some(fit) = kind.shape.fit().filter(|fit| fit.roof > 0.0) {
+            let item = &mut self.items[index];
+            let mark = item.size.x.min(item.size.z) / 2.0 * (1.0 - fit.shore);
+            item.size.y = fit.floor * kind.unit() + fit.roof * mark;
+            item.tall = item.size.y;
+        }
         if depth >= DEPTH {
             return index;
         }
@@ -336,8 +343,9 @@ impl Layout {
         reach = reach.max(inner.length() / 2.0);
         let size = match room {
             Room::Round(fit, _) => {
-                let across = 2.0 * (reach + pad) / (1.0 - fit.shore);
-                Vec3::new(across, floor + height + head, across)
+                let (mark, rise) = self.roofed(&ground, reach + pad, fit.roof);
+                let across = 2.0 * mark / (1.0 - fit.shore);
+                Vec3::new(across, floor + rise.unwrap_or(height + head), across)
             }
             _ => Vec3::new(inner.x + 2.0 * pad, floor + height + head, inner.y + 2.0 * pad + apron),
         };
@@ -349,6 +357,33 @@ impl Layout {
             tall += clearance(size) + highest;
         }
         Plan { size, floor, inner, shift: -apron / 2.0, over, tall }
+    }
+
+    /// The shell over round ground whose marked circle has the radius `mark`: how high it must
+    /// rise for everything on the ground, and everything that hovers over that, to be under it.
+    /// A shell is half an egg: it is lower toward its rim. It is never higher than it is wide;
+    /// if it would have to be, the ground is made wider. Returns the radius of the marked
+    /// circle, and the rise if there is a shell.
+    fn roofed(&self, kids: &[usize], mark: f32, roof: f32) -> (f32, Option<f32>) {
+        if roof <= 0.0 {
+            return (mark, None);
+        }
+        let rise = |mark: f32| {
+            let under = |&kid: &usize| {
+                let item = &self.items[kid];
+                let out = (Vec2::new(item.offset.x, item.offset.z).length() + item.footing()) / mark;
+                item.tall / (0.94 * (1.0 - out.min(0.98).powi(2)).sqrt())
+            };
+            kids.iter().map(under).fold(roof * mark, f32::max)
+        };
+        let mut mark = mark;
+        for _ in 0..24 {
+            if rise(mark) <= mark {
+                break;
+            }
+            mark *= 1.06;
+        }
+        (mark, Some(rise(mark)))
     }
 
     /// Makes a thing this tall: what hovers over it rises with its top.
