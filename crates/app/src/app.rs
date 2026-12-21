@@ -379,16 +379,40 @@ mod tests {
         run(&mut app, 60);
         assert_eq!(app.stage.selected.as_deref(), Some(pod.as_str()));
         assert!(app.stage.solids() > before, "the pod opened: {} then {}", before, app.stage.solids());
-        let node = app.stage.world.parent(&pod).unwrap().key.clone();
-        let cluster = app.stage.world.parent(&node).unwrap().key.clone();
-        app.press(Press::Back);
-        assert_eq!(app.stage.selected.as_deref(), Some(node.as_str()));
-        app.press(Press::Back);
-        assert_eq!(app.stage.selected.as_deref(), Some(cluster.as_str()));
+        let around: Vec<Key> = app.stage.world.ancestors(&pod).map(|entity| entity.key.clone()).collect();
+        let kinds: Vec<&str> = around.iter().map(|key| app.stage.world.get(key).unwrap().kind.as_str()).collect();
+        assert_eq!(kinds.len(), 3, "a pod stands in a rack, on an island, in a cluster: {kinds:?}");
+        assert_eq!((kinds[1], kinds[2]), ("namespace", "cluster"));
+        for outer in &around {
+            app.press(Press::Back);
+            assert_eq!(app.stage.selected.as_deref(), Some(outer.as_str()), "back climbs out one thing at a time");
+        }
         app.press(Press::Back);
         assert!(app.stage.selected.is_none());
         app.press(Press::Back);
         assert!(app.stage.selected.is_none());
+    }
+
+    #[test]
+    fn a_tie_to_a_node_is_drawn_only_when_one_of_its_ends_is_chosen() {
+        let mut app = app(0);
+        let dashed = |app: &App| app.frame.lines.iter().filter(|line| line.dash > 0.0).count();
+        let ties = app.stage.world.relations().filter(|tie| tie.kind == diorama_kube::RUNS).count();
+        assert!(ties > 30, "every pod is tied to the node it runs on: {ties}");
+        assert_eq!(dashed(&app), 0, "and none of the ties is drawn");
+        let node = keys(&app, NODE).remove(0);
+        app.choose(Some(node.clone()), false);
+        run(&mut app, 5);
+        let lit = dashed(&app);
+        assert!(lit > 0, "choosing a node lights the way to what runs on it");
+        let rack = app.stage.world.relations_of(&node).next().map(|tie| tie.other(&node).to_string()).unwrap();
+        let rack = app.stage.world.parent(&rack).unwrap().key.clone();
+        app.choose(Some(rack), false);
+        run(&mut app, 5);
+        assert!(dashed(&app) > 0, "and choosing a rack lights the way to the nodes its pods run on");
+        app.choose(None, false);
+        run(&mut app, 5);
+        assert_eq!(dashed(&app), 0);
     }
 
     #[test]

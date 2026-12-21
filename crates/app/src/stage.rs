@@ -442,7 +442,8 @@ impl Stage {
                         Stage::cable(frame, start, finish, style);
                     }
                 }
-                Drawn::Thread => {}
+                Drawn::Tie if chosen => lit.extend(ends().map(|(start, end)| (start, end, edge.count))),
+                Drawn::Thread | Drawn::Tie => {}
                 Drawn::Cable if self.edges != Edges::Hidden => {
                     if let Some((start, end)) = ends() {
                         let width = if chosen { 3.0 } else { 1.8 } * sight.scale;

@@ -2,7 +2,7 @@
 //! the thing's kind declares.
 
 use crate::mesh::paint::*;
-use crate::mesh::{Mesh, P, Toward, Vertex, hoop, p, ring};
+use crate::mesh::{Mesh, P, Toward, Vertex, hoop, p, ring, rounded};
 use crate::{Board, Label};
 use diorama_model::Shape;
 use glam::Vec3;
@@ -59,7 +59,11 @@ fn closed(shape: Shape, mesh: &mut Mesh) {
             mesh.paint(BODY | SCALED).gem();
         }
         Shape::Hexagon => prism(mesh, 6, false),
-        Shape::Rack => rack(mesh),
+        Shape::Rack => cabinet(mesh, Seat::WHOLE),
+        Shape::Station => {
+            plinth(mesh);
+            cabinet(mesh, Seat::STATION);
+        }
         Shape::Unit => unit(mesh),
         Shape::Crate => container(mesh),
         Shape::Clip => clip(mesh),
@@ -80,7 +84,11 @@ fn closed(shape: Shape, mesh: &mut Mesh) {
 
 fn opened(shape: Shape, mesh: &mut Mesh) {
     match shape {
-        Shape::Rack => rack_open(mesh),
+        Shape::Rack => frame(mesh, Seat::WHOLE),
+        Shape::Station => {
+            plinth(mesh);
+            frame(mesh, Seat::STATION);
+        }
         Shape::Unit => unit_open(mesh),
         Shape::Hall => ground(mesh, FLOOR, Marked::Line),
         Shape::Plot => ground(mesh, GROUND, Marked::Wall),
@@ -108,42 +116,79 @@ fn prism(mesh: &mut Mesh, sides: usize, smooth: bool) {
     mesh.paint(BODY | SCALED).band(&low, &high, smooth).cap(&low, false).cap(&high, true);
 }
 
-/// A closed cabinet: a slatted door between a lamp and a gauge, and a plate for its name above.
-fn rack(mesh: &mut Mesh) {
-    mesh.paint(BODY).bevel(LOW, HIGH, 0.03);
-    mesh.paint(TRAY).slab(p([-0.5, -0.5, 0.5], [0.08, 0.07, 0.0]), p([0.5, 0.5, 0.5], [-0.08, -0.48, 0.012]));
-    mesh.paint(VENT).slab(p([-0.5, -0.5, -0.5], [0.08, 0.07, -0.012]), p([0.5, 0.5, -0.5], [-0.08, -0.07, 0.0]));
-    mesh.paint(PLATE).slab(p([-0.5, 0.5, 0.5], [0.05, -0.43, 0.0]), p([0.5, 0.5, 0.5], [-0.05, -0.05, 0.014]));
-    mesh.paint(PLATE).slab(p([-0.5, 0.5, -0.5], [0.05, -0.43, -0.014]), p([0.5, 0.5, -0.5], [-0.05, -0.05, 0.0]));
-    mesh.paint(LAMP).slab(p([-0.5, -0.5, 0.5], [0.025, 0.07, 0.0]), p([-0.5, 0.5, 0.5], [0.055, -0.48, 0.02]));
-    mesh.paint(GAUGE)
-        .along(1)
-        .slab(p([0.5, -0.5, 0.5], [-0.055, 0.07, 0.0]), p([0.5, 0.5, 0.5], [-0.025, -0.48, 0.02]));
+/// Where a rack stands in the box of its shape: `margin` units in from the sides of the box,
+/// `lift` units over its foot. A rack fills its box; the rack of a station stands on a plinth
+/// that reaches beyond it.
+#[derive(Clone, Copy)]
+struct Seat {
+    margin: f32,
+    lift: f32,
 }
 
-/// An open rack: a plinth, four posts and a top frame, with the name plate front and back. The
+impl Seat {
+    const WHOLE: Seat = Seat { margin: 0.0, lift: 0.0 };
+    const STATION: Seat = Seat { margin: Shape::MARGIN, lift: Shape::PLINTH };
+
+    /// A point of the rack: one anchored to a side of the box is moved in by the margin, one
+    /// anchored to its foot is lifted.
+    fn at(self, anchor: [f32; 3], offset: [f32; 3]) -> P {
+        let inward = |side: f32| if side == 0.0 { 0.0 } else { -side.signum() * self.margin };
+        let lift = if anchor[1] < 0.0 { self.lift } else { 0.0 };
+        p(anchor, [offset[0] + inward(anchor[0]), offset[1] + lift, offset[2] + inward(anchor[2])])
+    }
+}
+
+/// A closed cabinet: a slatted door between a lamp and a gauge, and a plate for its name above.
+fn cabinet(mesh: &mut Mesh, seat: Seat) {
+    let at = |anchor: [f32; 3], offset: [f32; 3]| seat.at(anchor, offset);
+    mesh.paint(BODY).bevel(at([-0.5; 3], [0.0; 3]), at([0.5; 3], [0.0; 3]), 0.03);
+    mesh.paint(TRAY).slab(at([-0.5, -0.5, 0.5], [0.08, 0.07, 0.0]), at([0.5, 0.5, 0.5], [-0.08, -0.48, 0.012]));
+    mesh.paint(VENT).slab(at([-0.5, -0.5, -0.5], [0.08, 0.07, -0.012]), at([0.5, 0.5, -0.5], [-0.08, -0.07, 0.0]));
+    mesh.paint(PLATE).slab(at([-0.5, 0.5, 0.5], [0.05, -0.43, 0.0]), at([0.5, 0.5, 0.5], [-0.05, -0.05, 0.014]));
+    mesh.paint(PLATE).slab(at([-0.5, 0.5, -0.5], [0.05, -0.43, -0.014]), at([0.5, 0.5, -0.5], [-0.05, -0.05, 0.0]));
+    mesh.paint(LAMP).slab(at([-0.5, -0.5, 0.5], [0.025, 0.07, 0.0]), at([-0.5, 0.5, 0.5], [0.055, -0.48, 0.02]));
+    mesh.paint(GAUGE)
+        .along(1)
+        .slab(at([0.5, -0.5, 0.5], [-0.055, 0.07, 0.0]), at([0.5, 0.5, 0.5], [-0.025, -0.48, 0.02]));
+}
+
+/// An open rack: a floor, four posts and a top frame, with the name plate front and back. The
 /// floor is 0.06 thick, the posts stand inside a rim of 0.1, and the plate fills a head of 0.46.
-fn rack_open(mesh: &mut Mesh) {
+fn frame(mesh: &mut Mesh, seat: Seat) {
     const POST: f32 = 0.055;
-    mesh.paint(TRAY).bevel(LOW, p([0.5, -0.5, 0.5], [0.0, 0.06, 0.0]), 0.012);
+    let at = |anchor: [f32; 3], offset: [f32; 3]| seat.at(anchor, offset);
+    mesh.paint(TRAY).bevel(at([-0.5; 3], [0.0; 3]), at([0.5, -0.5, 0.5], [0.0, 0.06, 0.0]), 0.012);
     mesh.paint(BODY);
     for (x, z) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-        mesh.slab(p([0.5 * x, -0.5, 0.5 * z], [-x * POST, 0.06, -z * POST]), p([0.5 * x, 0.5, 0.5 * z], [0.0; 3]));
+        mesh.slab(at([0.5 * x, -0.5, 0.5 * z], [-x * POST, 0.06, -z * POST]), at([0.5 * x, 0.5, 0.5 * z], [0.0; 3]));
     }
     for z in [-1.0, 1.0] {
-        mesh.slab(p([-0.5, 0.5, 0.5 * z], [POST, -POST, -z * POST]), p([0.5, 0.5, 0.5 * z], [-POST, 0.0, 0.0]));
+        mesh.slab(at([-0.5, 0.5, 0.5 * z], [POST, -POST, -z * POST]), at([0.5, 0.5, 0.5 * z], [-POST, 0.0, 0.0]));
     }
     for x in [-1.0, 1.0] {
-        mesh.slab(p([0.5 * x, 0.5, -0.5], [-x * POST, -POST, POST]), p([0.5 * x, 0.5, 0.5], [0.0, 0.0, -POST]));
+        mesh.slab(at([0.5 * x, 0.5, -0.5], [-x * POST, -POST, POST]), at([0.5 * x, 0.5, 0.5], [0.0, 0.0, -POST]));
     }
     mesh.paint(PLATE);
     for z in [-1.0, 1.0] {
-        mesh.slab(p([-0.5, 0.5, 0.5 * z], [POST, -0.44, -z * 0.03]), p([0.5, 0.5, 0.5 * z], [-POST, -POST, z * 0.006]));
+        let ends =
+            (at([-0.5, 0.5, 0.5 * z], [POST, -0.44, -z * 0.03]), at([0.5, 0.5, 0.5 * z], [-POST, -POST, z * 0.006]));
+        mesh.slab(ends.0, ends.1);
     }
-    mesh.paint(LAMP).slab(p([-0.5, 0.5, 0.5], [0.085, -0.36, 0.006]), p([-0.5, 0.5, 0.5], [0.155, -0.14, 0.022]));
+    mesh.paint(LAMP).slab(at([-0.5, 0.5, 0.5], [0.085, -0.36, 0.006]), at([-0.5, 0.5, 0.5], [0.155, -0.14, 0.022]));
     mesh.paint(GAUGE)
         .along(0)
-        .slab(p([-0.5, 0.5, 0.5], [0.2, -0.425, 0.006]), p([0.5, 0.5, 0.5], [-0.085, -0.395, 0.016]));
+        .slab(at([-0.5, 0.5, 0.5], [0.2, -0.425, 0.006]), at([0.5, 0.5, 0.5], [-0.085, -0.395, 0.016]));
+}
+
+/// The plinth of a station: a slab with round corners that reaches beyond the rack on every
+/// side, with a line of light round its top.
+fn plinth(mesh: &mut Mesh) {
+    const ROUND: f32 = 0.34;
+    let edge = |lift: f32, inset: f32| rounded(-0.5, lift, inset, ROUND);
+    let (foot, side, top) = (edge(0.0, 0.03), edge(Shape::PLINTH - 0.03, 0.0), edge(Shape::PLINTH, 0.03));
+    mesh.paint(TRAY).band(&foot, &side, false).band(&side, &top, false).cap(&top, true);
+    let (outer, inner) = (edge(Shape::PLINTH + 0.012, 0.07), edge(Shape::PLINTH + 0.012, 0.115));
+    mesh.paint(ACCENT).span(&outer, &inner, Toward::Up);
 }
 
 /// A unit of a rack: a plate for its name on its face, a lamp at the left, a gauge under the
@@ -441,9 +486,17 @@ pub fn plate(shape: Shape, open: bool) -> Plate {
             upright: false,
         },
         (shape, false) if shape.ground() => Plate { low: over, high: over, lies: Lies::Top, upright: false },
-        (Shape::Rack, false) => face(p([-0.5, 0.5, 0.5], [0.1, -0.4, 0.014]), p([0.5, 0.5, 0.5], [-0.1, -0.08, 0.014])),
-        (Shape::Rack, true) => {
-            face(p([-0.5, 0.5, 0.5], [0.2, -0.375, 0.006]), p([0.5, 0.5, 0.5], [-0.085, -0.08, 0.006]))
+        (Shape::Rack | Shape::Station, _) => {
+            let seat = if shape == Shape::Station { Seat::STATION } else { Seat::WHOLE };
+            match open {
+                false => {
+                    face(seat.at([-0.5, 0.5, 0.5], [0.1, -0.4, 0.014]), seat.at([0.5, 0.5, 0.5], [-0.1, -0.08, 0.014]))
+                }
+                true => face(
+                    seat.at([-0.5, 0.5, 0.5], [0.2, -0.375, 0.006]),
+                    seat.at([0.5, 0.5, 0.5], [-0.085, -0.08, 0.006]),
+                ),
+            }
         }
         (Shape::Unit, false) => {
             face(p([-0.5, -0.5, 0.5], [0.33, 0.19, 0.012]), p([0.5, 0.5, 0.5], [-0.2, -0.11, 0.012]))

@@ -1,5 +1,8 @@
 use diorama_kube::objects::{self, amount, bytes, cores};
-use diorama_kube::{CONTAINER, INIT, Keys, Named, POD, SIDECAR, Seen, State, Thing};
+use diorama_kube::{
+    By, CONTAINER, DEPLOYMENT, INIT, Keys, MACHINES, NAMESPACE, Named, POD, RUNS, SIDECAR, STATEFULSET, Seen, State,
+    Thing, WORKLOAD,
+};
 use diorama_model::{Delta, Entity, Relation, Status, World};
 use k8s_openapi::api::core::v1::{Node, Pod, Service};
 use k8s_openapi::api::networking::v1::Ingress;
@@ -254,6 +257,12 @@ fn keys_are_read_back_even_when_the_cluster_name_has_slashes() {
     assert_eq!(keys.parse(&keys.container("shop", "web-1", "app")), Some(Named::Container("shop", "web-1", "app")));
     assert_eq!(keys.parse(&keys.service("shop", "web")), Some(Named::Service("shop", "web")));
     assert_eq!(keys.parse(&keys.ingress("shop", "www")), Some(Named::Ingress("shop", "www")));
+    assert_eq!(keys.parse(&keys.machines()), Some(Named::Machines));
+    assert_eq!(keys.parse(&keys.space("shop")), Some(Named::Space("shop")));
+    assert_eq!(
+        keys.parse(&keys.workload("shop", "deployment", "web")),
+        Some(Named::Workload("shop", "deployment", "web"))
+    );
     assert_eq!(keys.parse("k8s/other/node/n1"), None);
     assert_eq!(keys.parse(&format!("{}/volume/x", keys.cluster())), None);
 }
@@ -264,11 +273,28 @@ struct Lab {
 }
 
 impl Lab {
+    /// A cluster set out by node, as the tests below that say nothing else expect.
     fn new() -> Lab {
-        let mut state = State::new(keys(), Entity::new(keys().cluster(), "cluster"));
+        Lab::by(By::Node)
+    }
+
+    fn by(by: By) -> Lab {
+        let mut state = State::new(keys(), Entity::new(keys().cluster(), "cluster"), by);
         let mut world = World::new();
         world.apply_all(state.start());
         Lab { state, world }
+    }
+
+    /// A running pod with one container, owned by a thing of a kind, or by nothing.
+    fn owned(&mut self, name: &str, labels: Value, node: Option<&str>, ready: bool, owner: Option<(&str, &str)>) {
+        let mut pod = pod(name, labels, node, "Running", vec![running("app", ready)]);
+        pod.metadata.owner_references = owner
+            .map(|(kind, name)| vec![made(json!({"apiVersion": "apps/v1", "kind": kind, "name": name, "uid": "u"}))]);
+        self.see(Seen::Put("pods", Thing::Pod(Box::new(pod))));
+    }
+
+    fn home(&self, key: &str) -> Option<&str> {
+        self.world.get(key)?.parent.as_deref()
     }
 
     fn see(&mut self, seen: Seen) -> Vec<Delta> {
@@ -436,4 +462,96 @@ fn trouble_is_written_on_the_cluster_and_cleared_when_it_passes() {
     lab.see(Seen::Reset("ingresses"));
     lab.see(Seen::Done("ingresses"));
     assert!(!lab.world.get(&keys().cluster()).unwrap().attrs.contains_key("trouble"));
+}
+
+#[test]
+fn by_workload_a_pod_stands_in_the_rack_of_what_owns_it() {
+    let mut lab = Lab::by(By::Workload);
+    let hashed = json!({"app": "web", "pod-template-hash": "5d9f7c"});
+    lab.owned("web-5d9f7c-aaaaa", hashed.clone(), Some("n1"), true, Some(("ReplicaSet", "web-5d9f7c")));
+    lab.owned("web-5d9f7c-bbbbb", hashed.clone(), Some("n2"), false, Some(("ReplicaSet", "web-5d9f7c")));
+    lab.owned("db-0", json!({"app": "db"}), Some("n1"), true, Some(("StatefulSet", "db")));
+    lab.owned("debug", json!({}), None, true, None);
+    lab.owned("etcd-n1", json!({}), Some("n1"), true, Some(("Node", "n1")));
+    lab.owned("roll-1", json!({}), Some("n1"), true, Some(("Rollout", "roll")));
+
+    let (island, rack) = (keys().space("shop"), keys().workload("shop", "deployment", "web"));
+    let (first, second) = (keys().pod("shop", "web-5d9f7c-aaaaa"), keys().pod("shop", "web-5d9f7c-bbbbb"));
+    assert_eq!(lab.world.get(&island).unwrap().kind, NAMESPACE);
+    assert_eq!(lab.home(&island), Some("k8s/lab"));
+    let web = lab.world.get(&rack).unwrap();
+    assert_eq!((web.kind.as_str(), web.name.as_str()), (DEPLOYMENT, "web"), "a replica set is read as its deployment");
+    assert_eq!(lab.home(&rack), Some(island.as_str()));
+    assert_eq!((lab.home(&first), lab.home(&second)), (Some(rack.as_str()), Some(rack.as_str())));
+    assert_eq!(web.attrs["ready"], "1 of 2");
+    assert_eq!(web.status, Status::Progressing, "one of two is not ready yet");
+    assert_eq!(lab.world.get(&keys().workload("shop", "statefulset", "db")).unwrap().kind, STATEFULSET);
+    let bare = lab.world.get(&keys().workload("shop", "bare", "bare pods")).unwrap();
+    assert_eq!((bare.kind.as_str(), lab.home(&keys().pod("shop", "debug"))), (WORKLOAD, Some(bare.key.as_str())));
+    assert!(lab.world.get(&keys().workload("shop", "static", "static pods")).is_some(), "static pods stand together");
+    assert_eq!(lab.world.get(&keys().workload("shop", "rollout", "roll")).unwrap().kind, WORKLOAD);
+    assert!(lab.world.get(&keys().pending()).is_none(), "a pod with no node stays in its rack");
+
+    let ties = |lab: &Lab| -> Vec<(String, String)> {
+        let short = |key: &str| key.rsplit('/').next().unwrap().to_string();
+        lab.world.relations().filter(|tie| tie.kind == RUNS).map(|tie| (short(&tie.from), short(&tie.to))).collect()
+    };
+    assert_eq!(ties(&lab).len(), 5, "every pod that runs is tied to its node");
+    assert!(ties(&lab).contains(&("web-5d9f7c-bbbbb".to_string(), "n2".to_string())));
+    lab.owned("web-5d9f7c-bbbbb", hashed.clone(), Some("n3"), true, Some(("ReplicaSet", "web-5d9f7c")));
+    assert!(ties(&lab).contains(&("web-5d9f7c-bbbbb".to_string(), "n3".to_string())) && ties(&lab).len() == 5);
+    assert_eq!(lab.status(&rack), Status::Ok);
+    assert_eq!(lab.world.get(&rack).unwrap().attrs["ready"], "2 of 2");
+
+    lab.see(Seen::Gone("pods", second.clone()));
+    assert!(lab.world.get(&rack).is_some() && ties(&lab).len() == 4);
+    lab.see(Seen::Gone("pods", first));
+    assert!(lab.world.get(&rack).is_none(), "a rack goes with its last pod");
+    assert!(lab.world.get(&island).is_some(), "the island stays while anything stands on it");
+    for gone in ["db-0", "debug", "etcd-n1", "roll-1"] {
+        lab.see(Seen::Gone("pods", keys().pod("shop", gone)));
+    }
+    assert!(lab.world.get(&island).is_none(), "and goes with the last thing on it");
+    assert_eq!(lab.world.len(), 2, "the cluster and the island of its nodes are left");
+}
+
+#[test]
+fn by_workload_a_service_hovers_over_the_rack_of_its_pods_or_over_the_island() {
+    let mut lab = Lab::by(By::Workload);
+    let (island, service) = (keys().space("shop"), keys().service("shop", "web"));
+    let (web, api) = (keys().workload("shop", "deployment", "web"), keys().workload("shop", "deployment", "api"));
+    lab.service("web", json!({"tier": "front"}));
+    assert_eq!(lab.home(&service), Some(island.as_str()), "with no pod to route to, it hovers over the island");
+    lab.owned("web-1", json!({"tier": "front"}), Some("n1"), true, Some(("Deployment", "web")));
+    assert_eq!(lab.home(&service), Some(web.as_str()), "its pods stand in one rack: it hovers over that");
+    lab.owned("api-1", json!({"tier": "front"}), Some("n1"), true, Some(("Deployment", "api")));
+    assert_eq!(lab.home(&service), Some(island.as_str()), "they stand in two: over the island");
+    lab.see(Seen::Gone("pods", keys().pod("shop", "api-1")));
+    assert_eq!(lab.home(&service), Some(web.as_str()));
+    assert!(lab.world.get(&api).is_none());
+
+    lab.see(Seen::Gone("pods", keys().pod("shop", "web-1")));
+    assert!(lab.world.get(&web).is_none());
+    assert_eq!(lab.home(&service), Some(island.as_str()), "it is still there when the rack under it is gone");
+    lab.owned("web-2", json!({"tier": "front"}), Some("n1"), true, Some(("Deployment", "web")));
+    assert_eq!(lab.home(&service), Some(web.as_str()));
+    assert_eq!(lab.routes().iter().filter(|route| route.0 == "web").count(), 1);
+
+    lab.see(Seen::Gone("pods", keys().pod("shop", "web-2")));
+    lab.see(Seen::Gone("services", service.clone()));
+    assert!(lab.world.get(&island).is_none() && lab.world.get(&service).is_none());
+}
+
+#[test]
+fn by_workload_nodes_stand_apart_and_an_ingress_over_its_namespace() {
+    let mut lab = Lab::by(By::Workload);
+    let node: Node = made(json!({"metadata": {"name": "n1"}}));
+    lab.see(Seen::Put("nodes", Thing::Node(Box::new(node))));
+    assert_eq!(lab.world.get(&keys().machines()).unwrap().kind, MACHINES);
+    assert_eq!(lab.home(&keys().node("n1")), Some(keys().machines().as_str()));
+    let ingress: Ingress = made(json!({"metadata": {"name": "www", "namespace": "shop"}, "spec": {}}));
+    lab.see(Seen::Put("ingresses", Thing::Ingress(Box::new(ingress))));
+    assert_eq!(lab.home(&keys().ingress("shop", "www")), Some(keys().space("shop").as_str()));
+    lab.see(Seen::Gone("ingresses", keys().ingress("shop", "www")));
+    assert!(lab.world.get(&keys().space("shop")).is_none());
 }

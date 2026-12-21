@@ -9,7 +9,8 @@ line says otherwise.
 ## What is written
 
 On every thing: its kind on a chip in the thing's own colour, and its name. `NODE node-b-vb54`
-on the header of a rack, `POD redis-3` on the face of a unit, `CONTAINER nginx` on the door
+on the header of a rack (since 2026-12-21, by default, `DEPLOYMENT api` or `STATEFULSET redis`:
+the rack is what owns the pods, and `NAMESPACE shop` is written round the shore of its island), `POD redis-3` on the face of a unit, `CONTAINER nginx` on the door
 of a container, `SIDECAR istio-proxy` on the module hitched beside it, `CLUSTER demo` on the
 floor of the hall, `SERVICE cart` on a board under a hub.
 

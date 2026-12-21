@@ -84,7 +84,8 @@ made taller after it was measured takes what hovers over it up with it
 **D42, 2026-12-21. The gap on round ground is the ground's own measure.** Elsewhere the gap
 between children is three tenths of the smallest child, times what the shape asks for. On
 an island of islands that kept them a whole island apart. On round ground it is the ground's
-unit times what the shape asks for: 1 for a hall, 2.5 for an island, 4 for a network.
+unit times what the shape asks for: 1 for a hall, ~~2.5~~ 1.5 for an island (changed later on
+2026-12-21, with the racks of [workloads.md](workloads.md)), 4 for a network.
 
 ## Tests
 
@@ -110,7 +111,9 @@ another program held eight processor cores, so they cannot be set beside the 7.4
 - 2026-12-21: a small island beside a large one has a name too small to read from where
   both are in view. Nothing names it from there.
 - 2026-12-21: two children packed in a circle leave much of it empty; a network with one
-  large and one small subnet is mostly bare ground.
+  large and one small subnet is mostly bare ground. (Packed circles are drawn together since
+  later the same day, [workloads.md](workloads.md) D48; two circles in a circle still leave
+  it mostly bare.)
 - 2026-12-21: packing is worked out afresh at every change. A child that grows can send the
   ones after it to other places.
 - 2026-12-21: a wall and a line are as thick on a network 66 across as on one 10 across.

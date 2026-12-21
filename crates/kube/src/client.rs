@@ -1,6 +1,6 @@
 use crate::keys::Named;
-use crate::objects::{self, Mapped, amount, bytes, cores};
-use crate::{CLUSTER, Keys, PENDING, ROUTES, kinds};
+use crate::objects::{self, Mapped, Set, amount, bytes, cores};
+use crate::{By, CLUSTER, Keys, MACHINES, NAMESPACE, PENDING, ROUTES, RUNS, kinds, workload};
 use diorama_model::{Delta, Detail, Entity, Event, Key, Port, Relation, Request, Source, SourceState, Status};
 use futures::StreamExt;
 use k8s_openapi::api::core::v1::{Event as Happening, Node, Pod, Service};
@@ -30,6 +30,8 @@ pub struct Options {
     pub namespace: Option<String>,
     /// The key of a thing, described by another source, that the cluster stands in: a subnet.
     pub inside: Option<String>,
+    /// How the cluster is set out: by workload or by node.
+    pub by: By,
 }
 
 pub struct Cluster {
@@ -54,9 +56,18 @@ pub enum Seen {
     Trouble(String),
 }
 
+/// What owns a group of pods: the rack as it was first described, the namespace it is in, and
+/// the pods it holds.
+struct Group {
+    entity: Entity,
+    space: String,
+    pods: BTreeSet<Key>,
+}
+
 pub struct State {
     keys: Keys,
     cluster: Entity,
+    by: By,
     base: BTreeMap<Key, Entity>,
     sent: BTreeMap<Key, Entity>,
     parts: BTreeMap<Key, Vec<Key>>,
@@ -70,13 +81,20 @@ pub struct State {
     budgets: BTreeMap<Key, f64>,
     usage: Usage,
     stale: BTreeSet<String>,
+    /// Set out by workload: the group each pod stands in, each group, what stands on the island
+    /// of each namespace, and the node each pod is tied to.
+    homes: BTreeMap<Key, Key>,
+    sets: BTreeMap<Key, Group>,
+    spaces: BTreeMap<String, BTreeSet<Key>>,
+    runs: BTreeMap<Key, Key>,
 }
 
 impl State {
-    pub fn new(keys: Keys, cluster: Entity) -> State {
+    pub fn new(keys: Keys, cluster: Entity, by: By) -> State {
         State {
             keys,
             cluster,
+            by,
             base: BTreeMap::new(),
             sent: BTreeMap::new(),
             parts: BTreeMap::new(),
@@ -90,13 +108,123 @@ impl State {
             budgets: BTreeMap::new(),
             usage: Usage::new(),
             stale: BTreeSet::new(),
+            homes: BTreeMap::new(),
+            sets: BTreeMap::new(),
+            spaces: BTreeMap::new(),
+            runs: BTreeMap::new(),
         }
     }
 
     pub fn start(&mut self) -> Vec<Delta> {
-        let mut out = kinds();
+        let mut out = kinds(self.by);
         self.show(self.cluster.clone(), &mut out);
+        if self.by == By::Workload {
+            let machines = Entity::new(self.keys.machines(), MACHINES).named("nodes").inside(self.keys.cluster());
+            self.show(machines, &mut out);
+        }
         out
+    }
+
+    /// Puts a pod in the group that owns it. The group's rack and its namespace's island are
+    /// made when the first thing arrives for them. Returns the key of the rack.
+    fn house(&mut self, pod: &Key, space: &str, set: Set, out: &mut Vec<Delta>) -> Key {
+        let home = self.keys.workload(space, &set.form, &set.name);
+        if let Some(old) = self.homes.insert(pod.clone(), home.clone()).filter(|old| *old != home) {
+            self.leave(&old, pod, out);
+        }
+        self.enter(space, &home, out);
+        if !self.sets.contains_key(&home) {
+            let entity = Entity::new(home.clone(), workload(&set.form))
+                .named(&set.name)
+                .inside(self.keys.space(space))
+                .attr("namespace", space)
+                .attr("owner", &set.form);
+            self.show(entity.clone(), out);
+            self.sets.insert(home.clone(), Group { entity, space: space.to_string(), pods: BTreeSet::new() });
+        }
+        if let Some(group) = self.sets.get_mut(&home) {
+            group.pods.insert(pod.clone());
+        }
+        home
+    }
+
+    /// Takes a pod out of its group. A group with no pod left is gone, and what hovered over it
+    /// is shown again where it hovers next.
+    fn leave(&mut self, home: &Key, pod: &Key, out: &mut Vec<Delta>) {
+        let Some(group) = self.sets.get_mut(home) else {
+            return;
+        };
+        group.pods.remove(pod);
+        if !group.pods.is_empty() {
+            return;
+        }
+        let space = group.space.clone();
+        self.sets.remove(home);
+        self.hide(home, out);
+        self.sent.retain(|_, entity| entity.parent.as_ref() != Some(home));
+        self.stale.insert(space.clone());
+        self.quit(&space, home, out);
+    }
+
+    /// Notes that a thing stands on the island of a namespace, which is made for the first.
+    fn enter(&mut self, space: &str, member: &Key, out: &mut Vec<Delta>) {
+        if !self.spaces.contains_key(space) {
+            let island = Entity::new(self.keys.space(space), NAMESPACE)
+                .inside(self.keys.cluster())
+                .status(Status::Ok)
+                .attr("namespace", space);
+            self.show(island, out);
+        }
+        self.spaces.entry(space.to_string()).or_default().insert(member.clone());
+    }
+
+    /// Notes that a thing left the island of a namespace, which goes with the last.
+    fn quit(&mut self, space: &str, member: &Key, out: &mut Vec<Delta>) {
+        let Some(members) = self.spaces.get_mut(space) else {
+            return;
+        };
+        members.remove(member);
+        if members.is_empty() {
+            self.spaces.remove(space);
+            self.hide(&self.keys.space(space), out);
+        }
+    }
+
+    /// Ties a pod to the node it runs on, and unties it from the one it ran on before.
+    fn tie(&mut self, pod: &Key, node: Option<Key>, out: &mut Vec<Delta>) {
+        if self.runs.get(pod) == node.as_ref() {
+            return;
+        }
+        if let Some(old) = self.runs.remove(pod) {
+            out.push(Delta::Unlink(Relation::new(pod, old, RUNS)));
+        }
+        if let Some(node) = node {
+            out.push(Delta::Link(Relation::new(pod, &node, RUNS)));
+            self.runs.insert(pod.clone(), node);
+        }
+    }
+
+    /// The group a service's pods all stand in, if they stand in one.
+    fn over(&self, pods: &[&Key]) -> Option<Key> {
+        let mut homes = pods.iter().filter_map(|pod| self.homes.get(*pod));
+        let first = homes.next()?;
+        homes.all(|home| home == first).then(|| first.clone())
+    }
+
+    /// How a group of pods is: well when all are ready, on its way when some are starting,
+    /// unwell when one has failed, failed when none is ready.
+    fn condition(&self, group: &Group) -> Entity {
+        let ready = |pod: &&Key| self.pods.get(*pod).is_some_and(|(_, _, ready)| *ready);
+        let broken = |pod: &Key| self.base.get(pod).is_some_and(|entity| entity.status == Status::Error);
+        let (all, well) = (group.pods.len(), group.pods.iter().filter(ready).count());
+        let status = match (all, well, group.pods.iter().any(broken)) {
+            (0, _, _) => Status::Unknown,
+            (all, well, _) if well == all => Status::Ok,
+            (_, 0, _) => Status::Error,
+            (_, _, true) => Status::Warn,
+            _ => Status::Progressing,
+        };
+        group.entity.clone().status(status).attr("ready", format!("{well} of {all}"))
     }
 
     pub fn take(&mut self, seen: Seen, out: &mut Vec<Delta>) {
@@ -151,13 +279,21 @@ impl State {
                     .iter()
                     .filter(|(_, (place, labels, _))| place == home && !selector.is_empty() && chosen(labels));
                 let mut state = if selector.is_empty() { Status::Unknown } else { Status::Warn };
+                let mut reached = Vec::new();
                 for (pod, (_, _, ready)) in behind {
                     wanted.insert(Relation::new(service, pod, ROUTES));
+                    reached.push(pod);
                     if *ready {
                         state = Status::Ok;
                     }
                 }
-                health.push((service.clone(), state));
+                // A service hovers over the rack of its pods if they stand in one, and over the
+                // island of its namespace if they stand in several or it reaches none.
+                let home = match self.by {
+                    By::Workload => self.over(&reached).unwrap_or_else(|| self.keys.space(&space)),
+                    By::Node => self.keys.cluster(),
+                };
+                health.push((service.clone(), state, home));
             }
             let prefix = self.keys.service(&space, "");
             let held: Vec<Relation> =
@@ -171,10 +307,16 @@ impl State {
                     out.push(Delta::Link(route));
                 }
             }
-            for (service, state) in health {
-                if let Some(entity) = self.base.get(&service).filter(|entity| entity.status != state).cloned() {
-                    self.show(entity.status(state), out);
+            for (service, state, home) in health {
+                let moved = |entity: &&Entity| entity.status != state || entity.parent.as_ref() != Some(&home);
+                if let Some(entity) = self.base.get(&service).filter(moved).cloned() {
+                    self.show(entity.status(state).inside(home), out);
                 }
+            }
+            let racks: Vec<Entity> =
+                self.sets.values().filter(|group| group.space == space).map(|group| self.condition(group)).collect();
+            for rack in racks {
+                self.show(rack, out);
             }
         }
     }
@@ -217,13 +359,18 @@ impl State {
         match thing {
             Thing::Node(node) => {
                 let entity = objects::node(&self.keys, &node);
+                let entity = match self.by {
+                    By::Workload => entity.inside(self.keys.machines()),
+                    By::Node => entity,
+                };
                 let key = entity.key.clone();
                 self.budgets.insert(key.clone(), objects::allocatable(&node));
                 self.show(entity, out);
                 key
             }
             Thing::Pod(pod) => {
-                let Mapped { entities, space, labels, ready, placed, budgets } = objects::pod(&self.keys, &pod);
+                let Mapped { mut entities, space, labels, ready, placed, budgets, set, node } =
+                    objects::pod(&self.keys, &pod);
                 let key = entities[0].key.clone();
                 let now: Vec<Key> = entities[1..].iter().map(|part| part.key.clone()).collect();
                 for old in self.parts.insert(key.clone(), now.clone()).unwrap_or_default() {
@@ -232,11 +379,20 @@ impl State {
                     }
                 }
                 self.budgets.extend(budgets);
-                match placed {
-                    true => self.waiting.remove(&key),
-                    false => self.waiting.insert(key.clone()),
-                };
-                self.pool(out);
+                match self.by {
+                    By::Node => {
+                        match placed {
+                            true => self.waiting.remove(&key),
+                            false => self.waiting.insert(key.clone()),
+                        };
+                        self.pool(out);
+                    }
+                    By::Workload => {
+                        let home = self.house(&key, &space, set, out);
+                        entities[0] = std::mem::take(&mut entities[0]).inside(home);
+                        self.tie(&key, node, out);
+                    }
+                }
                 for entity in entities {
                     self.show(entity, out);
                 }
@@ -247,7 +403,16 @@ impl State {
             Thing::Service(service) => {
                 let (entity, space, selector) = objects::service(&self.keys, &service);
                 let key = entity.key.clone();
-                let state = self.base.get(&key).map_or(Status::Unknown, |before| before.status);
+                let before = self.base.get(&key);
+                let state = before.map_or(Status::Unknown, |before| before.status);
+                let held = before.and_then(|before| before.parent.clone());
+                let entity = match self.by {
+                    By::Node => entity,
+                    By::Workload => {
+                        self.enter(&space, &key, out);
+                        entity.inside(held.unwrap_or_else(|| self.keys.space(&space)))
+                    }
+                };
                 self.show(entity.status(state), out);
                 self.services.insert(key.clone(), (space.clone(), selector));
                 self.stale.insert(space);
@@ -256,6 +421,14 @@ impl State {
             Thing::Ingress(ingress) => {
                 let (entity, behind) = objects::ingress(&self.keys, &ingress);
                 let key = entity.key.clone();
+                let entity = match self.by {
+                    By::Node => entity,
+                    By::Workload => {
+                        let space = entity.attrs.get("namespace").cloned().unwrap_or_default();
+                        self.enter(&space, &key, out);
+                        entity.inside(self.keys.space(&space))
+                    }
+                };
                 let before = self.behind.insert(key.clone(), behind.clone()).unwrap_or_default();
                 for gone in before.iter().filter(|service| !behind.contains(service)) {
                     out.push(Delta::Unlink(Relation::new(&key, gone, ROUTES)));
@@ -282,11 +455,23 @@ impl State {
         if let Some((space, ..)) = self.pods.remove(key) {
             self.stale.insert(space);
         }
+        if let Some(home) = self.homes.remove(key) {
+            self.leave(&home, key, out);
+        }
+        if let Some(node) = self.runs.remove(key) {
+            out.push(Delta::Unlink(Relation::new(key, node, RUNS)));
+        }
         if let Some((space, _)) = self.services.remove(key) {
+            self.quit(&space, key, out);
             self.stale.insert(space);
         }
-        for service in self.behind.remove(key).unwrap_or_default() {
-            out.push(Delta::Unlink(Relation::new(key, service, ROUTES)));
+        if let Some(behind) = self.behind.remove(key) {
+            for service in behind {
+                out.push(Delta::Unlink(Relation::new(key, service, ROUTES)));
+            }
+            if let Some(Named::Ingress(space, _)) = self.keys.parse(key) {
+                self.quit(space, key, out);
+            }
         }
         if self.waiting.remove(key) {
             self.pool(out);
@@ -491,7 +676,7 @@ async fn detail(client: Client, keys: Keys, key: Key) -> Option<Detail> {
             let events = happenings(&client, Some(space), "Ingress", name).await;
             Some(Detail::default().fields("Rules", rules).text("Events", events))
         }
-        Named::Cluster | Named::Pending => None,
+        Named::Cluster | Named::Pending | Named::Machines | Named::Space(_) | Named::Workload(..) => None,
     }
 }
 
@@ -517,7 +702,7 @@ impl Cluster {
             Some(home) => cluster.inside(home),
             None => cluster,
         };
-        let mut state = State::new(keys.clone(), cluster);
+        let mut state = State::new(keys.clone(), cluster, self.options.by);
         let mut batch = state.start();
         let live = Event::State { source: name.clone(), state: SourceState::Live };
         if events.send(live).is_err() {

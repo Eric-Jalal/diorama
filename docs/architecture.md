@@ -54,6 +54,9 @@ The first four have no idea what Kubernetes is, and build for a headset as they 
 - 2026-12-21: one more shape (`isle`) and one more arrangement (`pack`). Ground is round: a hall, a
   plot, a plaza and an island are discs that keep a shore for their name. See
   [graphics/islands.md](graphics/islands.md).
+- 2026-12-21: one more shape (`station`, a rack on a plinth) and one more way to draw a link (`tie`,
+  drawn only when one of its ends is chosen). The Kubernetes source sets a cluster out by workload
+  unless asked to set it out by node. See [graphics/workloads.md](graphics/workloads.md).
   A kind is data. A source may define or redefine one at any time; an unknown kind is a plain box.
 - **Status** is one of `unknown`, `done`, `ok`, `progressing`, `warn`, `error`. A closed parent
   shows the worst status inside it.

@@ -1,4 +1,7 @@
-use crate::{CLUSTER, CONTAINER, INGRESS, INIT, Keys, NODE, PENDING, POD, ROUTES, SERVICE, SIDECAR, kinds};
+use crate::{
+    By, CLUSTER, CONTAINER, DAEMONSET, DEPLOYMENT, INGRESS, INIT, Keys, MACHINES, NAMESPACE, NODE, PENDING, POD,
+    ROUTES, RUNS, SERVICE, SIDECAR, STATEFULSET, kinds,
+};
 use diorama_model::{Delta, Detail, Entity, Key, Port, Relation, Request, Source, SourceState, Status};
 use std::collections::BTreeMap;
 use std::sync::mpsc::RecvTimeoutError;
@@ -9,6 +12,16 @@ enum Form {
     Deployment,
     Stateful,
     Daemon,
+}
+
+impl Form {
+    fn kind(self) -> &'static str {
+        match self {
+            Form::Deployment => DEPLOYMENT,
+            Form::Stateful => STATEFULSET,
+            Form::Daemon => DAEMONSET,
+        }
+    }
 }
 
 struct Workload {
@@ -122,6 +135,7 @@ pub struct Sim {
     sets: Vec<String>,
     warm: usize,
     home: Option<Key>,
+    by: By,
 }
 
 impl Sim {
@@ -148,7 +162,14 @@ impl Sim {
             sets,
             warm: 0,
             home: None,
+            by: By::default(),
         }
+    }
+
+    /// Sets the cluster out by workload or by node.
+    pub fn by(mut self, by: By) -> Sim {
+        self.by = by;
+        self
     }
 
     /// Stands the cluster inside a thing another source describes: a subnet of a network.
@@ -168,7 +189,7 @@ impl Sim {
     }
 
     pub fn start(&mut self) -> Vec<Delta> {
-        let mut out = kinds();
+        let mut out = kinds(self.by);
         let cluster = Entity::new(self.keys.cluster(), CLUSTER)
             .named(&self.name)
             .status(Status::Ok)
@@ -179,6 +200,23 @@ impl Sim {
             None => cluster,
         };
         out.push(Delta::Put(cluster));
+        if self.by == By::Workload {
+            let machines = Entity::new(self.keys.machines(), MACHINES).named("nodes").inside(self.keys.cluster());
+            out.push(Delta::Put(machines));
+            let mut spaces: Vec<&str> = WORKLOADS.iter().map(|workload| workload.space).collect();
+            spaces.sort_unstable();
+            spaces.dedup();
+            for space in spaces {
+                let island = Entity::new(self.keys.space(space), NAMESPACE)
+                    .inside(self.keys.cluster())
+                    .status(Status::Ok)
+                    .attr("namespace", space);
+                out.push(Delta::Put(island));
+            }
+            for workload in 0..WORKLOADS.len() {
+                out.push(Delta::Put(self.workload(workload)));
+            }
+        }
         for node in 0..self.nodes.len() {
             out.push(Delta::Put(self.node(node)));
         }
@@ -187,7 +225,7 @@ impl Sim {
             if workload.port > 0 {
                 let kind = if workload.name.starts_with("ingress") { "LoadBalancer" } else { "ClusterIP" };
                 let service = Entity::new(self.keys.service(workload.space, workload.name), SERVICE)
-                    .inside(self.keys.cluster())
+                    .inside(self.over(index))
                     .status(Status::Ok)
                     .attr("namespace", workload.space)
                     .attr("type", kind)
@@ -213,8 +251,12 @@ impl Sim {
         for host in hosts {
             let behind: Vec<&Workload> = WORKLOADS.iter().filter(|workload| workload.host == host).collect();
             let key = self.keys.ingress(behind[0].space, host.split('.').next().unwrap_or(host));
+            let home = match self.by {
+                By::Workload => self.keys.space(behind[0].space),
+                By::Node => self.keys.cluster(),
+            };
             let ingress = Entity::new(key.clone(), INGRESS)
-                .inside(self.keys.cluster())
+                .inside(home)
                 .status(Status::Ok)
                 .attr("namespace", behind[0].space)
                 .attr("host", host)
@@ -294,10 +336,58 @@ impl Sim {
         Some(Detail::default().text("Log", log))
     }
 
+    /// The key of what owns the pods of a workload.
+    fn set(&self, index: usize) -> Key {
+        let work = &WORKLOADS[index];
+        self.keys.workload(work.space, work.form.kind(), work.name)
+    }
+
+    /// Where the service of a workload hovers: over its rack, or over the whole cluster when
+    /// the racks are nodes.
+    fn over(&self, index: usize) -> Key {
+        match self.by {
+            By::Workload => self.set(index),
+            By::Node => self.keys.cluster(),
+        }
+    }
+
+    /// What owns the pods of a workload: how many it has and how many of them are ready. It is
+    /// well when all are, on its way when some are starting, unwell when one has failed, and
+    /// failed when none is ready.
+    fn workload(&self, index: usize) -> Entity {
+        let work = &WORKLOADS[index];
+        let pods: Vec<&Pod> = self.pods.values().filter(|pod| pod.workload == index).collect();
+        let ready = pods.iter().filter(|pod| pod.status == Status::Ok).count();
+        let broken = pods.iter().any(|pod| pod.status == Status::Error);
+        let status = match (pods.len(), ready, broken) {
+            (0, _, _) => Status::Unknown,
+            (all, ready, _) if ready == all => Status::Ok,
+            (_, 0, _) => Status::Error,
+            (_, _, true) => Status::Warn,
+            _ => Status::Progressing,
+        };
+        let load = pods.iter().map(|pod| pod.load).sum::<f32>() / pods.len().max(1) as f32;
+        Entity::new(self.set(index), work.form.kind())
+            .named(work.name)
+            .inside(self.keys.space(work.space))
+            .status(status)
+            .load(load)
+            .attr("namespace", work.space)
+            .attr("ready", format!("{ready} of {}", pods.len()))
+            .attr(
+                "image",
+                format!("registry.example.com/{}:1.{}.{index}", work.containers[0], work.containers[0].len()),
+            )
+    }
+
     fn node(&self, index: usize) -> Entity {
         let node = &self.nodes[index];
+        let home = match self.by {
+            By::Workload => self.keys.machines(),
+            By::Node => self.keys.cluster(),
+        };
         Entity::new(self.keys.node(&node.name), NODE)
-            .inside(self.keys.cluster())
+            .inside(home)
             .status(node.status)
             .load(node.load)
             .attr("zone", node.zone)
@@ -316,7 +406,10 @@ impl Sim {
     fn pod(&self, key: &Key, out: &mut Vec<Delta>) {
         let pod = &self.pods[key];
         let workload = &WORKLOADS[pod.workload];
-        let home = pod.node.map_or(self.keys.pending(), |node| self.keys.node(&self.nodes[node].name));
+        let home = match self.by {
+            By::Workload => self.set(pod.workload),
+            By::Node => pod.node.map_or(self.keys.pending(), |node| self.keys.node(&self.nodes[node].name)),
+        };
         let entity = Entity::new(key.clone(), POD)
             .named(&pod.name)
             .inside(home)
@@ -349,6 +442,14 @@ impl Sim {
         if workload.init {
             out.push(Delta::Put(part("migrate", INIT, Status::Done, "Completed")));
         }
+        if self.by == By::Workload {
+            out.push(Delta::Put(self.workload(pod.workload)));
+        }
+    }
+
+    /// The tie from a pod to the node it runs on, shown when either is chosen.
+    fn runs(&self, key: &Key, node: usize) -> Relation {
+        Relation::new(key, self.keys.node(&self.nodes[node].name), RUNS)
     }
 
     fn spawn(&mut self, workload: usize, node: Option<usize>, ready: bool, out: &mut Vec<Delta>) -> Key {
@@ -374,13 +475,18 @@ impl Sim {
         let pod = Pod { workload, name, node, status, state, restarts: 0, load, born: self.tick, address };
         self.pods.insert(key.clone(), pod);
         if node.is_none() {
-            let pool = Entity::new(self.keys.pending(), PENDING).named("unscheduled").inside(self.keys.cluster());
-            out.push(Delta::Put(pool));
+            if self.by == By::Node {
+                let pool = Entity::new(self.keys.pending(), PENDING).named("unscheduled").inside(self.keys.cluster());
+                out.push(Delta::Put(pool));
+            }
             self.due.push((self.tick + 4 + self.rng.below(5) as u64, Due::Schedule(key.clone())));
         } else if !ready {
             self.due.push((self.tick + 2 + self.rng.below(4) as u64, Due::Ready(key.clone())));
         }
         self.pod(&key, out);
+        if let (By::Workload, Some(node)) = (self.by, node) {
+            out.push(Delta::Link(self.runs(&key, node)));
+        }
         if work.port > 0 {
             out.push(Delta::Link(Relation::new(self.keys.service(work.space, work.name), &key, ROUTES)));
         }
@@ -394,11 +500,15 @@ impl Sim {
         let work = &WORKLOADS[pod.workload];
         out.push(Delta::remove(key.clone()));
         out.push(Delta::Unlink(Relation::new(self.keys.service(work.space, work.name), key, ROUTES)));
+        if self.by == By::Workload {
+            out.extend(pod.node.map(|node| Delta::Unlink(self.runs(key, node))));
+            out.push(Delta::Put(self.workload(pod.workload)));
+        }
         self.empty_pool(out);
     }
 
     fn empty_pool(&self, out: &mut Vec<Delta>) {
-        if self.pods.values().all(|pod| pod.node.is_some()) {
+        if self.by == By::Node && self.pods.values().all(|pod| pod.node.is_some()) {
             out.push(Delta::remove(self.keys.pending()));
         }
     }
@@ -418,6 +528,9 @@ impl Sim {
                     self.due.push((self.tick + 3, Due::Ready(key.clone())));
                     self.pod(&key, out);
                     self.empty_pool(out);
+                    if self.by == By::Workload {
+                        out.push(Delta::Link(self.runs(&key, node)));
+                    }
                 }
             }
             Due::Mend(node) => {
