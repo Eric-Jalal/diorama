@@ -114,5 +114,20 @@ fn a_kind_says_how_its_links_are_drawn_and_whether_it_marks_off_a_network() {
     assert!(!Shape::Hall.bounds() && !Shape::Rack.bounds());
     let written = serde_json::to_string(&Delta::Kind(Kind::new("vpn").line(diorama_model::Line::Tunnel))).unwrap();
     assert!(written.contains(r#""line":"tunnel""#), "{written}");
-    assert_eq!(Shape::ALL.len(), 20);
+    assert_eq!(Shape::ALL.len(), 21);
+}
+
+#[test]
+fn round_ground_is_a_shape_and_packing_an_arrangement() {
+    let kind = line(r#"{"op":"kind","name":"namespace","shape":"isle","arrange":"pack","size":[6,0.4,6]}"#);
+    let Delta::Kind(kind) = kind else { panic!("a kind") };
+    assert_eq!((kind.shape, kind.arrange), (Shape::Isle, diorama_model::Arrange::Pack));
+    for ground in [Shape::Hall, Shape::Plot, Shape::Plaza, Shape::Isle] {
+        assert!(ground.ground() && ground.round(), "{ground:?} is round ground");
+        let fit = ground.fit().unwrap();
+        assert_eq!((fit.shore, fit.apron), (Shape::SHORE, 0.0), "it keeps a shore all round, and no apron");
+    }
+    assert!(!Shape::Isle.bounds(), "an island groups things; it marks off no network");
+    assert!(Shape::Drum.round() && !Shape::Drum.ground() && !Shape::Rack.round());
+    assert_eq!(Shape::Rack.fit().unwrap().shore, 0.0);
 }

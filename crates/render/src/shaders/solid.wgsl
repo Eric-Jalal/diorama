@@ -9,6 +9,7 @@ struct Out {
     @location(6) @interpolate(flat) glow: vec4<f32>,
     @location(7) @interpolate(flat) mark: vec4<f32>,
     @location(8) @interpolate(flat) state: vec2<f32>,
+    @location(9) @interpolate(flat) size: vec3<f32>,
 }
 
 const METAL: u32 = 2u;
@@ -42,6 +43,7 @@ fn vertex(corner: Corner, solid: Solid) -> Out {
     out.glow = solid.glow;
     out.mark = solid.mark;
     out.state = vec2<f32>(solid.size.w, solid.center.w);
+    out.size = solid.size.xyz;
     return out;
 }
 
@@ -160,9 +162,16 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
         case DASH: {
             let bright = mix(own / max(max(own.r, own.g), max(own.b, 1e-4)), vec3<f32>(1.0), 0.25);
             let deep = in.along.y > 1.5;
-            let place = select(in.local.x, in.local.z, deep);
+            var place = select(in.local.x, in.local.z, deep);
+            var across = select(grain.x, grain.z, deep);
             let pitch = 3.2 * unit;
-            let fine = shown(select(grain.x, grain.z, deep), pitch);
+            if in.along.y > 2.5 {
+                // Round a circle: as many dashes as go round it whole, so the last meets the first.
+                let count = max(round(3.1415927 * min(in.size.x, in.size.z) / pitch), 4.0);
+                place = atan2(in.local.z, in.local.x) / 6.2831853 * count * pitch;
+                across = max(grain.x, grain.z);
+            }
+            let fine = shown(across, pitch);
             let lit = mix(0.55, step(0.45, fract(place / pitch)), fine);
             tint = bright * 0.15;
             lamp = bright * 1.3 * lit;

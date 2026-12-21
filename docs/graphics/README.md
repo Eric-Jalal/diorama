@@ -11,6 +11,7 @@ the commit they were written against.
 | Shapes: what things look like, how they are built and how they stand | [shapes.md](shapes.md) |
 | Names: what is written on a thing, where, and when it is too far to read | [names.md](names.md) |
 | Networks: separate worlds side by side, what connects them, and the link that strays | [networks.md](networks.md) |
+| Islands: round ground, its shore and its name, and packing | [islands.md](islands.md) |
 
 ## Change log
 
@@ -20,3 +21,7 @@ the commit they were written against.
 - 2026-12-16: [names.md](names.md) written with the names on things (decisions D18 to D25).
 - 2026-12-16: [networks.md](networks.md) written with the networks and their connections (decisions D26
   to D34).
+- 2026-12-21: [islands.md](islands.md) written with round ground and packing (decisions D35 to D42).
+  Marked obsolete in place: the rectangular hall and its apron in [shapes.md](shapes.md), the name
+  along the front of a floor in [names.md](names.md), the rectangular plot, its wall and its mat in
+  [networks.md](networks.md).

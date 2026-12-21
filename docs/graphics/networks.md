@@ -20,8 +20,9 @@ says how it is drawn. Nothing else is new in what a source speaks:
 
 | Shape | Is | Used in the example for |
 |---|---|---|
-| `plot` | ground inside a low wall, with a mat in front of the wall for its name | a VPC, a subnet, an office |
-| `plaza` | open ground with a dashed edge | the public internet |
+| `plot` | ground inside a low wall, ~~with a mat in front of the wall for its name~~ | a VPC, a subnet, an office |
+| | **Obsolete since 2026-12-21**: the ground is round, and its name is written round the shore outside the wall ([islands.md](islands.md), D35 to D37) | |
+| `plaza` | open ground with a dashed edge (round since 2026-12-21) | the public internet |
 | `tower` | a keep with battlements | a bastion |
 | `gate` | two posts and a lintel | a NAT, a VPN gateway, a peering point, an ingress |
 | `hub` | six sides and a ring of light | a load balancer, a service |
@@ -48,15 +49,17 @@ diorama --file my-estate.jsonl --kube my-context --inside net/dev/apps
 ## Decisions
 
 **D26, 2026-12-16. A network is ground, and what is in it stands on it.** The tree already
-says what is inside what; a network needed only a shape. A plot's wall is low (3.6 units of a
-ground half a unit thick), so it marks a boundary without hiding what stands behind it, and a
+says what is inside what; a network needed only a shape. A plot's wall is low (~~3.6 units~~
+**obsolete since 2026-12-21**: 2.4 units over a ground half a unit thick, and round), so it
+marks a boundary without hiding what stands behind it, and a
 line of light runs along its top in the network's colour
 ([`land`](https://github.com/Eric-Jalal/diorama/blob/8b796469fba216743030a97cef32458b9d73d154/crates/render/src/shapes.rs#L288)). Open ground has only a dashed edge: there
 is nothing to be let through.
 
-**D27, 2026-12-16. The name of a network lies on a mat in front of its wall.** Inside the
+~~**D27, 2026-12-16. The name of a network lies on a mat in front of its wall.** Inside the
 wall, the front wall hid it from a low eye. The front wall stands six units back, and the
-ground runs on in front of it.
+ground runs on in front of it.~~ **Obsolete since 2026-12-21**: the name is written round the
+shore outside the wall, on the side the eye is on ([islands.md](islands.md), D36 and D37).
 
 **D28, 2026-12-16. Worlds of different orders stand side by side, fronts in line.**
 ([`spread`](https://github.com/Eric-Jalal/diorama/blob/b82cf98088815aa68d304029fa7d0cf5846ea8e3/crates/layout/src/layout.rs#L121)) Roots of one order are packed together as
@@ -92,7 +95,8 @@ that barely move.
 not say which subnet a cluster is in. The estate is described once, in a file, and a cluster
 names the thing it stands in. Until that thing is described the cluster stands on the ground.
 
-**D33, 2026-12-16. Things on a plot stand four times further apart.**
+**D33, 2026-12-16. Things on a plot stand four times further apart.** (Since 2026-12-21 the
+gap on round ground is four times the ground's own unit: [islands.md](islands.md), D42.)
 ([`apart`](https://github.com/Eric-Jalal/diorama/blob/be2eee59029a7d49a7e3e0e3f01945e0150469c6/crates/model/src/kind.rs#L57)) A gateway's name hangs on a board over it;
 packed as tightly as pods, the boards ran together.
 

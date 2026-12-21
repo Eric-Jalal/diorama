@@ -1,6 +1,6 @@
 use crate::lettering::{Inks, letter, most};
 use diorama_layout::{Item, Layout, Lod, Scene};
-use diorama_model::{Arrange, Key, Line as Drawn, Status, World};
+use diorama_model::{Arrange, Key, Line as Drawn, Shape, Status, World};
 use diorama_render::{Frame, Lies, Line, Painter, Script, Solid, hex, linear, plate};
 
 const CALM: u32 = 0x35D07F;
@@ -213,13 +213,24 @@ impl Stage {
 
     /// The box a thing is drawn in. A shape with a frame is drawn whole when open; a plain thing
     /// that is open is only its floor, and the floor's thickness is the unit of its details.
+    /// Round ground that is shut is a low disc at its foot.
     fn drawn(item: &Item, shown: &Shown) -> (Vec3, Vec3, f32) {
-        if !shown.open || item.shape.fit().is_some() {
-            return (shown.center, shown.size, item.unit);
+        let low = |thick: f32| {
+            let thick = thick.min(shown.size.y);
+            let center = shown.center - Vec3::Y * (shown.size.y - thick) / 2.0;
+            (center, Vec3::new(shown.size.x, thick, shown.size.z))
+        };
+        match (shown.open, item.shape.ground(), item.shape.fit().is_some()) {
+            (false, true, _) => {
+                let (center, size) = low(Shape::LID * item.unit);
+                (center, size, item.unit)
+            }
+            (false, false, _) | (true, _, true) => (shown.center, shown.size, item.unit),
+            (true, _, false) => {
+                let (center, size) = low(item.floor);
+                (center, size, size.y)
+            }
         }
-        let floor = item.floor.min(shown.size.y);
-        let center = shown.center - Vec3::Y * (shown.size.y - floor) / 2.0;
-        (center, Vec3::new(shown.size.x, floor, shown.size.z), floor)
     }
 
     pub fn draw(&self, frame: &mut Frame, painter: &mut Painter, script: &Script, sight: &Sight) {
@@ -272,6 +283,7 @@ impl Stage {
             let chip =
                 if self.marked(item).0 { hex(0xDDFD02) } else { body.map(|part| (part * bright.max(1.0)).min(1.0)) };
             let floats = plate.lies == Lies::Board;
+            let bend = plate.bend(center, size, unit);
             let inks = Inks {
                 name: [0.93, 0.95, 0.97, alpha],
                 chip: faded(chip, alpha),
@@ -279,8 +291,18 @@ impl Stage {
                 backing: floats.then_some([0.012, 0.014, 0.02, 0.74 * alpha]),
                 centred: alone,
                 most,
+                bare: bend.is_some(),
             };
+            // Without a chip behind it, the kind is written in a pale shade of the thing's colour.
+            let inks = match bend {
+                Some(_) => Inks { chip: faded(chip.map(|part| part * 0.45 + 0.5), 0.8 * alpha), ..inks },
+                None => inks,
+            };
+            let written = frame.labels.len();
             letter(frame, script, &board, &item.kind.to_uppercase(), &item.label, &inks);
+            if let Some(bend) = bend {
+                frame.labels[written..].iter_mut().for_each(|label| bend.seat(&board, label));
+            }
         }
     }
 
@@ -293,11 +315,12 @@ impl Stage {
             }
             let color = if chosen { faded(hex(0xDDFD02).map(|part| part * 2.6), 1.0) } else { [1.0, 1.0, 1.0, 0.55] };
             let width = if chosen { 2.4 } else { 1.4 } * sight.scale;
-            let grown = shown.size + Vec3::splat(0.04 * shown.size.min_element());
+            let (center, size) = self.seen(shown);
+            let grown = size + Vec3::splat(0.04 * size.min_element());
             let arm = grown * 0.16;
             for corner in 0..8u32 {
                 let side = Vec3::new((corner & 1) as f32, ((corner >> 1) & 1) as f32, ((corner >> 2) & 1) as f32) - 0.5;
-                let at = shown.center + side * grown;
+                let at = center + side * grown;
                 for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
                     let end = at - axis * side.signum() * arm;
                     frame.lines.push(Line { start: at.into(), end: end.into(), color, width, ..Default::default() });
@@ -306,9 +329,20 @@ impl Stage {
         }
     }
 
-    /// Where a link meets a thing, and the way it leaves it: down from what floats, up from a
-    /// floor or a top, and out of the face of a unit that sits in a rack.
-    fn socket(&self, index: usize) -> Option<(Vec3, Vec3)> {
+    /// The box a thing takes up as it is seen: all of it, or the low disc of round ground that
+    /// is shut.
+    fn seen(&self, shown: &Shown) -> (Vec3, Vec3) {
+        if shown.open {
+            return (shown.center, shown.size);
+        }
+        let (center, size, _) = Stage::drawn(self.layout.item(shown.item), shown);
+        (center, size)
+    }
+
+    /// Where a link that comes from `toward` meets a thing, and the way it leaves it: down from
+    /// what floats, up from a floor or a top, out of the face of a unit that sits in a rack. It
+    /// meets open round ground on the line that marks its edge, on the side it comes from.
+    fn socket(&self, index: usize, toward: Vec3) -> Option<(Vec3, Vec3)> {
         let shown = self.shown.get(self.scene.index(index)?)?;
         let item = self.layout.item(index);
         if item.plane > 0 {
@@ -317,25 +351,43 @@ impl Stage {
         if shown.open {
             let (center, size, _) = Stage::drawn(item, shown);
             let floor = if item.shape.fit().is_some() { item.floor } else { size.y };
-            return Some((center - Vec3::Y * (size.y / 2.0 - floor), Vec3::Y));
+            let top = center - Vec3::Y * (size.y / 2.0 - floor);
+            if !item.shape.ground() {
+                return Some((top, Vec3::Y));
+            }
+            let way = Vec3::new(toward.x - center.x, 0.0, toward.z - center.z).try_normalize().unwrap_or(Vec3::Z);
+            let reach = size.x.min(size.z) / 2.0 * (1.0 - Shape::SHORE);
+            return Some((top + way * reach, Vec3::Y));
         }
+        let (center, size) = self.seen(shown);
         let port = Vec3::from(item.shape.port());
-        Some((shown.center + port * shown.size, port.normalize_or_zero()))
+        Some((center + port * size, port.normalize_or_zero()))
+    }
+
+    /// Both ends of a link, each where it meets the thing as it comes from the other.
+    fn ends(&self, from: usize, to: usize) -> Option<((Vec3, Vec3), (Vec3, Vec3))> {
+        let middle = |index: usize| Some(self.shown.get(self.scene.index(index)?)?.center);
+        Some((self.socket(from, middle(to)?)?, self.socket(to, middle(from)?)?))
     }
 
     /// Where a quiet link ends: at the top of the rack a unit sits in, so the faces of the racks
     /// stay clear. Only a link of what is chosen runs all the way to the unit.
-    fn feed(&self, index: usize) -> Option<(usize, (Vec3, Vec3))> {
+    fn feed(&self, index: usize) -> Option<usize> {
         let mut rack = self.layout.item(index).parent;
         while let Some(at) = rack {
             let item = self.layout.item(at);
             if item.arrange == Arrange::Stack {
-                let shown = self.shown.get(self.scene.index(at)?)?;
-                return Some((at, (shown.center + Vec3::Y * shown.size.y / 2.0, Vec3::Y)));
+                return self.scene.index(at).map(|_| at);
             }
             rack = item.parent;
         }
-        Some((index, self.socket(index)?))
+        Some(index)
+    }
+
+    /// A quiet link's end at a rack: the middle of its top, leaving upward.
+    fn top(&self, index: usize) -> Option<(Vec3, Vec3)> {
+        let shown = self.shown.get(self.scene.index(index)?)?;
+        Some((shown.center + Vec3::Y * shown.size.y / 2.0, Vec3::Y))
     }
 
     /// Whether a link leaves one network for another without being a connection anyone declared:
@@ -360,7 +412,7 @@ impl Stage {
                 .iter()
                 .any(|&end| self.within(end, &self.selected) || self.within(end, &self.hovered));
             let wire = self.layout.wire(edge.wire);
-            let ends = || Some((self.socket(edge.from)?, self.socket(edge.to)?));
+            let ends = || self.ends(edge.from, edge.to);
             let color = |fade: f32| {
                 let own = wire.color.map_or(hex(0x9FB0CC), linear);
                 faded(own.map(|part| part * if chosen { 2.6 } else { 1.5 }), fade)
@@ -376,12 +428,18 @@ impl Stage {
                 }
                 Drawn::Thread if chosen => lit.extend(ends().map(|(start, end)| (start, end, edge.count))),
                 Drawn::Thread if self.edges == Edges::All => {
-                    let (Some((from, start)), Some((to, end))) = (self.feed(edge.from), self.feed(edge.to)) else {
+                    let (Some(from), Some(to)) = (self.feed(edge.from), self.feed(edge.to)) else {
                         continue;
                     };
-                    if from != to && drawn.insert((from, to)) {
+                    // An end that was moved to its rack's top meets the rack there; one that was
+                    // not meets the thing itself.
+                    let end = |at: usize, own: usize| if at == own { None } else { self.top(at) };
+                    let met = self.ends(from, to);
+                    let start = end(from, edge.from).or(met.map(|met| met.0));
+                    let finish = end(to, edge.to).or(met.map(|met| met.1));
+                    if let (Some(start), Some(finish), true) = (start, finish, from != to && drawn.insert((from, to))) {
                         let style = Line { color: quiet, width: 1.2 * sight.scale, ..Default::default() };
-                        Stage::cable(frame, start, end, style);
+                        Stage::cable(frame, start, finish, style);
                     }
                 }
                 Drawn::Thread => {}
@@ -430,7 +488,8 @@ impl Stage {
     }
 
     fn pin_of(&self, shown: &Shown, eye: Vec3) -> Vec3 {
-        let top = shown.center + Vec3::Y * shown.size.y / 2.0;
+        let (center, size) = self.seen(shown);
+        let top = center + Vec3::Y * size.y / 2.0;
         if !shown.open {
             return top;
         }

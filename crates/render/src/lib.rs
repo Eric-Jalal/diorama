@@ -16,5 +16,5 @@ pub use mesh::P;
 pub use paint::Painter;
 pub use renderer::Renderer;
 pub use script::{Field, Letter, Script};
-pub use shapes::{Lies, MESHES, Plate, mesh_of, plate};
+pub use shapes::{Bend, Lies, MESHES, Plate, mesh_of, plate};
 pub use wgpu;
