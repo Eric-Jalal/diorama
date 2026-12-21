@@ -11,7 +11,7 @@ mod shapes;
 
 pub use atlas::{Atlas, Font};
 pub use canvas::{Gpu, Offscreen};
-pub use draw::{Board, Eye, Frame, Label, Light, Line, Look, Quad, Solid, hex, linear};
+pub use draw::{Board, Eye, Frame, Label, Light, Line, Look, Quad, Solid, hex, hung, linear};
 pub use mesh::P;
 pub use paint::Painter;
 pub use renderer::Renderer;
