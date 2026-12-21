@@ -5,15 +5,15 @@
 # Describe your own the same way, and stand a real cluster in it:
 #   diorama --file my-estate.jsonl --kube my-context --inside net/dev/apps
 #
-# A piece of ground (a plot or a plaza) marks off a network. A link of a kind that says how it is
+# A piece of ground (a dome, a plot or a plaza) marks off a network. A link of a kind that says how it is
 # drawn (a cable, a pipe, a tunnel) is a connection someone decided on. A plain link that crosses
 # from one network into another is drawn as a warning: the last line here is one.
 
 # The networks. Kinds of one order stand together; the orders stand side by side.
 {"op":"kind","name":"internet","shape":"plaza","arrange":"pack","size":[16,0.5,16],"color":[0.62,0.36,0.28],"order":0,"open_at":0.02}
-{"op":"kind","name":"vpc","shape":"plot","arrange":"pack","size":[20,0.5,20],"color":[0.24,0.4,0.66],"order":1,"open_at":0.02}
+{"op":"kind","name":"vpc","shape":"dome","arrange":"pack","size":[20,0.5,20],"color":[0.24,0.4,0.66],"order":1,"open_at":0.02}
 {"op":"kind","name":"subnet","shape":"plot","arrange":"pack","size":[10,0.3,10],"color":[0.3,0.42,0.6],"open_at":0.02}
-{"op":"kind","name":"office","shape":"plot","arrange":"pack","size":[12,0.5,12],"color":[0.3,0.58,0.46],"order":2,"open_at":0.02}
+{"op":"kind","name":"office","shape":"dome","arrange":"pack","size":[12,0.5,12],"color":[0.3,0.58,0.46],"order":2,"open_at":0.02}
 
 # What stands in them.
 {"op":"kind","name":"people","shape":"laptop","size":[1.8,1.2,1.3],"color":[0.74,0.76,0.8]}
