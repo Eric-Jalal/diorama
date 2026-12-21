@@ -36,7 +36,9 @@ A kind names a shape and an arrangement
 | `stack` | one above the other, eight to a column, all made the size of the largest ([`stack`](https://github.com/Eric-Jalal/diorama/blob/1a6c4da661d29c19485d4570b29b92d50791c536/crates/layout/src/layout.rs#L279)) |
 | `row` | left to right, each its own size, faces flush ([`row`](https://github.com/Eric-Jalal/diorama/blob/1a6c4da661d29c19485d4570b29b92d50791c536/crates/layout/src/layout.rs#L298)) |
 
-The Kubernetes vocabulary uses them like this ([`kinds`](https://github.com/Eric-Jalal/diorama/blob/745b3eafaf02316299706539f4d7fd258a524248/crates/kube/src/kinds.rs#L20)):
+**Since 2026-12-21 this is the layout by node, shown with `--by node`. By default a cluster is
+set out by workload: see [workloads.md](workloads.md).** The Kubernetes vocabulary uses them
+like this ([`kinds`](https://github.com/Eric-Jalal/diorama/blob/745b3eafaf02316299706539f4d7fd258a524248/crates/kube/src/kinds.rs#L20)):
 a cluster is a hall; a node is a rack that stacks its pods; a pod is a unit that sets its
 containers in a row; a container is a crate, a sidecar a clip, an init container a card; a
 service is a hub over its pods and an ingress a gate over the services.
@@ -65,7 +67,8 @@ and the load come once for each thing; the paint of a surface says what to make 
 [`solid.wgsl`](https://github.com/Eric-Jalal/diorama/blob/e9f935d575843661a380a29c1f0364f07d61cad4/crates/render/src/shaders/solid.wgsl#L68)): the body plain, ribbed, tiled,
 darker or as a plate; metal; slats; glass; a lamp; a gauge; a light in the body's own colour.
 
-**D12, 2026-12-16. A node is a rack and its pods are stacked in it.** Units stacked in a rack
+**D12, 2026-12-16. A node is a rack and its pods are stacked in it.** (Since 2026-12-21 only
+with `--by node`; by default the rack is what owns the pods, [workloads.md](workloads.md) D43.) Units stacked in a rack
 are what a rack is, and standing in an aisle is what diving into a cluster should be on a
 headset. The cost is that a row hides the row behind it from some angles, which a tray of
 blocks never did. Three things answer it: racks stand in rows that all face the front, with an
@@ -124,6 +127,7 @@ it.
 - ~~2026-12-16: names are still tags floating on the screen, placed for the old boxes. Labels on
   the things themselves replace them next.~~ **Resolved 2026-12-16**: see [names.md](names.md).
 - 2026-12-16: a shut rack is a dark cabinet with one lamp; it does not show how many of its
-  pods are well.
+  pods are well. (2026-12-21: a rack of replicas opens from further away, so it is shut less
+  often, [workloads.md](workloads.md) D49; shut, it is still a cabinet with one lamp.)
 - 2026-12-16: things all face the front. There is no turning a shape yet.
 - 2026-12-16: the plain floor of an open box is still sized by its smallest child.

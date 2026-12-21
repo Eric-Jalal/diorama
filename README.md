@@ -6,15 +6,17 @@ connections between them become a world you can orbit, dive into and read.
 Kubernetes is the first provider. The engine itself knows nothing about Kubernetes: sources
 describe a world as a stream of small changes, and the engine places, draws and updates it.
 
-![An estate: the internet, two networks and an office](docs/shots/19-round-ground.png)
+![An estate: the internet, two networks and an office, a cluster in each network](docs/shots/24-estate-workloads.png)
 
-A cluster is a hall, a node a rack in it, a pod a unit of the rack, a container a shipping
-container in the pod with its sidecar hitched beside it. Every thing says what it is and what
-it is called, on itself. Networks are ground one must be let into; what connects them is
-drawn as what it is, and a link nobody declared stands out.
+A cluster is set out by what its pods do. A namespace is an island; a deployment, a stateful
+set or a daemon set is a rack on it, with one unit for each of its pods and its service
+hovering over it; a container is a shipping container in the pod with its sidecar hitched
+beside it. Every thing says what it is and what it is called, on itself. Networks are ground
+one must be let into; what connects them is drawn as what it is, and a link nobody declared
+stands out.
 
-![Racks with their names](docs/shots/15-names-racks.png)
-![Open pods: containers, sidecars and an init container](docs/shots/16-names-pods.png)
+![A cluster by workload](docs/shots/21-workloads.png)
+![Racks from near](docs/shots/22-racks.png)
 
 ## Run
 
@@ -22,6 +24,7 @@ drawn as what it is, and a link nobody declared stands out.
 cargo run -p diorama                                  # a simulated estate, no network
 cargo run -p diorama -- --plain                       # one simulated cluster
 cargo run -p diorama -- --kube CONTEXT                # a real cluster, read-only
+cargo run -p diorama -- --plain --by node             # set out by node: a node is a rack of its pods
 cargo run -p diorama -- --file my-estate.jsonl --kube CONTEXT --inside net/dev/apps
 cargo run -p diorama -- --feed "python3 examples/docker/feed.py"
 cargo run -p diorama -- --help

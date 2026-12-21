@@ -12,6 +12,7 @@ the commit they were written against.
 | Names: what is written on a thing, where, and when it is too far to read | [names.md](names.md) |
 | Networks: separate worlds side by side, what connects them, and the link that strays | [networks.md](networks.md) |
 | Islands: round ground, its shore and its name, and packing | [islands.md](islands.md) |
+| Workloads: a cluster set out by what its pods do | [workloads.md](workloads.md) |
 
 ## Change log
 
@@ -25,3 +26,6 @@ the commit they were written against.
   Marked obsolete in place: the rectangular hall and its apron in [shapes.md](shapes.md), the name
   along the front of a floor in [names.md](names.md), the rectangular plot, its wall and its mat in
   [networks.md](networks.md).
+- 2026-12-21: [workloads.md](workloads.md) written with the layout by workload (decisions D43 to D49).
+  Marked in place: the layout by node in [shapes.md](shapes.md) and the examples of names in
+  [names.md](names.md) now hold with `--by node`.
