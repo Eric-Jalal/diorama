@@ -98,13 +98,22 @@ impl P {
     }
 }
 
+/// Which way the surface between two rings faces.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Toward {
+    Out,
+    In,
+    Up,
+}
+
 #[derive(Default)]
 pub struct Mesh {
     pub vertices: Vec<Vertex>,
     paint: u32,
     /// The axis a gauge fills along, and dashes run along.
     axis: usize,
-    /// That axis as it is written into the vertices of the slab being built.
+    /// That axis as it is written into the vertices of the slab being built; 3 for what runs
+    /// round the upright axis.
     strip: f32,
 }
 
@@ -261,6 +270,29 @@ impl Mesh {
             let corners = [low[side], low[next], high[next], high[side]];
             let normals = smooth.then(|| corners.map(out));
             self.quad(corners.map(|corner| (corner, 0.0)), out(low[side]) + out(low[next]), normals);
+        }
+        self
+    }
+
+    /// Marks what is built next as running round the upright axis: dashes on it follow the circle.
+    pub fn around(&mut self) -> &mut Mesh {
+        self.strip = 3.0;
+        self
+    }
+
+    /// The surface between two rings of as many points, facing one way all round: the top of a
+    /// strip that runs round, or its inner wall.
+    pub fn span(&mut self, one: &[P], other: &[P], toward: Toward) -> &mut Mesh {
+        let out = |point: P| Vec3::new(point.anchor.x, 0.0, point.anchor.z).normalize();
+        for side in 0..one.len() {
+            let next = (side + 1) % one.len();
+            let way = match toward {
+                Toward::Out => out(one[side]) + out(one[next]),
+                Toward::In => -out(one[side]) - out(one[next]),
+                Toward::Up => Vec3::Y,
+            };
+            let corners = [one[side], one[next], other[next], other[side]];
+            self.quad(corners.map(|corner| (corner, 0.0)), way, None);
         }
         self
     }

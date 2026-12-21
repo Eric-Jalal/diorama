@@ -1,5 +1,6 @@
 use crate::{Item, Layout, Lod};
-use glam::Vec3;
+use diorama_model::Shape;
+use glam::{Vec2, Vec3};
 use std::collections::BTreeMap;
 
 const HIDDEN: u32 = u32::MAX;
@@ -12,37 +13,56 @@ pub struct Solid {
     pub size: Vec3,
     pub open: bool,
     floor: f32,
+    /// Round ground: a ray meets a disc, and a link meets its edge.
+    ground: bool,
+    unit: f32,
 }
 
 impl Solid {
     fn of(index: usize, item: &Item, open: bool) -> Solid {
-        Solid { item: index, center: item.center, size: item.size, open, floor: item.floor }
-    }
-
-    /// The box a ray can meet: all of it when closed, only its floor when open, so that what is
-    /// inside an open thing can be reached.
-    pub fn grip(&self) -> (Vec3, Vec3) {
-        if !self.open {
-            return (self.center, self.size);
+        Solid {
+            item: index,
+            center: item.center,
+            size: item.size,
+            open,
+            floor: item.floor,
+            ground: item.shape.ground(),
+            unit: item.unit,
         }
-        let low = self.center.y - self.size.y / 2.0;
-        (
-            Vec3::new(self.center.x, low + self.floor / 2.0, self.center.z),
-            Vec3::new(self.size.x, self.floor, self.size.z),
-        )
     }
 
-    /// Where a link meets it: the middle of what floats, the floor of what is open, and otherwise
-    /// the port its shape names (the face of a unit in a rack, the top of most things).
-    pub fn anchor(&self, item: &Item) -> Vec3 {
+    /// The box a ray can meet. A closed thing is met anywhere on it. An open one only on its
+    /// floor, so that what is inside it can be reached. Round ground that is shut is a low disc,
+    /// however tall what stands on it is.
+    pub fn grip(&self) -> (Vec3, Vec3) {
+        let thick = match (self.open, self.ground) {
+            (true, _) => self.floor,
+            (false, true) => (Shape::LID * self.unit).min(self.size.y),
+            (false, false) => return (self.center, self.size),
+        };
+        let low = self.center.y - self.size.y / 2.0;
+        (Vec3::new(self.center.x, low + thick / 2.0, self.center.z), Vec3::new(self.size.x, thick, self.size.z))
+    }
+
+    /// Where a link that comes from `toward` meets it: the middle of what floats; on open round
+    /// ground, the line that marks its edge, on the side the link comes from; the floor of
+    /// another open thing; and otherwise the port its shape names (the face of a unit in a
+    /// rack, the top of most things).
+    pub fn anchor(&self, item: &Item, toward: Vec3) -> Vec3 {
         if item.plane > 0 {
             return self.center;
         }
-        if self.open {
-            let (center, size) = self.grip();
-            return center + Vec3::Y * size.y / 2.0;
+        let (center, size) = self.grip();
+        let top = center + Vec3::Y * size.y / 2.0;
+        match (self.open, self.ground) {
+            (true, true) => {
+                let way = Vec2::new(toward.x - center.x, toward.z - center.z).try_normalize().unwrap_or(Vec2::Y);
+                let reach = size.x.min(size.z) / 2.0 * (1.0 - Shape::SHORE);
+                top + Vec3::new(way.x, 0.0, way.y) * reach
+            }
+            (true, false) | (false, true) => top,
+            (false, false) => self.center + Vec3::from(item.shape.port()) * self.size,
         }
-        self.center + Vec3::from(item.shape.port()) * self.size
     }
 }
 
@@ -95,13 +115,16 @@ impl Scene {
         }
         scene.edges = merged
             .into_iter()
-            .map(|((from, to, wire), count)| Edge {
-                from,
-                to,
-                start: scene.solids[scene.slots[from] as usize].anchor(layout.item(from)),
-                end: scene.solids[scene.slots[to] as usize].anchor(layout.item(to)),
-                count,
-                wire,
+            .map(|((from, to, wire), count)| {
+                let (one, other) = (&scene.solids[scene.slots[from] as usize], &scene.solids[scene.slots[to] as usize]);
+                Edge {
+                    from,
+                    to,
+                    start: one.anchor(layout.item(from), other.center),
+                    end: other.anchor(layout.item(to), one.center),
+                    count,
+                    wire,
+                }
             })
             .collect();
         scene
@@ -141,12 +164,27 @@ impl Scene {
     }
 }
 
+/// How far along a ray it meets a solid: its box, or its disc if it is round ground.
 fn cross(origin: Vec3, direction: Vec3, solid: &Solid) -> Option<f32> {
-    let inverse = direction.recip();
     let (center, size) = solid.grip();
-    let low = (center - size / 2.0 - origin) * inverse;
-    let high = (center + size / 2.0 - origin) * inverse;
-    let enter = low.min(high).max_element().max(0.0);
-    let leave = low.max(high).min_element();
+    // Measured in half sizes, the box is the cube from -1 to 1 and the disc the circle of radius 1.
+    let half = (size / 2.0).max(Vec3::splat(1e-6));
+    let (from, way) = ((origin - center) / half, direction / half);
+    let inverse = way.recip();
+    let (low, high) = ((Vec3::NEG_ONE - from) * inverse, (Vec3::ONE - from) * inverse);
+    let (mut enter, mut leave) = (low.min(high).max_element().max(0.0), low.max(high).min_element());
+    if solid.ground {
+        let (flat, heading) = (Vec2::new(from.x, from.z), Vec2::new(way.x, way.z));
+        let (turn, lean, outside) = (heading.length_squared(), flat.dot(heading), flat.length_squared() - 1.0);
+        if turn < 1e-12 {
+            return (outside <= 0.0 && leave >= enter).then_some(enter);
+        }
+        let inside = lean * lean - turn * outside;
+        if inside < 0.0 {
+            return None;
+        }
+        enter = enter.max((-lean - inside.sqrt()) / turn);
+        leave = leave.min((-lean + inside.sqrt()) / turn);
+    }
     (leave >= enter).then_some(enter)
 }

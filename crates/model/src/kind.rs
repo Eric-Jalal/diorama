@@ -20,15 +20,15 @@ pub enum Shape {
     Clip,
     /// A thin card that stood in its slot once and is done.
     Card,
-    /// A floor of tiles with a lit border, on which racks stand.
+    /// A round floor of tiles with a lit border, on which racks stand.
     Hall,
     /// A six-sided hub with a ring of light.
     Hub,
     /// A gate: two posts and a lintel, lit inside.
     Gate,
-    /// A piece of ground inside a low wall: a network one must be let into.
+    /// A round piece of ground inside a low wall: a network one must be let into.
     Plot,
-    /// A piece of open ground with a marked edge: a network anyone stands on.
+    /// A round piece of open ground with a dashed edge: a network anyone stands on.
     Plaza,
     /// A keep with battlements: the one guarded way in.
     Tower,
@@ -40,6 +40,8 @@ pub enum Shape {
     Laptop,
     /// A cloud: something somebody else runs.
     Cloud,
+    /// An island: round ground with a shore, on which things that belong together stand.
+    Isle,
 }
 
 /// The room a shape keeps around what stands inside it, each as a part of the kind's smallest side.
@@ -53,12 +55,27 @@ pub struct Fit {
     pub head: f32,
     /// The room in front of its children, for a name on the floor.
     pub apron: f32,
-    /// How far apart its children stand, as a multiple of the usual gap.
+    /// How far apart its children stand: a multiple of the usual gap, or on round ground of
+    /// its unit.
     pub apart: f32,
+    /// The part of its radius that round ground keeps free at its rim: a shore for its name,
+    /// outside the line that marks its edge. It grows with the ground, so the name of a large
+    /// thing is large.
+    pub shore: f32,
+}
+
+impl Fit {
+    const fn framed(floor: f32, rim: f32, head: f32) -> Fit {
+        Fit { floor, rim, head, apron: 0.0, apart: 1.0, shore: 0.0 }
+    }
+
+    const fn ground(apart: f32) -> Fit {
+        Fit { floor: 0.5, rim: 2.0, head: 0.0, apron: 0.0, apart, shore: Shape::SHORE }
+    }
 }
 
 impl Shape {
-    pub const ALL: [Shape; 20] = [
+    pub const ALL: [Shape; 21] = [
         Shape::Box,
         Shape::Cylinder,
         Shape::Sphere,
@@ -79,6 +96,7 @@ impl Shape {
         Shape::Drum,
         Shape::Laptop,
         Shape::Cloud,
+        Shape::Isle,
     ];
 
     /// Whether the shape is a piece of ground that marks off a network: what is inside it is in one
@@ -87,15 +105,35 @@ impl Shape {
         matches!(self, Shape::Plot | Shape::Plaza)
     }
 
+    /// Whether the shape is round ground: a disc that things stand on, inside a circle. Seen from
+    /// far off it is a low disc with its name across it, however tall what stands on it is.
+    pub const fn ground(self) -> bool {
+        matches!(self, Shape::Hall | Shape::Plot | Shape::Plaza | Shape::Isle)
+    }
+
+    /// Whether the shape stands on a circle and not on a rectangle: it is set out by its widest
+    /// side, where a box is set out by its corners.
+    pub const fn round(self) -> bool {
+        self.ground()
+            || matches!(self, Shape::Cylinder | Shape::Sphere | Shape::Hub | Shape::Tower | Shape::Globe | Shape::Drum)
+    }
+
+    /// How thick round ground is drawn when it is shut, in units.
+    pub const LID: f32 = 1.6;
+
+    /// The part of its radius, in from its rim, at which round ground is marked: its shore lies
+    /// outside the mark, and links meet it on the mark.
+    pub const SHORE: f32 = 0.09;
+
     /// The shapes whose open form spans their whole box (a frame, a tray, a floor with a border).
     /// The others are drawn open as a plain floor under their children.
     pub const fn fit(self) -> Option<Fit> {
         match self {
-            Shape::Rack => Some(Fit { floor: 0.06, rim: 0.1, head: 0.46, apron: 0.0, apart: 1.0 }),
-            Shape::Unit => Some(Fit { floor: 0.07, rim: 0.07, head: 0.34, apron: 0.0, apart: 1.0 }),
-            Shape::Hall => Some(Fit { floor: 0.5, rim: 3.0, head: 0.0, apron: 3.6, apart: 1.0 }),
-            Shape::Plot => Some(Fit { floor: 0.5, rim: 4.5, head: 0.0, apron: 6.0, apart: 4.0 }),
-            Shape::Plaza => Some(Fit { floor: 0.5, rim: 3.5, head: 0.0, apron: 6.0, apart: 4.0 }),
+            Shape::Rack => Some(Fit::framed(0.06, 0.1, 0.46)),
+            Shape::Unit => Some(Fit::framed(0.07, 0.07, 0.34)),
+            Shape::Hall => Some(Fit::ground(1.0)),
+            Shape::Plot | Shape::Plaza => Some(Fit::ground(4.0)),
+            Shape::Isle => Some(Fit::ground(2.5)),
             _ => None,
         }
     }
@@ -136,6 +174,8 @@ pub enum Arrange {
     Stack,
     /// In one row, left to right, faces flush.
     Row,
+    /// Round a middle, each in the free place nearest it, as islands lie in a sea.
+    Pack,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

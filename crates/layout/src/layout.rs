@@ -2,11 +2,15 @@ use crate::color::{hue, tone};
 use diorama_model::{Arrange, Entity, Fit, Key, Kind, Line, Shape, Status, World};
 use glam::{Vec2, Vec3};
 use std::collections::HashMap;
+use std::f32::consts::{SQRT_2, TAU};
 
 const DEPTH: u8 = 24;
 const OPEN_AT: f32 = 0.1;
 /// How many units a column of a rack holds before a second column is begun.
 const TALL: usize = 8;
+/// More children than this are not packed one by one but set on rings: packing looks at every
+/// pair for every child.
+const CROWD: usize = 120;
 
 #[derive(Clone, Debug)]
 pub struct Item {
@@ -31,11 +35,16 @@ pub struct Item {
     pub center: Vec3,
     pub size: Vec3,
     pub floor: f32,
+    /// How tall it is with everything that hovers over it.
+    pub tall: f32,
     /// The piece of ground that marks off the network this stands in, if any: itself, if it is one.
     pub zone: Option<usize>,
     offset: Vec3,
-    pad: f32,
-    apron: f32,
+    /// The part of its floor things hover over, and how far behind its middle that part's middle is.
+    inner: Vec2,
+    shift: f32,
+    /// How high above its foot the lowest of what hovers begins.
+    over: f32,
 }
 
 /// How the links of one kind are drawn.
@@ -63,6 +72,15 @@ impl Item {
         self.size.x.max(self.size.z) / 2.0
     }
 
+    /// The radius of the circle it stands on: its widest side if it is round, its corners if it
+    /// is a box.
+    pub fn footing(&self) -> f32 {
+        match self.shape.round() {
+            true => self.radius(),
+            false => Vec2::new(self.size.x, self.size.z).length() / 2.0,
+        }
+    }
+
     pub fn distance(&self, point: Vec3) -> f32 {
         point.clamp(self.min(), self.max()).distance(point)
     }
@@ -85,8 +103,10 @@ pub struct Layout {
 struct Plan {
     size: Vec3,
     floor: f32,
-    pad: f32,
-    apron: f32,
+    inner: Vec2,
+    shift: f32,
+    over: f32,
+    tall: f32,
 }
 
 /// The room a thing keeps around its children.
@@ -98,6 +118,8 @@ enum Room {
     Plain,
     /// A shape that says what it keeps, in parts of its unit.
     Fitted(Fit, f32),
+    /// Round ground: what stands on it stays inside a circle, a rim's width from its edge.
+    Round(Fit, f32),
 }
 
 impl Layout {
@@ -138,7 +160,7 @@ impl Layout {
         let mut left = -across / 2.0;
         for (block, plan) in blocks {
             let base = Vec3::new(left + plan.size.x / 2.0, 0.0, (deepest - plan.size.z) / 2.0);
-            self.settle(&block, base, plan.size, plan.pad, plan.apron);
+            self.settle(&block, base, plan.size, plan.inner, plan.shift, plan.over);
             left += plan.size.x + gap;
         }
     }
@@ -216,10 +238,12 @@ impl Layout {
             center: Vec3::ZERO,
             size: Vec3::from(kind.size).max(Vec3::splat(0.01)),
             floor: 0.0,
+            tall: kind.size[1].max(0.01),
             zone: if kind.shape.bounds() { Some(index) } else { parent.and_then(|parent| self.items[parent].zone) },
             offset: Vec3::ZERO,
-            pad: 0.0,
-            apron: 0.0,
+            inner: Vec2::ZERO,
+            shift: 0.0,
+            over: 0.0,
         });
         self.index.insert(entity.key.clone(), index);
         if depth >= DEPTH {
@@ -232,12 +256,17 @@ impl Layout {
         sort(world, &mut children);
         let kids: Vec<usize> =
             children.iter().map(|child| self.measure(world, child, Some(index), depth + 1)).collect();
-        let room = kind.shape.fit().map_or(Room::Plain, |fit| Room::Fitted(fit, kind.unit()));
+        let room = match kind.shape.fit() {
+            Some(fit) if kind.shape.ground() => Room::Round(fit, kind.unit()),
+            Some(fit) => Room::Fitted(fit, kind.unit()),
+            None => Room::Plain,
+        };
         let plan = self.arrange(&kids, kind.arrange, room);
         let worst = kids.iter().fold(entity.status, |worst, &kid| worst.worst(self.items[kid].worst));
         let inside = kids.iter().map(|&kid| self.items[kid].inside + 1).sum();
         let item = &mut self.items[index];
-        (item.size, item.floor, item.pad, item.apron) = (plan.size, plan.floor, plan.pad, plan.apron);
+        (item.size, item.floor, item.tall) = (plan.size, plan.floor, plan.tall);
+        (item.inner, item.shift, item.over) = (plan.inner, plan.shift, plan.over);
         (item.worst, item.inside, item.children) = (worst, inside, kids);
         index
     }
@@ -267,21 +296,35 @@ impl Layout {
         let (floor, pad, head, apron) = match room {
             Room::Ground => (0.0, 0.0, 0.0, 0.0),
             Room::Plain => (0.06 * unit, 0.4 * unit, 0.0, 0.0),
-            Room::Fitted(fit, unit) => (fit.floor * unit, fit.rim * unit, fit.head * unit, fit.apron * unit),
+            Room::Fitted(fit, unit) | Room::Round(fit, unit) => {
+                (fit.floor * unit, fit.rim * unit, fit.head * unit, fit.apron * unit)
+            }
         };
         let gap = match room {
             Room::Ground => (0.3 * unit).max(0.3 * widest),
             Room::Plain => 0.3 * unit,
             Room::Fitted(fit, _) => 0.3 * unit * fit.apart,
+            // On round ground the gap is the ground's own measure, not its smallest child's: an
+            // island of islands would else keep them a whole island apart.
+            Room::Round(fit, measure) => measure * fit.apart,
         };
         let ground = self.on_plane(kids, 0);
         let (mut inner, height) = match how {
             Arrange::Floor => self.shelve(&ground, gap, floor),
             Arrange::Stack => self.stack(&ground, floor),
             Arrange::Row => self.row(&ground, floor),
+            Arrange::Pack => self.pack(&ground, gap, floor),
         };
         for &kid in &ground {
             self.items[kid].offset.z -= apron / 2.0;
+        }
+        // On round ground everything stays inside a circle: round what was packed, and round the
+        // corners of what was set out in rows. What hovers stays over the square inside it.
+        let round = matches!(room, Room::Round(..));
+        let packed = how == Arrange::Pack;
+        let mut reach = if packed { inner.x / 2.0 } else { inner.length() / 2.0 };
+        if round && packed {
+            inner = Vec2::splat(reach * SQRT_2);
         }
         for plane in self.planes(kids) {
             let members = self.on_plane(kids, plane);
@@ -290,8 +333,48 @@ impl Layout {
                 if inner.x <= inner.y { inner.x += cell.x } else { inner.y += cell.y }
             }
         }
-        let size = Vec3::new(inner.x + 2.0 * pad, floor + height + head, inner.y + 2.0 * pad + apron);
-        Plan { size, floor, pad, apron }
+        reach = reach.max(inner.length() / 2.0);
+        let size = match room {
+            Room::Round(fit, _) => {
+                let across = 2.0 * (reach + pad) / (1.0 - fit.shore);
+                Vec3::new(across, floor + height + head, across)
+            }
+            _ => Vec3::new(inner.x + 2.0 * pad, floor + height + head, inner.y + 2.0 * pad + apron),
+        };
+        let lifted = ground.iter().map(|&kid| self.items[kid].tall).fold(0.0, f32::max);
+        let over = size.y.max(floor + lifted);
+        let mut tall = over;
+        for plane in self.planes(kids) {
+            let highest = self.on_plane(kids, plane).iter().map(|&member| self.items[member].tall).fold(0.0, f32::max);
+            tall += clearance(size) + highest;
+        }
+        Plan { size, floor, inner, shift: -apron / 2.0, over, tall }
+    }
+
+    /// Makes a thing this tall: what hovers over it rises with its top.
+    fn raise(&mut self, kid: usize, height: f32) {
+        let item = &mut self.items[kid];
+        let before = item.over.max(item.size.y);
+        item.size.y = height;
+        item.over = before.max(height);
+        item.tall = (item.tall + item.over - before).max(height);
+    }
+
+    /// Round a middle: each child takes the free place nearest the middle that touches two
+    /// already set down, as islands lie in a sea. Each stands on a circle with half the gap
+    /// around it. Returns the square around the circle that holds them all.
+    fn pack(&mut self, kids: &[usize], gap: f32, floor: f32) -> (Vec2, f32) {
+        if kids.is_empty() {
+            return (Vec2::ZERO, 0.0);
+        }
+        let rounds: Vec<f32> = kids.iter().map(|&kid| self.items[kid].footing() + gap / 2.0).collect();
+        let places = if rounds.len() > CROWD { rings(&rounds) } else { packed(&rounds) };
+        let (middle, reach) = enclosing(&places, &rounds);
+        for (&kid, place) in kids.iter().zip(&places) {
+            self.items[kid].offset = Vec3::new(place.x - middle.x, floor, place.y - middle.y);
+        }
+        let height = kids.iter().map(|&kid| self.items[kid].size.y).fold(0.0, f32::max);
+        (Vec2::splat(2.0 * (reach - gap / 2.0).max(0.0)), height)
     }
 
     /// Side by side in shelves. Racks in one hall are made as tall as the tallest, and what is
@@ -305,7 +388,7 @@ impl Layout {
             kids.iter().filter(|&&kid| stacked(self, kid)).map(|&kid| self.items[kid].size.y).fold(0.0, f32::max);
         for &kid in kids {
             if stacked(self, kid) {
-                self.items[kid].size.y = tallest;
+                self.raise(kid, tallest);
             }
         }
         let sizes: Vec<Vec3> = kids.iter().map(|&kid| self.items[kid].size).collect();
@@ -341,6 +424,7 @@ impl Layout {
         let pitch = Vec2::new(cell.x + between, cell.y + above);
         for (at, &kid) in kids.iter().enumerate() {
             let (column, row) = ((at / rows) as f32, (at % rows) as f32);
+            self.raise(kid, cell.y);
             let item = &mut self.items[kid];
             item.size = cell;
             item.offset = Vec3::new((column - (across - 1) as f32 / 2.0) * pitch.x, floor + row * pitch.y, 0.0);
@@ -365,14 +449,16 @@ impl Layout {
         (Vec2::new(wide, cell.z), cell.y)
     }
 
-    fn settle(&mut self, kids: &[usize], base: Vec3, size: Vec3, pad: f32, apron: f32) {
+    /// Puts children where they were set out, and what hovers over them above: each plane higher
+    /// than the last, its members over the part of the floor `inner` wide whose middle lies
+    /// `shift` behind the middle, each as near as it can be to what it is tied to.
+    fn settle(&mut self, kids: &[usize], base: Vec3, size: Vec3, inner: Vec2, shift: f32, over: f32) {
         for kid in self.on_plane(kids, 0) {
             self.put(kid, base + self.items[kid].offset);
         }
-        let inner = Vec2::new(size.x - 2.0 * pad, size.z - 2.0 * pad - apron);
-        let base = base - Vec3::Z * apron / 2.0;
-        let clear = (0.08 * size.x.max(size.z)).max(1.2);
-        let mut level = base.y + size.y;
+        let middle = base + Vec3::Z * shift;
+        let clear = clearance(size);
+        let mut level = base.y + over;
         for plane in self.planes(kids) {
             let members = self.on_plane(kids, plane);
             let cell = self.cell(&members);
@@ -385,7 +471,7 @@ impl Layout {
             let (tied, free): (Vec<usize>, Vec<usize>) =
                 members.iter().partition(|&&member| self.pull(member).is_some());
             for member in tied.into_iter().chain(free) {
-                let wish = self.pull(member).map(|pull| pull - Vec2::new(base.x, base.z));
+                let wish = self.pull(member).map(|pull| pull - Vec2::new(middle.x, middle.z));
                 let slot = (0..slots.len())
                     .filter(|&slot| !taken[slot])
                     .min_by(|&a, &b| match wish {
@@ -394,9 +480,9 @@ impl Layout {
                     })
                     .unwrap_or(0);
                 taken[slot] = true;
-                self.put(member, Vec3::new(base.x + slots[slot].x, level, base.z + slots[slot].y));
+                self.put(member, Vec3::new(middle.x + slots[slot].x, level, middle.z + slots[slot].y));
             }
-            level += members.iter().map(|&member| self.items[member].size.y).fold(0.0, f32::max);
+            level += members.iter().map(|&member| self.items[member].tall).fold(0.0, f32::max);
         }
     }
 
@@ -404,9 +490,10 @@ impl Layout {
         let item = &mut self.items[index];
         item.center = base + Vec3::Y * item.size.y / 2.0;
         self.placed[index] = true;
-        let (kids, size, pad, apron) = (std::mem::take(&mut item.children), item.size, item.pad, item.apron);
+        let kids = std::mem::take(&mut item.children);
+        let (size, inner, shift, over) = (item.size, item.inner, item.shift, item.over);
         if !kids.is_empty() {
-            self.settle(&kids, base, size, pad, apron);
+            self.settle(&kids, base, size, inner, shift, over);
         }
         self.items[index].children = kids;
     }
@@ -452,6 +539,96 @@ fn shelves(sizes: &[Vec3], gaps: Vec2, limit: f32) -> (Vec2, Vec<Vec2>) {
         depth = depth.max(size.z);
     }
     (Vec2::new(width, z + depth), places)
+}
+
+/// How far above a thing the lowest of what hovers over it begins.
+fn clearance(size: Vec3) -> f32 {
+    (0.08 * size.x.max(size.z)).max(1.2)
+}
+
+/// Sets circles down one after the other: the first in the middle, the second beside it, and
+/// each after that in the free place nearest the middle that touches two already there.
+fn packed(rounds: &[f32]) -> Vec<Vec2> {
+    let mut places: Vec<Vec2> = Vec::with_capacity(rounds.len());
+    for (at, &round) in rounds.iter().enumerate() {
+        let place = match at {
+            0 => Vec2::ZERO,
+            1 => Vec2::X * (rounds[0] + round),
+            _ => beside(&places, rounds, round),
+        };
+        places.push(place);
+    }
+    places
+}
+
+/// The free place nearest the middle where a circle touches two of those set down.
+fn beside(places: &[Vec2], rounds: &[f32], round: f32) -> Vec2 {
+    let free = |place: Vec2, but: (usize, usize)| {
+        let clear = |(other, at): (usize, &Vec2)| {
+            other == but.0 || other == but.1 || at.distance(place) >= rounds[other] + round - 1e-4
+        };
+        places.iter().enumerate().all(clear)
+    };
+    let mut best: Option<(f32, Vec2)> = None;
+    for one in 0..places.len() {
+        for other in one + 1..places.len() {
+            let (from, to) = (places[one], places[other]);
+            let (near, far) = (rounds[one] + round, rounds[other] + round);
+            let apart = from.distance(to);
+            if apart > near + far || apart < 1e-6 {
+                continue;
+            }
+            let along = (apart * apart + near * near - far * far) / (2.0 * apart);
+            let aside = (near * near - along * along).max(0.0).sqrt();
+            let way = (to - from) / apart;
+            for side in [1.0, -1.0] {
+                let place = from + way * along + way.perp() * aside * side;
+                let score = place.length_squared();
+                if best.is_none_or(|(least, _)| score < least - 1e-6) && free(place, (one, other)) {
+                    best = Some((score, place));
+                }
+            }
+        }
+    }
+    let beyond = || {
+        let edge = places.iter().zip(rounds).map(|(place, round)| place.x + round).fold(f32::MIN, f32::max);
+        Vec2::X * (edge + round)
+    };
+    best.map_or_else(beyond, |(_, place)| place)
+}
+
+/// Circles set on the rings of a honeycomb, each in a cell the size of the largest: for a
+/// crowd, where packing one by one would take too long.
+fn rings(rounds: &[f32]) -> Vec<Vec2> {
+    let cell = 2.0 * rounds.iter().copied().fold(0.0, f32::max);
+    let corner = |ring: usize, side: usize| Vec2::from_angle(side as f32 / 6.0 * TAU) * (ring as f32 * cell);
+    let mut places = vec![Vec2::ZERO];
+    let mut ring = 1;
+    while places.len() < rounds.len() {
+        for side in 0..6 {
+            for step in 0..ring {
+                places.push(corner(ring, side).lerp(corner(ring, side + 1), step as f32 / ring as f32));
+            }
+        }
+        ring += 1;
+    }
+    places.truncate(rounds.len());
+    places
+}
+
+/// A circle round all of the circles, nearly the smallest: its middle and its radius.
+fn enclosing(places: &[Vec2], rounds: &[f32]) -> (Vec2, f32) {
+    let reach = |middle: Vec2, at: usize| places[at].distance(middle) + rounds[at];
+    let furthest =
+        |middle: Vec2| (0..places.len()).max_by(|&a, &b| reach(middle, a).total_cmp(&reach(middle, b))).unwrap_or(0);
+    let mut middle = places.iter().sum::<Vec2>() / places.len().max(1) as f32;
+    for step in 0..160 {
+        let far = furthest(middle);
+        let away = (places[far] - middle).normalize_or_zero();
+        let edge = places[far] + away * rounds[far];
+        middle += (edge - middle) / (step + 2) as f32;
+    }
+    (middle, reach(middle, furthest(middle)))
 }
 
 fn columns(extent: f32, cell: f32) -> usize {

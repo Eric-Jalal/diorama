@@ -391,15 +391,151 @@ fn racks_in_a_hall_are_equally_tall_and_rows_leave_an_aisle() {
     }
 }
 
+/// How far a thing's middle is from another's, on the ground.
+fn across(a: &Item, b: &Item) -> f32 {
+    Vec3::new(a.center.x - b.center.x, 0.0, a.center.z - b.center.z).length()
+}
+
 #[test]
-fn a_hall_keeps_room_in_front_for_its_name() {
+fn a_hall_is_round_and_keeps_a_shore_all_round_for_its_name() {
     let layout = Layout::build(&hall(4, 3));
     let hall = layout.get("c").unwrap();
-    let racks: Vec<&Item> = hall.children.iter().map(|&rack| layout.item(rack)).collect();
-    let front = hall.max().z - racks.iter().map(|rack| rack.max().z).fold(f32::MIN, f32::max);
-    let back = racks.iter().map(|rack| rack.min().z).fold(f32::MAX, f32::min) - hall.min().z;
-    assert!(front > back + 1.0, "the front has an apron: {front} in front, {back} behind");
+    assert_eq!(hall.size.x, hall.size.z, "round ground is as deep as it is wide");
     assert_eq!(hall.floor, 0.5 * 0.4);
+    let mark = hall.radius() * (1.0 - Shape::SHORE);
+    for &rack in &hall.children {
+        let rack = layout.item(rack);
+        let corner = across(rack, hall) + rack.footing();
+        assert!(corner < mark, "{} stands inside the line that marks the hall: {corner} of {mark}", rack.key);
+    }
+    let furthest = hall.children.iter().map(|&rack| across(layout.item(rack), hall)).fold(0.0, f32::max);
+    assert!(hall.radius() - furthest > hall.radius() * Shape::SHORE, "the shore is free");
+}
+
+/// A sea of islands: each group a round island of hosts of two sizes, all on one round island.
+fn sea(groups: usize, hosts: usize) -> World {
+    let mut world = World::new();
+    world.apply_all([
+        Delta::Kind(Kind::new("sea").shape(Shape::Isle).arrange(Arrange::Pack).size(12.0, 0.5, 12.0)),
+        Delta::Kind(Kind::new("group").shape(Shape::Isle).arrange(Arrange::Pack).size(6.0, 0.4, 6.0)),
+        Delta::Kind(Kind::new("host").size(1.2, 1.0, 1.6)),
+        Delta::Kind(Kind::new("store").shape(Shape::Drum).size(2.2, 2.0, 2.2)),
+        Delta::Put(Entity::new("sea", "sea")),
+    ]);
+    for group in 0..groups {
+        let island = format!("sea/g{group:03}");
+        put(&mut world, Entity::new(&island, "group").inside("sea"));
+        for host in 0..hosts + group % 5 {
+            let kind = if host % 3 == 2 { "store" } else { "host" };
+            put(&mut world, Entity::new(format!("{island}/h{host:02}"), kind).inside(&island));
+        }
+    }
+    world
+}
+
+fn packed_well(layout: &Layout) {
+    for island in layout.items().iter().filter(|item| item.shape.ground() && !item.children.is_empty()) {
+        assert_eq!(island.size.x, island.size.z, "{} is round", island.key);
+        let mark = island.radius() * (1.0 - Shape::SHORE);
+        let kids: Vec<&Item> = island.children.iter().map(|&kid| layout.item(kid)).collect();
+        for (at, kid) in kids.iter().enumerate() {
+            let edge = across(kid, island) + kid.footing();
+            assert!(edge < mark, "{} stands inside the mark of {}: {edge} of {mark}", kid.key, island.key);
+            assert!((kid.base().y - (island.base().y + island.floor)).abs() < 1e-4, "{} stands on it", kid.key);
+            for other in &kids[at + 1..] {
+                let between = across(kid, other) - kid.footing() - other.footing();
+                assert!(between > 0.05, "{} and {} keep apart: {between}", kid.key, other.key);
+            }
+        }
+    }
+}
+
+#[test]
+fn things_on_an_island_are_packed_round_its_middle_inside_its_mark_and_apart() {
+    let layout = Layout::build(&sea(9, 3));
+    packed_well(&layout);
+    let sea = layout.get("sea").unwrap();
+    let islands: Vec<&Item> = sea.children.iter().map(|&island| layout.item(island)).collect();
+    let covered: f32 = islands.iter().map(|island| island.radius().powi(2)).sum::<f32>() / sea.radius().powi(2);
+    assert!(covered > 0.28, "islands fill a good part of the sea they lie in: {covered}");
+    let host = layout.get("sea/g000/h00").unwrap();
+    let store = layout.get("sea/g000/h02").unwrap();
+    assert_eq!(host.footing(), Vec3::new(1.2, 0.0, 1.6).length() / 2.0, "a box stands on its corners");
+    assert_eq!(store.footing(), 1.1, "what is round stands on its widest side");
+
+    let mut backward = World::new();
+    let same = self::sea(9, 3);
+    let kinds = same.kinds().cloned().map(Delta::Kind);
+    let entities: Vec<Delta> = same.entities().cloned().map(Delta::Put).collect();
+    backward.apply_all(kinds.chain(entities.into_iter().rev()));
+    let backward = Layout::build(&backward);
+    for item in layout.items() {
+        assert!(item.center.distance(backward.get(&item.key).unwrap().center) < 1e-4, "{} moved", item.key);
+    }
+}
+
+#[test]
+fn a_crowd_on_an_island_is_set_on_rings() {
+    let started = std::time::Instant::now();
+    let layout = Layout::build(&sea(400, 1));
+    assert_eq!(layout.get("sea").unwrap().children.len(), 400);
+    packed_well(&layout);
+    assert!(started.elapsed().as_secs_f32() < 5.0, "four hundred islands are set out at once");
+}
+
+#[test]
+fn round_ground_shut_is_a_low_disc_and_open_is_met_on_its_mark() {
+    let mut world = sea(3, 2);
+    put(&mut world, Entity::new("far", "host"));
+    link(&mut world, "far", "sea");
+    link(&mut world, "sea/g000/h00", "sea/g001");
+    let layout = Layout::build(&world);
+    let (sea, far) = (layout.get("sea").unwrap(), layout.get("far").unwrap());
+
+    let mut lod = Lod::new();
+    lod.update(&layout, Vec3::splat(9000.0), &HashSet::new());
+    let scene = Scene::build(&layout, &lod);
+    let shut = scene.solid(layout.find("sea").unwrap()).unwrap();
+    let (lid, reach) = shut.grip();
+    assert_eq!(reach, Vec3::new(sea.size.x, Shape::LID * 0.5, sea.size.z), "shut, it is a low disc");
+    assert!((lid.y - reach.y / 2.0 - sea.base().y).abs() < 1e-5, "at its foot");
+    let above = |x: f32, z: f32| sea.center + Vec3::new(x, 60.0, z);
+    let hit = scene.pick(above(0.0, 0.0), Vec3::NEG_Y).unwrap();
+    assert!((hit.point.y - (sea.base().y + reach.y)).abs() < 1e-3, "a ray meets its top, not the air above it");
+    let corner = sea.radius() * 0.9;
+    assert!(scene.pick(above(corner, corner), Vec3::NEG_Y).is_none(), "and misses the corner of its box");
+    assert!(scene.pick(above(corner, 0.0), Vec3::NEG_Y).is_some());
+    let edge = scene.edges.iter().find(|edge| edge.to == layout.find("sea").unwrap()).unwrap();
+    assert!((edge.end - (lid + Vec3::Y * reach.y / 2.0)).length() < 1e-4, "a link meets the middle of its top");
+
+    lod.update(&layout, Vec3::splat(9000.0), &["sea".to_string()].into());
+    let scene = Scene::build(&layout, &lod);
+    let edge = scene.edges.iter().find(|edge| edge.to == layout.find("sea").unwrap()).unwrap();
+    let out = Vec3::new(edge.end.x - sea.center.x, 0.0, edge.end.z - sea.center.z);
+    assert!((out.length() - sea.radius() * (1.0 - Shape::SHORE)).abs() < 1e-3, "open, a link meets its mark");
+    let toward = Vec3::new(far.center.x - sea.center.x, 0.0, far.center.z - sea.center.z);
+    assert!(out.normalize().dot(toward.normalize()) > 0.999, "on the side the link comes from");
+    assert!((edge.end.y - (sea.base().y + sea.floor)).abs() < 1e-4, "at the height of its floor");
+    let group = layout.get("sea/g001").unwrap();
+    let inner = scene.edges.iter().find(|edge| edge.to == layout.find("sea/g001").unwrap()).unwrap();
+    assert!((inner.end.y - (group.base().y + Shape::LID * 0.4)).abs() < 1e-4, "an island still shut is met on its lid");
+}
+
+#[test]
+fn what_hovers_over_an_island_clears_what_hovers_over_the_things_on_it() {
+    let mut world = sea(2, 2);
+    world.apply(Delta::Kind(Kind::new("hub").shape(Shape::Hub).size(1.5, 0.55, 1.5).plane(1)));
+    world.apply(Delta::Kind(Kind::new("gate").shape(Shape::Gate).size(1.9, 1.7, 0.6).plane(2)));
+    put(&mut world, Entity::new("sea/g000/hub", "hub").inside("sea/g000"));
+    put(&mut world, Entity::new("sea/gate", "gate").inside("sea"));
+    let layout = Layout::build(&world);
+    let of = |key: &str| layout.get(key).unwrap();
+    let (sea, group, hub, gate) = (of("sea"), of("sea/g000"), of("sea/g000/hub"), of("sea/gate"));
+    assert!(hub.min().y > group.max().y, "the hub hovers over its island");
+    assert!((group.tall - (hub.max().y - group.base().y)).abs() < 1e-4, "an island is as tall as what hovers over it");
+    assert!(gate.min().y > hub.max().y, "the gate over the sea hovers higher than the hub over an island");
+    assert!((sea.tall - (gate.max().y - sea.base().y)).abs() < 1e-4);
+    assert!(across(hub, group) < group.radius() * (1.0 - Shape::SHORE), "what hovers stays over the ground");
 }
 
 #[test]
@@ -503,8 +639,8 @@ fn networks_of_different_orders_stand_side_by_side_with_their_fronts_in_line() {
         assert!([internet, prod, dev, office][at + 1..].iter().all(|other| apart(one, other)));
     }
     let hosts = [of("net/prod/private/a"), of("net/prod/private/b")];
-    assert!(hosts[1].min().x - hosts[0].max().x > 1.0, "things in a network stand well apart, for their names");
+    assert!(across(hosts[0], hosts[1]) - 1.5 > 1.0, "things in a network stand well apart, for their names");
     let subnet = of("net/prod/private");
-    let mat = subnet.max().z - hosts.iter().map(|host| host.max().z).fold(f32::MIN, f32::max);
-    assert!(mat > 6.0 * 0.3, "there is a mat in front for the network's name: {mat}");
+    let shore = subnet.radius() - hosts.iter().map(|host| across(host, subnet) + host.footing()).fold(0.0, f32::max);
+    assert!(shore > subnet.radius() * Shape::SHORE, "there is a shore all round for the network's name: {shore}");
 }

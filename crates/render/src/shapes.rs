@@ -1,9 +1,9 @@
 //! The shapes, each built once for any size. Sizes below are in units: parts of the smallest side
 //! the thing's kind declares.
 
-use crate::Board;
 use crate::mesh::paint::*;
-use crate::mesh::{Mesh, P, Vertex, hoop, p, ring};
+use crate::mesh::{Mesh, P, Toward, Vertex, hoop, p, ring};
+use crate::{Board, Label};
 use diorama_model::Shape;
 use glam::Vec3;
 use std::ops::Range;
@@ -64,11 +64,12 @@ fn closed(shape: Shape, mesh: &mut Mesh) {
         Shape::Crate => container(mesh),
         Shape::Clip => clip(mesh),
         Shape::Card => card(mesh),
-        Shape::Hall => hall(mesh),
+        Shape::Hall => lid(mesh, FLOOR, Marked::Line),
         Shape::Hub => hub(mesh),
         Shape::Gate => gate(mesh),
-        Shape::Plot => land(mesh, true, true),
-        Shape::Plaza => land(mesh, true, false),
+        Shape::Plot => lid(mesh, GROUND, Marked::Wall),
+        Shape::Plaza => lid(mesh, GROUND, Marked::Dashes),
+        Shape::Isle => lid(mesh, GROUND, Marked::Line),
         Shape::Tower => tower(mesh),
         Shape::Globe => globe(mesh),
         Shape::Drum => drum(mesh),
@@ -81,9 +82,10 @@ fn opened(shape: Shape, mesh: &mut Mesh) {
     match shape {
         Shape::Rack => rack_open(mesh),
         Shape::Unit => unit_open(mesh),
-        Shape::Hall => hall_open(mesh),
-        Shape::Plot => land(mesh, false, true),
-        Shape::Plaza => land(mesh, false, false),
+        Shape::Hall => ground(mesh, FLOOR, Marked::Line),
+        Shape::Plot => ground(mesh, GROUND, Marked::Wall),
+        Shape::Plaza => ground(mesh, GROUND, Marked::Dashes),
+        Shape::Isle => ground(mesh, GROUND, Marked::Line),
         _ => floor(mesh),
     }
 }
@@ -211,39 +213,68 @@ fn card(mesh: &mut Mesh) {
     mesh.paint(LAMP).slab(p([-0.5, 0.5, 0.5], [0.3, -0.75, 0.012]), p([0.5, 0.5, 0.5], [-0.3, -0.4, 0.04]));
 }
 
-/// A hall seen from far off: a slab with a tiled top and a line of light around it.
-fn hall(mesh: &mut Mesh) {
-    mesh.paint(BODY).bevel(LOW, HIGH, 0.12);
-    mesh.paint(FLOOR).slab(p([-0.5, 0.5, -0.5], [0.5, 0.0, 0.5]), p([0.5, 0.5, 0.5], [-0.5, 0.012, -0.5]));
-    border(mesh, 0.5, 0.012);
+/// How round ground marks its edge.
+#[derive(Clone, Copy, PartialEq)]
+enum Marked {
+    /// A line of light: things that belong together.
+    Line,
+    /// Dashes: ground anyone may stand on.
+    Dashes,
+    /// A low wall with a line of light along its top: ground one must be let into.
+    Wall,
 }
 
-/// The floor of a hall, 0.5 thick: tiles, and a line of light set in from its edge.
-fn hall_open(mesh: &mut Mesh) {
-    mesh.paint(FLOOR).bevel(LOW, p([0.5, -0.5, 0.5], [0.0, 0.5, 0.0]), 0.1);
-    border(mesh, -0.5, 0.5);
+/// How many sides a disc of ground has.
+const SIDES: usize = 96;
+/// How high the wall of walled ground stands over its floor.
+const WALL: f32 = 2.4;
+
+/// Round ground that things stand on, half a unit thick. Its edge is marked a part of its
+/// radius in from its rim (`Shape::SHORE`); outside the mark lies the shore its name is written
+/// round.
+fn ground(mesh: &mut Mesh, top: u32, marked: Marked) {
+    let rings = [ring(SIDES, -0.5, 0.0, -0.14), ring(SIDES, -0.5, 0.36, 0.0), ring(SIDES, -0.5, 0.5, -0.12)];
+    mesh.paint(TRAY | SCALED).band(&rings[0], &rings[1], false).band(&rings[1], &rings[2], false);
+    mesh.paint(top | SCALED).cap(&rings[2], true);
+    let edge = 0.5 * (1.0 - Shape::SHORE);
+    match marked {
+        Marked::Line => strip(mesh, ACCENT, (-0.5, 0.5), 0.04, (edge, 0.0), 0.24),
+        Marked::Dashes => strip(mesh, DASH, (-0.5, 0.5), 0.04, (edge, 0.0), 0.3),
+        Marked::Wall => {
+            strip(mesh, TRAY, (-0.5, 0.5), WALL, (edge, 0.0), 0.5);
+            strip(mesh, ACCENT, (-0.5, 0.5 + WALL), 0.14, (edge, 0.0), 0.5);
+        }
+    }
 }
 
-/// A line of light around a floor: `anchor` and `lift` say how high the floor's top is.
-fn border(mesh: &mut Mesh, anchor: f32, lift: f32) {
-    const INSET: f32 = 0.7;
-    const WIDE: f32 = 0.09;
-    let (low, high) = (lift, lift + 0.025);
-    mesh.paint(ACCENT);
-    for z in [-1.0, 1.0] {
-        let ends = (
-            p([-0.5, anchor, 0.5 * z], [INSET, low, -z * (INSET + WIDE)]),
-            p([0.5, anchor, 0.5 * z], [-INSET, high, -z * INSET]),
-        );
-        mesh.slab(ends.0, ends.1);
+/// Round ground from far off: a low disc, marked near its rim as it is marked when open, with
+/// its top free for its name.
+fn lid(mesh: &mut Mesh, top: u32, marked: Marked) {
+    let rings = [ring(SIDES, -0.5, 0.0, -0.14), ring(SIDES, 0.5, -0.14, 0.0), ring(SIDES, 0.5, 0.0, -0.14)];
+    mesh.paint(TRAY | SCALED).band(&rings[0], &rings[1], false).band(&rings[1], &rings[2], false);
+    mesh.paint(top | SCALED).cap(&rings[2], true);
+    match marked {
+        Marked::Line => strip(mesh, ACCENT, (0.5, 0.0), 0.04, (0.5, -0.6), 0.26),
+        Marked::Dashes => strip(mesh, DASH, (0.5, 0.0), 0.04, (0.5, -0.6), 0.3),
+        Marked::Wall => {
+            strip(mesh, TRAY, (0.5, 0.0), 0.46, (0.5, -0.3), 0.5);
+            strip(mesh, ACCENT, (0.5, 0.46), 0.12, (0.5, -0.3), 0.5);
+        }
     }
-    for x in [-1.0, 1.0] {
-        let ends = (
-            p([0.5 * x, anchor, -0.5], [-x * (INSET + WIDE), low, INSET + WIDE]),
-            p([0.5 * x, anchor, 0.5], [-x * INSET, high, -INSET - WIDE]),
-        );
-        mesh.slab(ends.0, ends.1);
-    }
+}
+
+/// A strip that runs round, `wide` units wide and `tall` units high. Its foot is at `foot` (a
+/// height of the box and a lift over it), its outer edge at `edge` (a part of the box from the
+/// axis, 0.5 being the rim, and units outward from there).
+fn strip(mesh: &mut Mesh, paint: u32, foot: (f32, f32), tall: f32, edge: (f32, f32), wide: f32) {
+    let at = |lift: f32, out: f32| hoop(SIDES, edge.0, foot.0, foot.1 + lift, edge.1 + out);
+    let (outer, inner) = ([at(0.0, 0.0), at(tall, 0.0)], [at(0.0, -wide), at(tall, -wide)]);
+    mesh.paint(paint | SCALED).around();
+    mesh.span(&outer[0], &outer[1], Toward::Out).span(&outer[1], &inner[1], Toward::Up).span(
+        &inner[1],
+        &inner[0],
+        Toward::In,
+    );
 }
 
 /// A hub: six sides, a ring of light around its middle, glass on top.
@@ -279,48 +310,6 @@ fn gate(mesh: &mut Mesh) {
     mesh.slab(p([-0.5, 0.5, -0.5], [POST, -POST - 0.03, 0.14]), p([0.5, 0.5, 0.5], [-POST, -POST, -0.14]));
     mesh.paint(PLATE).slab(p([-0.5, 0.5, 0.5], [0.06, -0.44, 0.06]), p([0.5, 0.5, 0.5], [-0.06, -0.06, 0.068]));
     mesh.paint(LAMP).slab(p([-0.5, 0.5, 0.5], [0.12, -0.36, 0.068]), p([-0.5, 0.5, 0.5], [0.3, -0.14, 0.09]));
-}
-
-/// A piece of ground that marks off a network, 0.5 thick. Walled, it is a network one must be let
-/// into: a low wall with a line of light along its top, and a mat in front of it for its name.
-/// Open, it has only a dashed line round it.
-/// From far off (`shut`) it is the block of everything in it, with its top marked the same way.
-fn land(mesh: &mut Mesh, shut: bool, walled: bool) {
-    const WALL: f32 = 0.6;
-    const TALL: f32 = 3.6;
-    /// The wall at the front stands this far back, behind the mat the name is written on.
-    const MAT: f32 = 6.0;
-    let (anchor, top) = if shut { (0.5, 0.0) } else { (-0.5, 0.5) };
-    if shut {
-        mesh.paint(TRAY).bevel(LOW, HIGH, 0.12);
-        mesh.paint(GROUND).slab(p([-0.5, 0.5, -0.5], [0.3, 0.0, 0.3]), p([0.5, 0.5, 0.5], [-0.3, 0.012, -0.3]));
-    } else {
-        mesh.paint(GROUND).bevel(LOW, p([0.5, -0.5, 0.5], [0.0, 0.5, 0.0]), 0.1);
-    }
-    if walled && !shut {
-        let mut wall = |inner: P, outer: P| {
-            mesh.paint(TRAY).slab(inner, outer);
-            mesh.paint(ACCENT).slab(inner.lifted(TALL - 0.5), outer.lifted(0.16));
-        };
-        wall(p([-0.5, -0.5, -0.5], [0.0, 0.5, 0.0]), p([0.5, -0.5, -0.5], [0.0, TALL, WALL]));
-        wall(p([-0.5, -0.5, 0.5], [0.0, 0.5, -MAT - WALL]), p([0.5, -0.5, 0.5], [0.0, TALL, -MAT]));
-        for x in [-1.0, 1.0] {
-            let inner = p([0.5 * x, -0.5, -0.5], [-x * WALL, 0.5, WALL]);
-            wall(inner, p([0.5 * x, -0.5, 0.5], [0.0, TALL, -MAT - WALL]));
-        }
-        return;
-    }
-    let (inset, wide) = (if walled { 0.9 } else { 1.1 }, 0.24);
-    mesh.paint(if walled { ACCENT } else { DASH });
-    for z in [-1.0, 1.0] {
-        let near = p([-0.5, anchor, 0.5 * z], [inset, top + 0.012, -z * (inset + wide)]);
-        mesh.along(0).slab(near, p([0.5, anchor, 0.5 * z], [-inset, top + 0.04, -z * inset]));
-    }
-    for x in [-1.0, 1.0] {
-        let near = p([0.5 * x, anchor, -0.5], [-x * (inset + wide), top + 0.012, inset + wide]);
-        mesh.along(2).slab(near, p([0.5 * x, anchor, 0.5], [-x * inset, top + 0.04, -inset - wide]));
-    }
-    mesh.along(0);
 }
 
 /// A keep: eight sides on a plinth, a crown with battlements, a band of light under the crown,
@@ -412,7 +401,14 @@ pub enum Lies {
     Floor,
     /// On a board of its own over it, turned to the eye.
     Board,
+    /// Round the shore of round ground, on the side the eye is on.
+    Rim,
+    /// Across the top of a low disc, turned to the eye.
+    Top,
 }
+
+/// How much of a circle a name written round a shore may take, as an angle.
+const ARC: f32 = 1.7;
 
 /// The part of a shape its name is written on: a rectangle between two of the shape's points.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -428,7 +424,7 @@ const fn face(low: P, high: P) -> Plate {
     Plate { low, high, lies: Lies::Face, upright: false }
 }
 
-const fn ground(low: P, high: P) -> Plate {
+const fn laid(low: P, high: P) -> Plate {
     Plate { low, high, lies: Lies::Floor, upright: false }
 }
 
@@ -436,7 +432,15 @@ const fn ground(low: P, high: P) -> Plate {
 /// above paint as plates.
 pub fn plate(shape: Shape, open: bool) -> Plate {
     let board = Plate { low: LOW, high: HIGH, lies: Lies::Board, upright: false };
+    let over = p([0.0, 0.5, 0.0], [0.0, 0.03, 0.0]);
     match (shape, open) {
+        (shape, true) if shape.ground() => Plate {
+            low: p([0.0, -0.5, 0.5 * (1.0 - 0.9 * Shape::SHORE)], [0.0, 0.53, 0.0]),
+            high: p([0.0, -0.5, 0.5 * (1.0 - 0.14 * Shape::SHORE)], [0.0, 0.53, 0.0]),
+            lies: Lies::Rim,
+            upright: false,
+        },
+        (shape, false) if shape.ground() => Plate { low: over, high: over, lies: Lies::Top, upright: false },
         (Shape::Rack, false) => face(p([-0.5, 0.5, 0.5], [0.1, -0.4, 0.014]), p([0.5, 0.5, 0.5], [-0.1, -0.08, 0.014])),
         (Shape::Rack, true) => {
             face(p([-0.5, 0.5, 0.5], [0.2, -0.375, 0.006]), p([0.5, 0.5, 0.5], [-0.085, -0.08, 0.006]))
@@ -445,14 +449,6 @@ pub fn plate(shape: Shape, open: bool) -> Plate {
             face(p([-0.5, -0.5, 0.5], [0.33, 0.19, 0.012]), p([0.5, 0.5, 0.5], [-0.2, -0.11, 0.012]))
         }
         (Shape::Unit, true) => face(p([-0.5, 0.5, 0.5], [0.27, -0.26, 0.0]), p([0.5, 0.5, 0.5], [-0.07, -0.05, 0.0])),
-        (Shape::Hall, false) => ground(p([-0.5, 0.5, 0.5], [1.2, 0.03, -3.3]), p([0.5, 0.5, 0.5], [-1.2, 0.03, -1.0])),
-        (Shape::Hall, true) => ground(p([-0.5, -0.5, 0.5], [1.2, 0.53, -3.3]), p([0.5, -0.5, 0.5], [-1.2, 0.53, -1.0])),
-        (Shape::Plot | Shape::Plaza, false) => {
-            ground(p([-0.5, 0.5, 0.5], [2.4, 0.03, -5.9]), p([0.5, 0.5, 0.5], [-2.4, 0.03, -1.9]))
-        }
-        (Shape::Plot | Shape::Plaza, true) => {
-            ground(p([-0.5, -0.5, 0.5], [1.2, 0.53, -5.2]), p([0.5, -0.5, 0.5], [-1.2, 0.53, -0.9]))
-        }
         (Shape::Crate, _) => face(p([-0.5, -0.5, 0.5], [0.33, 0.11, 0.006]), p([0.5, 0.5, 0.5], [-0.4, -0.11, 0.006])),
         (Shape::Clip, _) => face(p([-0.5, -0.5, 0.5], [0.13, 0.13, 0.008]), p([0.5, 0.5, 0.5], [-0.13, -0.13, 0.008])),
         (Shape::Card, _) => Plate {
@@ -462,7 +458,7 @@ pub fn plate(shape: Shape, open: bool) -> Plate {
         (Shape::Gate, _) => face(p([-0.5, 0.5, 0.5], [0.4, -0.4, 0.068]), p([0.5, 0.5, 0.5], [-0.12, -0.1, 0.068])),
         (Shape::Box, false) => face(p([-0.5, -0.5, 0.5], [0.1, 0.1, 0.0]), p([0.5, 0.5, 0.5], [-0.1, -0.38, 0.0])),
         (Shape::Box, true) | (_, true) => {
-            ground(p([-0.5, 0.5, 0.5], [1.2, 0.0, -5.4]), p([0.5, 0.5, 0.5], [-1.2, 0.0, -1.0]))
+            laid(p([-0.5, 0.5, 0.5], [1.2, 0.0, -5.4]), p([0.5, 0.5, 0.5], [-1.2, 0.0, -1.0]))
         }
         _ => board,
     }
@@ -507,7 +503,64 @@ impl Plate {
                 let middle = center + Vec3::Y * (size.y / 2.0 + tall * 0.66);
                 Board { corner: middle - right * wide / 2.0 - up * tall / 2.0, right, up, wide, tall }
             }
+            Lies::Rim => {
+                // The board touches the shore where it is nearest the eye; `bend` then seats the
+                // writing round the circle.
+                let toward = Vec3::new(eye.x - center.x, 0.0, eye.z - center.z).try_normalize().unwrap_or(Vec3::Z);
+                let along = Vec3::new(toward.z, 0.0, -toward.x);
+                let (reach, tall) = self.shore(size, unit);
+                let wide = (reach - tall / 2.0) * ARC;
+                let corner = center + Vec3::Y * low.y + toward * reach - along * wide / 2.0;
+                Board { corner, right: along, up: -toward, wide, tall }
+            }
+            Lies::Top => {
+                let along = Vec3::new(right.x, 0.0, right.z).try_normalize().unwrap_or(Vec3::X);
+                let away = Vec3::Y.cross(along);
+                let radius = size.x.min(size.z) / 2.0;
+                let (wide, tall) = (1.5 * radius, 0.56 * radius);
+                let corner = center + Vec3::Y * low.y - along * wide / 2.0 - away * tall / 2.0;
+                Board { corner, right: along, up: away, wide, tall }
+            }
         }
+    }
+
+    /// For a name round a shore: how far from the middle its outer edge is, and how deep it is.
+    fn shore(&self, size: Vec3, unit: f32) -> (f32, f32) {
+        let (low, high) = (self.low.place(size, unit), self.high.place(size, unit));
+        let scale = size.x.min(size.z) / size.z.max(1e-6);
+        ((high.z * scale).max(1e-4), (high.z - low.z) * scale)
+    }
+
+    /// How writing set on the board is bent, if the name lies round a shore.
+    pub fn bend(&self, center: Vec3, size: Vec3, unit: f32) -> Option<Bend> {
+        (self.lies == Lies::Rim).then(|| {
+            let (reach, _) = self.shore(size, unit);
+            Bend { middle: center + Vec3::Y * self.low.place(size, unit).y, reach }
+        })
+    }
+}
+
+/// A circle that writing is bent round: its middle, and how far out the foot of the writing is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bend {
+    pub middle: Vec3,
+    pub reach: f32,
+}
+
+impl Bend {
+    /// Seats a quad that was set on a flat board touching the circle: it keeps its distance
+    /// along the writing as a distance along the circle, and its height as a distance inward.
+    pub fn seat(&self, board: &Board, label: &mut Label) {
+        let from = Vec3::from(label.corner) - board.corner;
+        let (across, above) = (from.dot(board.right), from.dot(board.up));
+        let turn = (across + label.wide / 2.0 - board.wide / 2.0) / (self.reach - board.tall / 2.0);
+        let outward = -board.up;
+        let out = outward * turn.cos() + board.right * turn.sin();
+        let along = board.right * turn.cos() - outward * turn.sin();
+        let middle = self.middle + out * (self.reach - above - label.tall / 2.0);
+        label.corner = (middle - along * label.wide / 2.0 + out * label.tall / 2.0).into();
+        label.right = along.into();
+        label.up = (-out).into();
     }
 }
 
@@ -535,15 +588,69 @@ mod tests {
 
     #[test]
     fn a_name_on_a_floor_lies_flat_and_reads_from_the_eyes_side() {
-        let plate = plate(Shape::Hall, true);
-        let size = Vec3::new(30.0, 4.0, 24.0);
+        let plate = plate(Shape::Box, true);
+        let size = Vec3::new(30.0, 0.4, 24.0);
         let ahead = plate.board(Vec3::ZERO, size, 0.4, Vec3::new(0.0, 20.0, 40.0), Vec3::X, Vec3::Y);
         assert_eq!((ahead.right, ahead.up, ahead.facing()), (Vec3::X, Vec3::NEG_Z, Vec3::Y));
-        assert!((ahead.corner.y - (-2.0 + 0.53 * 0.4)).abs() < 1e-5, "just over the floor");
-        assert!(ahead.corner.z < 12.0 && ahead.at(0.0, ahead.tall).z > 12.0 - 3.6 * 0.4, "inside the apron");
+        assert!((ahead.corner.y - 0.2).abs() < 1e-5, "on the floor");
+        assert!(ahead.corner.z < 12.0 && ahead.at(0.0, ahead.tall).z > 12.0 - 5.5 * 0.4, "along its front");
         let behind = plate.board(Vec3::ZERO, size, 0.4, Vec3::new(0.0, 20.0, -40.0), Vec3::X, Vec3::Y);
         assert_eq!((behind.right, behind.up, behind.facing()), (Vec3::NEG_X, Vec3::Z, Vec3::Y));
         assert!((behind.middle() - ahead.middle()).length() < 1e-4, "the same place, turned round");
+    }
+
+    #[test]
+    fn the_name_of_round_ground_lies_round_its_shore_on_the_side_the_eye_is_on() {
+        let plate = plate(Shape::Isle, true);
+        assert_eq!(plate.lies, Lies::Rim);
+        let (center, size) = (Vec3::new(5.0, 3.0, -2.0), Vec3::new(40.0, 6.0, 40.0));
+        let bend = plate.bend(center, size, 0.5).unwrap();
+        assert!(bend.middle.distance(Vec3::new(5.0, 0.53 * 0.5, -2.0)) < 1e-5, "the writing lies just over the floor");
+        assert!(bend.reach < 20.0 && bend.reach > 20.0 * (1.0 - Shape::SHORE), "outside the mark, inside the rim");
+        for eye in [Vec3::new(5.0, 30.0, 80.0), Vec3::new(-90.0, 20.0, -2.0), Vec3::new(60.0, 10.0, -50.0)] {
+            let board = plate.board(center, size, 0.5, eye, Vec3::X, Vec3::Y);
+            let toward = Vec3::new(eye.x - center.x, 0.0, eye.z - center.z).normalize();
+            assert!((board.facing() - Vec3::Y).length() < 1e-5, "it lies flat");
+            assert!((board.up + toward).length() < 1e-5, "its letters stand away from the eye");
+            let out = board.at(board.wide / 2.0, 0.0) - bend.middle;
+            assert!((out - toward * bend.reach).length() < 1e-3, "it touches the shore where the eye is nearest");
+            assert!(board.tall < 20.0 * Shape::SHORE && board.wide < bend.reach * 2.0);
+            let mut letters = [0.0, 0.5, 1.0].map(|part| Label {
+                corner: board.at(part * (board.wide - 0.4), 0.1).into(),
+                wide: 0.4,
+                right: board.right.into(),
+                tall: 0.6,
+                up: board.up.into(),
+                ..Default::default()
+            });
+            letters.iter_mut().for_each(|letter| bend.seat(&board, letter));
+            for letter in &letters {
+                let foot = Vec3::from(letter.corner) + Vec3::from(letter.right) * 0.2 - bend.middle;
+                assert!((foot.length() - (bend.reach - 0.1)).abs() < 1e-3, "every letter keeps its distance in");
+                assert!((Vec3::from(letter.up) + foot.normalize()).length() < 1e-3, "and stands toward the middle");
+                assert!(Vec3::from(letter.right).cross(Vec3::from(letter.up)).distance(Vec3::Y) < 1e-4);
+            }
+            let (first, last) = (Vec3::from(letters[0].up), Vec3::from(letters[2].up));
+            let turned = first.dot(last).clamp(-1.0, 1.0).acos();
+            let wanted = (board.wide - 0.4) / (bend.reach - board.tall / 2.0);
+            assert!((turned - wanted).abs() < 1e-3, "the length of the writing is a length of the circle");
+            assert!((Vec3::from(letters[1].up) - board.up).length() < 1e-4, "the middle of it stays where it was");
+        }
+    }
+
+    #[test]
+    fn round_ground_that_is_shut_carries_its_name_across_its_top_turned_to_the_eye() {
+        let plate = plate(Shape::Plot, false);
+        assert_eq!(plate.lies, Lies::Top);
+        let (center, size) = (Vec3::new(3.0, 0.4, 7.0), Vec3::new(20.0, 0.8, 20.0));
+        assert!(plate.bend(center, size, 0.5).is_none());
+        let right = Vec3::new(0.6, 0.0, -0.8);
+        let board = plate.board(center, size, 0.5, Vec3::new(40.0, 30.0, 40.0), right, Vec3::Y);
+        assert_eq!((board.right, board.facing()), (right, Vec3::Y), "it reads level, whichever way the eye looks");
+        assert!((board.middle() - Vec3::new(3.0, 0.8 + 0.03 * 0.5, 7.0)).length() < 1e-4, "across its middle");
+        assert!(Vec3::new(board.wide, 0.0, board.tall).length() / 2.0 < 10.0, "and stays on the disc");
+        let tilted = plate.board(center, size, 0.5, Vec3::ZERO, Vec3::new(0.0, 0.6, 0.8), Vec3::Y);
+        assert_eq!(tilted.right, Vec3::Z, "a right that leans is laid flat");
     }
 
     #[test]
