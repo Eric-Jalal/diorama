@@ -21,7 +21,7 @@ says how it is drawn. Nothing else is new in what a source speaks:
 | Shape | Is | Used in the example for |
 |---|---|---|
 | `plot` | ground inside a low wall, ~~with a mat in front of the wall for its name~~ | a VPC, a subnet, an office |
-| | **Obsolete since 2026-12-21**: the ground is round, and its name is written round the shore outside the wall ([islands.md](islands.md), D35 to D37) | |
+| | **Obsolete since 2026-12-21**: the ground is round, and its name is written round the shore outside the wall ([islands.md](islands.md), D35 to D37) | **since 2026-12-21**: a subnet. A VPC and an office are a `dome` ([domes.md](domes.md), D50) |
 | `plaza` | open ground with a dashed edge (round since 2026-12-21) | the public internet |
 | `tower` | a keep with battlements | a bastion |
 | `gate` | two posts and a lintel | a NAT, a VPN gateway, a peering point, an ingress |
@@ -48,7 +48,8 @@ diorama --file my-estate.jsonl --kube my-context --inside net/dev/apps
 
 ## Decisions
 
-**D26, 2026-12-16. A network is ground, and what is in it stands on it.** The tree already
+**D26, 2026-12-16. A network is ground, and what is in it stands on it.** (Since 2026-12-21
+the ground of a VPC is under a shell: [domes.md](domes.md), D50. A subnet is still walled.) The tree already
 says what is inside what; a network needed only a shape. A plot's wall is low (~~3.6 units~~
 **obsolete since 2026-12-21**: 2.4 units over a ground half a unit thick, and round), so it
 marks a boundary without hiding what stands behind it, and a

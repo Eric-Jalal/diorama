@@ -13,6 +13,7 @@ the commit they were written against.
 | Networks: separate worlds side by side, what connects them, and the link that strays | [networks.md](networks.md) |
 | Islands: round ground, its shore and its name, and packing | [islands.md](islands.md) |
 | Workloads: a cluster set out by what its pods do | [workloads.md](workloads.md) |
+| Domes: a network as a shell one sees through, and how what one sees through is drawn | [domes.md](domes.md) |
 
 ## Change log
 
@@ -29,3 +30,6 @@ the commit they were written against.
 - 2026-12-21: [workloads.md](workloads.md) written with the layout by workload (decisions D43 to D49).
   Marked in place: the layout by node in [shapes.md](shapes.md) and the examples of names in
   [names.md](names.md) now hold with `--by node`.
+- 2026-12-21: [domes.md](domes.md) written with the dome and the pass for what one sees through
+  (decisions D50 to D55). Marked in place: the walled plot as the shape of a VPC in
+  [networks.md](networks.md), and the order of the passes in [light.md](light.md).

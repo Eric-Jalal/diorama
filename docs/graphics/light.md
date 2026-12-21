@@ -13,6 +13,7 @@ A frame is loaded once and then drawn once for each eye.
 |---|---|---|---|
 | Shadow | once a frame, in [`Renderer::load`](https://github.com/Eric-Jalal/diorama/blob/60e7760f842ce5b48913146ae703545b854716ae/crates/render/src/renderer.rs#L317) | a 4096 × 4096 depth map | every solid that does not float, seen from the key light |
 | Scene | each eye, in [`Renderer::draw`](https://github.com/Eric-Jalal/diorama/blob/60e7760f842ce5b48913146ae703545b854716ae/crates/render/src/renderer.rs#L383) | 16-bit float colour, 4 samples a pixel, and depth | the ground and sky, the solids, the lines |
+| | | | **since 2026-12-21**: the ground and sky, the solids, the far side of every shell, the names, the lines, the near side of every shell ([domes.md](domes.md), D53) |
 | Shade | each eye | 8-bit, half size | ambient occlusion from the scene's depth, then softened in two passes that respect depth |
 | Glare | each eye | up to 6 smaller float layers | what is brighter than paper white, shrunk and spread back up |
 | Finish | each eye | the picture it was handed | scene × shade + glare, a vignette, the tone curve, a grain of dither; then the HUD on top |
