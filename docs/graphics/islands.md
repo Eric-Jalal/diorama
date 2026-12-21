@@ -102,9 +102,11 @@ unit times what the shape asks for: 1 for a hall, ~~2.5~~ 1.5 for an island (cha
 
 ## What was not measured
 
-2026-12-21: frame times were taken (12.0 ms a frame for the estate at 2880 by 1800) while
+~~2026-12-21: frame times were taken (12.0 ms a frame for the estate at 2880 by 1800) while
 another program held eight processor cores, so they cannot be set beside the 7.4 ms of
-2026-12-16. To be measured again on a quiet machine.
+2026-12-16. To be measured again on a quiet machine.~~ **Measured again 2026-12-21, 20:56**,
+with less else running: 9.5 ms for the estate, with everything added since. The table is in
+[domes.md](domes.md).
 
 ## Open
 

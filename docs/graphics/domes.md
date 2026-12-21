@@ -73,6 +73,20 @@ shell of an open dome to what is inside. A dome that is shut, because it is smal
 screen, keeps its shell and its whole height, with its name across its floor; other ground
 that is shut is a low disc ([islands.md](islands.md), D39).
 
+## What was measured
+
+2026-12-21, 20:56, MacBook Pro M2 Pro, release build, `--bench 200 --size 2880x1800`, with
+domes, signs and the layout by workload. Other programs were running (a load average of 4), so
+these are upper bounds:
+
+| Scene | A frame | A second |
+|---|---|---|
+| the estate from the home view, 124 solids drawn | 9.5 ms | 105 |
+| the two domes from near, 207 solids drawn | 9.7 ms | 103 |
+| the plain cluster by workload, 152 solids drawn | 7.8 ms | 129 |
+
+On 2026-12-16 the estate from the home view took 7.4 ms with 97 solids, on an idle machine.
+
 ## Tests
 
 - In `crates/render/src/mesh.rs`: half a ball of nearly equal triangles ends in a clean rim
@@ -100,4 +114,5 @@ that is shut is a low disc ([islands.md](islands.md), D39).
   a gateway stands.
 - 2026-12-21: two shells that overlap on the screen are blended in the order their domes
   are drawn, not by distance.
-- 2026-12-21: frame times with domes were not measured on a quiet machine.
+- ~~2026-12-21: frame times with domes were not measured on a quiet machine.~~ **Measured
+  2026-12-21, 20:56**, see below; the machine was not idle.
