@@ -191,3 +191,24 @@ fn there_is_a_shape_for_what_a_thing_does() {
     assert!(round.iter().all(|shape| shape.round()), "what stands on a round foot is set out by its widest side");
     assert!(!Shape::Server.round() && !Shape::Sheet.round() && !Shape::Belt.round());
 }
+
+#[test]
+fn a_kind_may_say_what_is_written_on_its_things() {
+    let mut world = World::new();
+    world.apply_all([
+        line(r#"{"op":"kind","name":"AWS::S3::Bucket","label":"s3 bucket","shape":"bucket"}"#),
+        line(r#"{"op":"kind","name":"host","shape":"server"}"#),
+        line(r#"{"op":"put","key":"a/uploads","kind":"AWS::S3::Bucket","name":"uploads"}"#),
+        line(r#"{"op":"put","key":"a/build","kind":"host","name":"build-01"}"#),
+    ]);
+    assert_eq!(world.kind("AWS::S3::Bucket").label.as_deref(), Some("s3 bucket"));
+    assert_eq!(world.title("AWS::S3::Bucket"), "s3 bucket", "the label is what is written");
+    assert_eq!(world.title("host"), "host", "a kind without one is written by its name");
+    assert_eq!(world.title("never defined"), "never defined", "and so is a kind nobody defined");
+    let found: Vec<&str> = world.search("s3 bucket", 5).iter().map(|entity| entity.key.as_str()).collect();
+    assert_eq!(found, ["a/uploads"], "a thing is found by what is written on it");
+    let plain = serde_json::to_string(&Delta::Kind(Kind::new("host"))).unwrap();
+    assert!(!plain.contains("label"), "a kind with no label says nothing of one: {plain}");
+    let labelled = serde_json::to_string(&Delta::Kind(Kind::new("x").label("a thing"))).unwrap();
+    assert!(labelled.contains(r#""label":"a thing""#), "{labelled}");
+}
