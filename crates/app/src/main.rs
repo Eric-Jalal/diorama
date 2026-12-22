@@ -7,6 +7,7 @@ mod shot;
 mod stage;
 mod window;
 
+use diorama_catalog::{Legend, Provider};
 use diorama_feed::{Fixed, Lines, Pipe};
 use diorama_kube::{By, Cluster, Options, Sim};
 use diorama_model::{Delta, Source, World};
@@ -43,6 +44,9 @@ diorama: a cluster mapped into space
                                set, daemon set or job a rack of its pods, the nodes standing apart;
                                by node, each node is a rack of the pods that run on it
 
+  --legend PROVIDER            every kind of thing a provider has, each drawn as what it is for and
+                               standing with its family: kubernetes, argo, aws or gcp
+
   --file FILE.jsonl            a world written down as lines of JSON; read again whenever the file changes
   --feed COMMAND               a program that writes such lines as its world changes, and may be asked for details
                                both may be given more than once, and beside --kube
@@ -76,6 +80,7 @@ struct Plan {
     namespace: Option<String>,
     inside: Option<String>,
     by: By,
+    legend: Option<Provider>,
     plain: bool,
     dump: Option<f32>,
     shot: Option<Shot>,
@@ -83,6 +88,9 @@ struct Plan {
 
 impl Plan {
     fn sources(&self) -> Vec<Box<dyn Source>> {
+        if let Some(provider) = self.legend {
+            return vec![Box::new(Legend(provider))];
+        }
         let given = !(self.clusters.is_empty() && self.files.is_empty() && self.feeds.is_empty());
         if !given && self.plain {
             return vec![Box::new(Sim::new("demo", self.nodes, self.seed).warmed(self.warm).by(self.by))];
@@ -156,6 +164,7 @@ fn plan(mut words: impl Iterator<Item = String>) -> Result<Option<Plan>, String>
         namespace: None,
         inside: None,
         by: By::default(),
+        legend: None,
         plain: false,
         dump: None,
         shot: None,
@@ -179,6 +188,10 @@ fn plan(mut words: impl Iterator<Item = String>) -> Result<Option<Plan>, String>
                     Some("node") => By::Node,
                     _ => return Err("--by is workload or node".into()),
                 }
+            }
+            "--legend" => {
+                let provider = words.next().as_deref().and_then(Provider::named);
+                plan.legend = Some(provider.ok_or("--legend is kubernetes, argo, aws or gcp")?);
             }
             "--plain" => plan.plain = true,
             "--dump" => plan.dump = Some(number(&word, words.next())?),

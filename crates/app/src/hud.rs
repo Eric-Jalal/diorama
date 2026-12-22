@@ -200,7 +200,7 @@ impl Hud {
                 painter.rect(zone, 6.0 * unit, ink(0xFFFFFF, 0.07));
             }
             let home = stage.world.parent(&entity.key).map_or(String::new(), |parent| format!(" · {}", parent.label()));
-            let aside = fit(&format!("{}{home}", entity.kind), 22);
+            let aside = fit(&format!("{}{home}", stage.world.title(&entity.kind).to_lowercase()), 22);
             painter.text(x, y, "●", 1.0, dot(entity.status));
             painter.text(
                 x + 2.0 * painter.font.advance,
@@ -219,13 +219,14 @@ impl Hud {
         let Some(entity) = stage.world.get(key) else {
             return Vec::new();
         };
-        let mut rows = vec![Row::Kind(entity.kind.to_uppercase())];
+        let mut rows = vec![Row::Kind(stage.world.title(&entity.kind).to_uppercase())];
         rows.extend(wrap(entity.label(), (columns as f32 / 1.3) as usize).into_iter().map(Row::Name));
         let load = entity.load.map_or(String::new(), |load| format!("   load {:.0}%", load * 100.0));
         rows.push(Row::State(entity.status, format!("{}{load}", entity.status.word())));
 
         let link = |other: &diorama_model::Entity, lead: &str| {
-            Row::Link(format!("{lead}{}", other.label()), other.kind.clone(), other.key.clone(), other.status)
+            let kind = stage.world.title(&other.kind).to_lowercase();
+            Row::Link(format!("{lead}{}", other.label()), kind, other.key.clone(), other.status)
         };
         let above: Vec<Row> = stage.world.ancestors(key).map(|parent| link(parent, "")).collect();
         if !above.is_empty() {

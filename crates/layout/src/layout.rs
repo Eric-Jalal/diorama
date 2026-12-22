@@ -220,7 +220,7 @@ impl Layout {
         self.items.push(Item {
             key: entity.key.clone(),
             label: entity.label().to_string(),
-            kind: entity.kind.clone(),
+            kind: world.title(&entity.kind).to_string(),
             parent,
             children: Vec::new(),
             depth,

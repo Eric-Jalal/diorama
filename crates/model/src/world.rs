@@ -52,6 +52,12 @@ impl World {
         self.kinds.get(name).unwrap_or(&FALLBACK)
     }
 
+    /// What is written on a thing of the kind called `name`: the kind's label, or its name where
+    /// it has none or nobody defined it.
+    pub fn title<'a>(&'a self, name: &'a str) -> &'a str {
+        self.kinds.get(name).and_then(|kind| kind.label.as_deref()).unwrap_or(name)
+    }
+
     pub fn kinds(&self) -> impl Iterator<Item = &Kind> {
         self.kinds.values()
     }
@@ -97,7 +103,10 @@ impl World {
         let mut found: Vec<(u8, usize, &Entity)> = self
             .entities
             .values()
-            .filter_map(|entity| Some((rank(entity, &query, &words)?, self.ancestors(&entity.key).count(), entity)))
+            .filter_map(|entity| {
+                let found = rank(entity, self.title(&entity.kind), &query, &words)?;
+                Some((found, self.ancestors(&entity.key).count(), entity))
+            })
             .collect();
         found.sort_by(|a, b| (a.0, a.1, a.2.name.len(), &a.2.key).cmp(&(b.0, b.1, b.2.name.len(), &b.2.key)));
         found.into_iter().take(limit).map(|(_, _, entity)| entity).collect()
@@ -194,7 +203,7 @@ impl World {
     }
 }
 
-fn rank(entity: &Entity, query: &str, words: &[&str]) -> Option<u8> {
+fn rank(entity: &Entity, title: &str, query: &str, words: &[&str]) -> Option<u8> {
     let name = entity.name.to_lowercase();
     if name.starts_with(query) {
         return Some(0);
@@ -202,7 +211,7 @@ fn rank(entity: &Entity, query: &str, words: &[&str]) -> Option<u8> {
     if name.contains(query) {
         return Some(1);
     }
-    let mut text = format!("{name} {} {}", entity.kind, entity.key).to_lowercase();
+    let mut text = format!("{name} {} {title} {}", entity.kind, entity.key).to_lowercase();
     for value in entity.attrs.values() {
         text.push(' ');
         text.push_str(&value.to_lowercase());
