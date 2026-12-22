@@ -17,8 +17,9 @@ floor of the hall, `SERVICE cart` on a board under a hub.
 A name is left out when its letters would be too small to read. That is the only rule that
 hides one: there is no budget of names and no test for crowding, because a name lies on its own
 thing and cannot run into another. (Since 2026-12-21 ground that is too far to carry its name has a
-sign instead: see Signs below, D56 to D58. Signs are the one kind of name that is tested for
-crowding.)
+sign instead: see Signs below, D56 to D58. ~~Signs are the one kind of name that is tested for
+crowding.~~ **Obsolete since 2026-12-22:** a name that hangs in the air over its thing is tested
+too, see Names in the air below, D60 to D62.)
 
 ## Decisions
 
@@ -39,7 +40,7 @@ ways ([`Lies`](https://github.com/Eric-Jalal/diorama/blob/3d56a58aa7b2d845486074
 | on the floor, along the front | ~~hall,~~ the floor of a plain open thing | turned to read from that side |
 | **since 2026-12-21**: round the shore | open round ground: hall, plot, plaza, isle | the name is on whichever side the eye is on ([islands.md](islands.md), D37) |
 | **since 2026-12-21**: across the top | round ground that is shut | level with the eye's right, from any side (D39) |
-| on a board of its own, under it | hub, sphere, cylinder, octahedron, hexagon | the board always faces the eye |
+| on a board of its own, under it | hub, sphere, cylinder, octahedron, hexagon | the board always faces the eye; **since 2026-12-22** no larger on the screen than a sign, and only where no other name lies (D60, D61) |
 
 [`Plate::board`](https://github.com/Eric-Jalal/diorama/blob/3d56a58aa7b2d845486074f43ccc1d23c4fc6264/crates/render/src/shapes.rs#L338) turns a plate into a board to write on
 for a thing of a given size seen from a given side.
@@ -130,6 +131,58 @@ headset. But it is drawn over things that are nearer, which two eyes will see as
 - 2026-12-21: on a headset a sign would be drawn over nearer things.
 - 2026-12-21: signs are set afresh every frame; one whose place is taken as the eye moves
   jumps to the far shore.
+
+## Names in the air (2026-12-22)
+
+![A cluster from near: the names of its services hang over their hubs, none over another](../shots/30-names-aloft.png)
+
+A hub, a drum, a tower, a globe and every other thing with no flat face of its own carries its
+name on a board that hangs over it and faces the eye (D19). Two things were wrong with such
+boards. A board is a thing in the world, as wide as its thing is broad, so from near it grew
+until it covered what stood behind it: the name of a queue in front hid an island. And
+nothing kept two of them apart: seen along a row, the names of the things in the row lay one
+over the other, and none could be read.
+
+**D60, 2026-12-22. A name in the air is never larger than one reads at ease.**
+([`ALOFT`](https://github.com/Eric-Jalal/diorama/blob/ed6b1a6e41bb28d4a512bab072cbc29792dfbfe2/crates/app/src/stage.rs#L44), [`names`](https://github.com/Eric-Jalal/diorama/blob/ed6b1a6e41bb28d4a512bab072cbc29792dfbfe2/crates/app/src/stage.rs#L322)) Its letters are at most 13
+pixels high (times the scale of the screen), the height of a sign's (D56). From further off the
+board is its size in the world, shrinks with distance, and is left out under 7 pixels as
+every name is (D23). From nearer the board is made smaller where it hangs, about the middle
+of its lower edge, so it stays just over its thing and the thing grows under it. A name
+written on a thing's own face is not held back: it is part of the thing.
+
+**D61, 2026-12-22. A name in the air is written only where nothing else is written.**
+([`aloft`](https://github.com/Eric-Jalal/diorama/blob/ed6b1a6e41bb28d4a512bab072cbc29792dfbfe2/crates/app/src/stage.rs#L398), [`room`](https://github.com/Eric-Jalal/diorama/blob/ed6b1a6e41bb28d4a512bab072cbc29792dfbfe2/crates/app/src/lettering.rs#L107), [`overlap`](https://github.com/Eric-Jalal/diorama/blob/ed6b1a6e41bb28d4a512bab072cbc29792dfbfe2/crates/app/src/stage.rs#L100)) The signs are set first,
+as before; each takes its area of the screen. Then the names in the air, each taking the
+area of the plate behind its letters with two pixels round it, in this order
+([`rank`](https://github.com/Eric-Jalal/diorama/blob/ed6b1a6e41bb28d4a512bab072cbc29792dfbfe2/crates/app/src/stage.rs#L406)): what is chosen or pointed at; what is unwell, the worst first; the rest from
+the nearest to the eye to the furthest. So where two would cross, the one that is in trouble
+is the one that stays, and after it the one in front.
+
+**D62, 2026-12-22. A name whose place is taken is lifted clear, or left out.**
+([`lifted`](https://github.com/Eric-Jalal/diorama/blob/ed6b1a6e41bb28d4a512bab072cbc29792dfbfe2/crates/app/src/stage.rs#L430)) It is raised until its lower edge is over whatever lies where it
+would hang, and written there if that is no further from its thing than a line and a half of
+its own; otherwise it is not written. The thing still says what it is by its shape, and one
+reads its name by moving nearer or pointing at it: what is chosen or pointed at is always
+named, whatever lies there. Leaving a name out was chosen over making it smaller (it would
+be unreadable) and over moving it far (it would no longer say which thing it names).
+
+### Tests
+
+- In `crates/app/src/stage.rs`: seven things on one island, seen from above, along the
+  ground and from a corner: no two names lie over each other, and from above all seven are
+  written. One thing seen from far, near and nearer: its name is smaller from far and the
+  same size on the screen from near and nearer. Three things hovering one over the other,
+  seen from above: two names are written, one lifted clear of the other; the unwell one is
+  among them though it is the furthest, and so is one that is pointed at.
+
+### Open
+
+- 2026-12-22: a name that is left out comes back as the eye moves; it appears and goes at
+  once, without fading.
+- 2026-12-22: only signs and names in the air take room. A name in the air can still hang in
+  front of a name written on the face of a thing behind it, and a sign can lie over either.
+- 2026-12-22: a name hidden behind a thing in front of it still takes its room.
 
 ## What was measured
 

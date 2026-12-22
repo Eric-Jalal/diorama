@@ -75,8 +75,17 @@ pub struct Inks {
     pub bare: bool,
 }
 
-/// Writes a kind on a chip and a name beside or under it.
-pub fn letter(frame: &mut Frame, script: &Script, board: &Board, kind: &str, name: &str, inks: &Inks) {
+/// A kind and a name as they are set on a board: how large, and where.
+struct Block {
+    set: Lettering,
+    chip: [f32; 2],
+    wide: f32,
+    tall: f32,
+    left: f32,
+    low: f32,
+}
+
+fn block(script: &Script, board: &Board, kind: &str, name: &str, inks: &Inks) -> Block {
     let set = lettering(script, board.wide, board.tall, kind, name, inks.most);
     let (em, small) = (set.em, set.em * SMALL);
     let chip = [small * (script.width(kind) + 2.0 * PAD), small * 1.3];
@@ -87,9 +96,27 @@ pub fn letter(frame: &mut Frame, script: &Script, board: &Board, kind: &str, nam
         true => (chip[0].max(long), capital * em + 0.32 * em + chip[1]),
     };
     let left = if inks.centred { (board.wide - wide) / 2.0 } else { 0.0 };
-    let low = (board.tall - tall) / 2.0;
+    Block { set, chip, wide, tall, left, low: (board.tall - tall) / 2.0 }
+}
+
+/// How far the backing of writing reaches beyond it, in ems of the name.
+const MARGIN: f32 = 0.45;
+
+/// The room a kind and a name take on a board, with the margin of the plate behind them: from
+/// the board's corner to the right and up, then how wide and how tall.
+pub fn room(script: &Script, board: &Board, kind: &str, name: &str, inks: &Inks) -> [f32; 4] {
+    let block = block(script, board, kind, name, inks);
+    let margin = MARGIN * block.set.em;
+    [block.left - margin, block.low - margin, block.wide + 2.0 * margin, block.tall + 2.0 * margin]
+}
+
+/// Writes a kind on a chip and a name beside or under it.
+pub fn letter(frame: &mut Frame, script: &Script, board: &Board, kind: &str, name: &str, inks: &Inks) {
+    let Block { set, chip, wide, tall, left, low } = block(script, board, kind, name, inks);
+    let (em, small) = (set.em, set.em * SMALL);
+    let capital = script.capital;
     if let Some(color) = inks.backing {
-        let margin = 0.45 * em;
+        let margin = MARGIN * em;
         let area = [left - margin, low - margin, wide + 2.0 * margin, tall + 2.0 * margin];
         frame.plate(board, area, 0.5 * em, color);
     }

@@ -1,4 +1,4 @@
-use crate::lettering::{Inks, letter, line, most};
+use crate::lettering::{Inks, letter, line, most, room};
 use diorama_layout::{Item, Layout, Lod, Scene};
 use diorama_model::{Arrange, Key, Line as Drawn, Shape, Status, World};
 use diorama_render::{Board, Frame, Lies, Line, Painter, Script, Solid, hex, hung, linear, plate};
@@ -29,6 +29,19 @@ struct Wanted {
     across: f32,
     alpha: f32,
 }
+
+/// A name that hangs in the air over its thing, to be written if there is room for it.
+struct Aloft {
+    item: usize,
+    board: Board,
+    inks: Inks,
+    /// How far from the eye it hangs.
+    far: f32,
+}
+
+/// How large the letters of a name that hangs in the air may be on the screen, in pixels at
+/// scale one: as large as a sign's. Nearer than that, the name keeps its size and the thing grows.
+const ALOFT: f32 = 13.0;
 
 #[derive(Clone, Copy)]
 pub struct Shown {
@@ -81,6 +94,11 @@ pub fn tint(status: Status) -> Option<[f32; 3]> {
         Status::Progressing => Some(hex(0x4DA3FF)),
         Status::Unknown | Status::Done | Status::Ok => None,
     }
+}
+
+/// Whether two areas of the screen, each given by its low and its high corner, lie over each other.
+fn overlap(one: &[f32; 4], other: &[f32; 4]) -> bool {
+    one[0] < other[2] && other[0] < one[2] && one[1] < other[3] && other[1] < one[3]
 }
 
 fn faded(color: [f32; 3], alpha: f32) -> [f32; 4] {
@@ -286,18 +304,27 @@ impl Stage {
     /// it. A name whose letters would be too small to read is left out: one is too far away.
     fn names(&self, frame: &mut Frame, script: &Script, sight: &Sight) {
         let (least, full) = (7.0 * sight.scale, 10.0 * sight.scale);
-        let (mut wanted, mut written_on) = (Vec::new(), Vec::new());
+        let (mut wanted, mut written_on, mut aloft) = (Vec::new(), Vec::new(), Vec::new());
         for shown in &self.shown {
             let item = self.layout.item(shown.item);
             let (center, size, unit) = Stage::drawn(item, shown);
             let plate = plate(item.shape, shown.open);
-            let board = plate.board(center, size, unit, sight.eye, sight.right, sight.up);
+            let floats = plate.lies == Lies::Board;
+            let mut board = plate.board(center, size, unit, sight.eye, sight.right, sight.up);
             let away = board.middle() - sight.eye;
             let distance = away.length().max(1e-4);
             let facing = board.facing().dot(-away / distance);
             let alone = plate.lies != Lies::Face;
             let most = most(alone, board.wide, board.tall);
-            let letters = most * board.tall * sight.focal / distance;
+            let mut letters = most * board.tall * sight.focal / distance;
+            // A name in the air is never larger than one can read at ease: from nearer, the
+            // board is made smaller where it hangs, so that it does not cover what is behind.
+            if floats && letters > ALOFT * sight.scale {
+                let (foot, by) = (board.at(board.wide / 2.0, 0.0), ALOFT * sight.scale / letters);
+                let (wide, tall) = (board.wide * by, board.tall * by);
+                board = Board { corner: foot - board.right * wide / 2.0, wide, tall, ..board };
+                letters = ALOFT * sight.scale;
+            }
             let clear = |low: f32, high: f32, value: f32| ((value - low) / (high - low)).clamp(0.0, 1.0);
             // The name of ground is written on it once its letters are as large as a sign's;
             // until then a sign stands for it, so that the one gives way to the other.
@@ -333,7 +360,6 @@ impl Stage {
             let bright = 0.5 / body.iter().copied().fold(0.08, f32::max);
             let chip =
                 if self.marked(item).0 { hex(0xDDFD02) } else { body.map(|part| (part * bright.max(1.0)).min(1.0)) };
-            let floats = plate.lies == Lies::Board;
             let bend = plate.bend(center, size, unit);
             let inks = Inks {
                 name: [0.93, 0.95, 0.97, alpha],
@@ -349,13 +375,78 @@ impl Stage {
                 Some(_) => Inks { chip: faded(chip.map(|part| part * 0.45 + 0.5), 0.8 * alpha), ..inks },
                 None => inks,
             };
+            if floats {
+                aloft.push(Aloft { item: shown.item, board, inks, far: distance });
+                continue;
+            }
             let written = frame.labels.len();
             letter(frame, script, &board, &item.kind.to_uppercase(), &item.label, &inks);
             if let Some(bend) = bend {
                 frame.labels[written..].iter_mut().for_each(|label| bend.seat(&board, label));
             }
         }
-        self.signs(frame, script, sight, wanted, written_on);
+        let taken = self.signs(frame, script, sight, wanted, written_on);
+        self.aloft(frame, script, sight, aloft, taken);
+    }
+
+    /// Writes the names that hang in the air, each only where no sign and no other such name
+    /// lies on the screen. What is chosen or pointed at comes first, then what is unwell, the
+    /// worst first, then the rest from the nearest to the furthest. A name whose place is taken
+    /// is lifted clear of what lies there, and left out if that would take it further from its
+    /// thing than a line and a half: one moves nearer, or points at the thing, to read it. What
+    /// is chosen or pointed at is always named.
+    fn aloft(
+        &self,
+        frame: &mut Frame,
+        script: &Script,
+        sight: &Sight,
+        mut aloft: Vec<Aloft>,
+        mut taken: Vec<[f32; 4]>,
+    ) {
+        let rank = |name: &Aloft| {
+            let item = self.layout.item(name.item);
+            let (chosen, pointed) = self.marked(item);
+            let unwell = if item.status.severity() >= Status::Warn.severity() { item.status.severity() } else { 0 };
+            (!(chosen || pointed), u8::MAX - unwell)
+        };
+        aloft.sort_by(|one, other| rank(one).cmp(&rank(other)).then(one.far.total_cmp(&other.far)));
+        for name in aloft {
+            let item = self.layout.item(name.item);
+            let kind = item.kind.to_uppercase();
+            let room = room(script, &name.board, &kind, &item.label, &name.inks);
+            let depth = (name.board.middle() - sight.eye).dot(sight.up.cross(sight.right)).max(1e-3);
+            // The name where it hangs, or `lifted` pixels higher, and the area it takes on the screen.
+            let place = |lifted: f32| {
+                let corner = name.board.corner + name.board.up * lifted * depth / sight.focal;
+                let board = Board { corner, ..name.board };
+                let low = sight.pixel(board.at(room[0], room[1]))?;
+                let high = sight.pixel(board.at(room[0] + room[2], room[1] + room[3]))?;
+                let gap = 2.0 * sight.scale;
+                let (left, right) = (low[0].min(high[0]) - gap, low[0].max(high[0]) + gap);
+                Some((board, [left, low[1].min(high[1]) - gap, right, low[1].max(high[1]) + gap]))
+            };
+            // It is lifted clear of what lies where it would hang, but never further from its
+            // thing than a line and a half of its own.
+            let mut lifted = 0.0;
+            let mut found = None;
+            while let Some((board, area)) = place(lifted) {
+                let highest = taken.iter().filter(|other| overlap(&area, other)).map(|other| other[3]).reduce(f32::max);
+                let Some(highest) = highest else {
+                    found = Some((board, area));
+                    break;
+                };
+                lifted += highest - area[1] + 1.0;
+                if lifted > 1.5 * (area[3] - area[1]) {
+                    break;
+                }
+            }
+            let forced = !rank(&name).0;
+            let Some((board, area)) = found.or_else(|| place(0.0).filter(|_| forced)) else {
+                continue;
+            };
+            taken.push(area);
+            letter(frame, script, &board, &kind, &item.label, &name.inks);
+        }
     }
 
     /// A name one can read for ground whose own is too small: its kind and its name on a board
@@ -370,7 +461,7 @@ impl Stage {
         sight: &Sight,
         mut wanted: Vec<Wanted>,
         mut taken: Vec<[f32; 4]>,
-    ) {
+    ) -> Vec<[f32; 4]> {
         const MOST: f32 = 0.72;
         wanted.sort_by(|one, other| other.across.total_cmp(&one.across));
         let ahead = sight.up.cross(sight.right);
@@ -394,10 +485,7 @@ impl Stage {
                 let [x, y] = sight.pixel(board.middle())?;
                 let half = [(long / 2.0 + 0.9) * letters, (0.5 / MOST + 0.3) * letters];
                 let area = [x - half[0], y - half[1], x + half[0], y + half[1]];
-                let over = |other: &[f32; 4]| {
-                    area[0] < other[2] && other[0] < area[2] && area[1] < other[3] && other[1] < area[3]
-                };
-                (!taken.iter().any(over)).then_some((board, area))
+                (!taken.iter().any(|other| overlap(&area, other))).then_some((board, area))
             });
             let Some((board, area)) = hung else {
                 continue;
@@ -419,6 +507,7 @@ impl Stage {
             let drawn: Vec<_> = frame.labels.drain(written..).collect();
             frame.signs.extend(drawn);
         }
+        taken
     }
 
     /// Corner brackets around what is chosen and, fainter, around what is pointed at.
@@ -675,10 +764,14 @@ mod tests {
 
     /// What is drawn for an eye that looks at a place from a way off, on a screen where a thing
     /// one unit long at one unit's distance covers a thousand pixels.
-    fn seen(stage: &mut Stage, eye: Vec3, target: Vec3) -> Frame {
+    fn sight(eye: Vec3, target: Vec3) -> Sight {
         let ahead = (target - eye).normalize();
         let right = ahead.cross(Vec3::Y).normalize();
-        let sight = Sight { eye, right, up: right.cross(ahead), focal: 1000.0, scale: 1.0 };
+        Sight { eye, right, up: right.cross(ahead), focal: 1000.0, scale: 1.0 }
+    }
+
+    fn seen(stage: &mut Stage, eye: Vec3, target: Vec3) -> Frame {
+        let sight = sight(eye, target);
         (0..90).for_each(|_| stage.update(0.1, eye));
         let mut frame = Frame::default();
         let mut painter = Painter::new(Atlas::build(13.0).font);
@@ -760,5 +853,118 @@ mod tests {
         let (near, far) = (tall(16.0), tall(30.0));
         assert!((near - far).abs() < 0.5, "a sign is as tall on the screen from near and from far: {near} and {far}");
         assert!(near > 20.0, "tall enough to read: {near} pixels");
+    }
+
+    /// An island with things on it whose names hang in the air: `hovering` of them one over the
+    /// other above its middle, and `standing` on its ground.
+    fn hubs(hovering: &[(&str, Status)], standing: usize) -> Stage {
+        let mut stage = Stage::new();
+        stage.world.apply(Delta::Kind(
+            Kind::new("island").shape(Shape::Isle).arrange(Arrange::Pack).size(6.0, 0.4, 6.0).open_at(1e-4),
+        ));
+        stage.world.apply(Delta::Kind(Kind::new("hub").shape(Shape::Hub).size(1.5, 0.55, 1.5)));
+        stage.world.apply(Delta::Put(Entity::new("isle", "island")));
+        for (plane, (name, status)) in hovering.iter().enumerate() {
+            let kind = format!("hub{plane}");
+            stage
+                .world
+                .apply(Delta::Kind(Kind::new(&kind).shape(Shape::Hub).size(1.5, 0.55, 1.5).plane(plane as u8 + 1)));
+            let mut hub = Entity::new(format!("isle/{name}"), kind).inside("isle").named(*name);
+            hub.status = *status;
+            stage.world.apply(Delta::Put(hub));
+        }
+        for hub in 0..standing {
+            stage.world.apply(Delta::Put(Entity::new(format!("isle/s{hub}"), "hub").inside("isle").named("s")));
+        }
+        stage
+    }
+
+    /// Where the dark plates behind names lie on the screen, each by its low and high corner.
+    fn backings(frame: &Frame, sight: &Sight) -> Vec<[f32; 4]> {
+        let dark = |label: &&diorama_render::Label| label.round >= 0.0 && label.color[0] < 0.02 && label.color[3] > 0.0;
+        let area = |label: &diorama_render::Label| {
+            let corner = Vec3::from(label.corner);
+            let far = corner + Vec3::from(label.right) * label.wide + Vec3::from(label.up) * label.tall;
+            let (low, high) = (sight.pixel(corner).unwrap(), sight.pixel(far).unwrap());
+            [low[0].min(high[0]), low[1].min(high[1]), low[0].max(high[0]), low[1].max(high[1])]
+        };
+        frame.labels.iter().filter(dark).map(area).collect()
+    }
+
+    #[test]
+    fn names_in_the_air_do_not_lie_over_each_other() {
+        let mut stage = hubs(&[], 7);
+        stage.update(1.0, Vec3::new(0.0, 500.0, 500.0));
+        let (middle, reach) = stage.place("isle").unwrap();
+        for (toward, least) in
+            [(Vec3::new(0.0, 1.0, 0.02), 7), (Vec3::new(0.0, 0.12, 1.0), 2), (Vec3::new(1.0, 0.3, 0.4), 2)]
+        {
+            let eye = middle + toward.normalize() * reach * 2.4;
+            let frame = seen(&mut stage, eye, middle);
+            let names = backings(&frame, &sight(eye, middle));
+            assert!(names.len() >= least && names.len() <= 7, "{} names from {toward}", names.len());
+            for (at, one) in names.iter().enumerate() {
+                for other in &names[at + 1..] {
+                    assert!(!overlap(one, other), "two names lie over each other from {toward}: {one:?} {other:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_in_the_air_stops_growing_once_it_can_be_read_at_ease() {
+        let mut stage = hubs(&[], 1);
+        stage.update(1.0, Vec3::new(0.0, 500.0, 500.0));
+        let (hub, _) = stage.place("isle/s0").unwrap();
+        let tall = |stage: &mut Stage, far: f32| {
+            let eye = hub + Vec3::new(0.0, 0.5, 1.0).normalize() * far;
+            let frame = seen(stage, eye, hub);
+            let names = backings(&frame, &sight(eye, hub));
+            assert_eq!(names.len(), 1, "from {far}");
+            names[0][3] - names[0][1]
+        };
+        let (far, near, nearer) = (tall(&mut stage, 60.0), tall(&mut stage, 6.0), tall(&mut stage, 3.0));
+        assert!(far < 0.7 * near, "from far off a name is as small as its thing: {far} and {near}");
+        assert!((near - nearer).abs() < 0.03 * near, "from near it keeps its size on the screen: {near} and {nearer}");
+        let letters = ALOFT / 0.72;
+        assert!(near > letters && near < 2.4 * letters, "and its letters are a sign's: a plate {near} pixels tall");
+    }
+
+    #[test]
+    fn of_names_that_would_lie_over_each_other_the_unwell_and_the_near_are_written() {
+        // Three hover one over the other; seen from above, their names fall on one place, where
+        // there is room for one and for another a line higher.
+        let ink = |frame: &Frame| frame.labels.iter().filter(|label| label.round < 0.0 && label.color[3] > 0.0).count();
+        let from_above = |stage: &mut Stage| {
+            stage.update(1.0, Vec3::new(0.0, 500.0, 500.0));
+            let (middle, _) = stage.place("isle").unwrap();
+            let eye = middle + Vec3::new(0.0, 1.0, 0.02).normalize() * 30.0;
+            (seen(stage, eye, middle), sight(eye, middle))
+        };
+        let (frame, sight) = from_above(&mut hubs(&[("a", Status::Ok), ("bb", Status::Ok), ("cccc", Status::Ok)], 0));
+        let names = backings(&frame, &sight);
+        assert_eq!(names.len(), 2, "one where it hangs, one a line higher, and no third");
+        assert!(!overlap(&names[0], &names[1]));
+        assert_eq!(
+            ink(&frame),
+            "HUB2".len() + "bb".len() + "HUB3".len() + "cccc".len(),
+            "the two nearest the eye are written"
+        );
+
+        let (frame, _) = from_above(&mut hubs(&[("a", Status::Error), ("bb", Status::Ok), ("cccc", Status::Ok)], 0));
+        assert_eq!(
+            ink(&frame),
+            "HUB1".len() + "a".len() + "HUB3".len() + "cccc".len(),
+            "what is unwell comes before the near"
+        );
+
+        let mut stage = hubs(&[("a", Status::Ok), ("bb", Status::Ok), ("cccc", Status::Ok)], 0);
+        stage.hovered = Some("isle/a".to_string());
+        let (frame, _) = from_above(&mut stage);
+        assert_eq!(
+            ink(&frame),
+            "HUB1".len() + "a".len() + "HUB3".len() + "cccc".len(),
+            "and what is pointed at before all"
+        );
     }
 }
