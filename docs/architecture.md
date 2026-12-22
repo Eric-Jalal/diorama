@@ -59,6 +59,9 @@ The first four have no idea what Kubernetes is, and build for a headset as they 
   unless asked to set it out by node. See [graphics/workloads.md](graphics/workloads.md).
 - 2026-12-21: one more shape (`dome`, round ground under a shell one sees through). The renderer draws
   what one sees through after what is solid. See [graphics/domes.md](graphics/domes.md).
+- 2026-12-22: eighteen more shapes, for what a thing does: `server`, `bolt`, `clock`, `dish`,
+  `shield`, `chip`, `bucket`, `disk`, `silo`, `belt`, `mast`, `shelf`, `lock`, `sheet`, `badge`,
+  `pawn`, `dial`, `plan`. See [graphics/roles.md](graphics/roles.md).
   A kind is data. A source may define or redefine one at any time; an unknown kind is a plain box.
 - **Status** is one of `unknown`, `done`, `ok`, `progressing`, `warn`, `error`. A closed parent
   shows the worst status inside it.

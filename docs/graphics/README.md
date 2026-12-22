@@ -14,6 +14,7 @@ the commit they were written against.
 | Islands: round ground, its shore and its name, and packing | [islands.md](islands.md) |
 | Workloads: a cluster set out by what its pods do | [workloads.md](workloads.md) |
 | Domes: a network as a shell one sees through, and how what one sees through is drawn | [domes.md](domes.md) |
+| Shapes for what things do: a store, a queue, a secret, a person, and fourteen more | [roles.md](roles.md) |
 
 ## Change log
 
@@ -39,3 +40,6 @@ the commit they were written against.
 - 2026-12-22: names in the air added to [names.md](names.md) (decisions D60 to D62): a name that
   hangs over its thing keeps to a size one reads at ease and is written only where no other
   lies. Marked in place: that signs were the only names tested for crowding.
+- 2026-12-22: [roles.md](roles.md) written with eighteen shapes for what things do (decisions D63
+  to D69). Marked in place: the width of a board over a thing in [names.md](names.md), and the
+  list of shapes in [shapes.md](shapes.md).

@@ -30,6 +30,9 @@ A kind names a shape and an arrangement
 | `hub` | six sides, a ring of light, glass on top | |
 | `gate` | two posts and a lintel, lit inside | |
 
+**Since 2026-12-22** there are eighteen more, for what a thing does (a store, a queue, a
+secret, a person): see [roles.md](roles.md).
+
 | Arrangement | What it does |
 |---|---|
 | `floor` | side by side in shelves ([`shelve`](https://github.com/Eric-Jalal/diorama/blob/1a6c4da661d29c19485d4570b29b92d50791c536/crates/layout/src/layout.rs#L245)) |
