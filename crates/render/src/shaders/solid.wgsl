@@ -26,6 +26,7 @@ const GROUND: u32 = 12u;
 const DASH: u32 = 13u;
 const GLOBE: u32 = 14u;
 const SHELL: u32 = 15u;
+const SIGN: u32 = 16u;
 const SCALED: u32 = 256u;
 
 @vertex
@@ -176,6 +177,13 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
             let lit = mix(0.55, step(0.45, fract(place / pitch)), fine);
             tint = bright * 0.15;
             lamp = bright * 1.3 * lit;
+            stained = 0.0;
+        }
+        case SIGN: {
+            // A pale shade of the thing's own colour, a little lit so that it reads in shadow.
+            tint = mix(own, vec3<f32>(1.0), 0.78);
+            rough = 0.5;
+            lamp = tint * 0.22;
             stained = 0.0;
         }
         case GLOBE: {

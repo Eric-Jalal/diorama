@@ -25,43 +25,46 @@ of writing.
 
 ## What a thing can be for
 
+**Since 2026-12-22 (later the same day) seventeen of these are drawn as tokens, not as the
+things they were first drawn as ([tokens.md](tokens.md)); the Why column says how each is drawn
+now.**
+
 | Is | Answers | Drawn as | Why |
-|---|---|---|---|
 | an estate | where things are | `hall` | the ground all that one owner has stands on |
 | a region | where things are | `isle` | one part of the world, apart from the others |
 | a network | where things are | `dome` | a network one must be let into, with all that is in it under one shell |
 | a subnet | where things are | `plot` | a walled part of a network |
 | a cluster | where things are | `hall` | a floor on which workloads stand |
 | a group by purpose | where things are | `isle` | an island of things that belong together |
-| a machine | what runs | `server` | one machine that stands alone |
+| a machine | what runs | `server` | a plain case: one machine that stands alone |
 | a machine others run on | what runs | `rack` | a cabinet: a machine that carries what others own |
 | a group of the same | what runs | `station` | a rack of things that are alike, one unit for each |
 | one of a group | what runs | `unit` | a unit of a rack |
 | a container | what runs | `crate` | a shipping container |
-| a function | what runs | `bolt` | a bolt of lightning: it runs only when it is called |
-| a schedule | what runs | `clock` | a clock: it happens by the hour |
+| a function | what runs | `bolt` | a token with a bolt of lightning: it runs only when it is called |
+| a schedule | what runs | `clock` | a token with a clock face: it happens by the hour |
 | a balancer | what connects | `hub` | a hub: one address for many behind it |
 | a way in or out | what connects | `gate` | a gate through the edge of a network |
 | a name | what connects | `globe` | a globe: a name the world can look up |
-| an edge | what connects | `dish` | a dish: what is handed out near those who ask |
-| rules of passage | what connects | `shield` | a shield: what traffic may pass |
+| an edge | what connects | `dish` | a token with a middle and four places round it: handed out near those who ask |
+| rules of passage | what connects | `shield` | a token with a shield: what traffic may pass |
 | a database | what keeps | `drum` | three discs: records that are asked for one by one |
-| a cache | what keeps | `chip` | a chip: what is kept in memory |
-| a store of objects | what keeps | `bucket` | a pail: things are dropped in whole |
-| a volume | what keeps | `disk` | a drive that something mounts |
-| a warehouse | what keeps | `silo` | a silo: a great store that is asked questions |
-| a registry | what keeps | `shelf` | shelves of what was built, or of what it is built from |
-| a queue | what passes on | `belt` | a belt: each waits its turn and is taken once |
-| a topic | what passes on | `mast` | a mast: told once, heard by all who listen |
-| a pipeline | what passes on | `belt` | a belt: work moves along it from step to step |
-| a secret | who and what may | `lock` | a padlock: what must not be read by all |
-| settings | who and what may | `sheet` | a sheet of writing that others read |
-| an identity | who and what may | `badge` | a badge: who a program is, or proof of it |
-| a person | who and what may | `pawn` | a pawn: someone, or a group of people |
-| a permission | who and what may | `shield` | a shield: what an identity may do |
-| a scaler | what steers | `dial` | a gauge that adds and takes away as it reads |
-| a watch | what steers | `dial` | a gauge that warns, or holds to a limit |
-| a plan | what steers | `plan` | a drawing board: how things are meant to be |
+| a cache | what keeps | `chip` | a round token with a chip: what is kept in memory |
+| a store of objects | what keeps | `bucket` | a round token with a folder: things are put in whole |
+| a volume | what keeps | `disk` | a round token with a platter: a drive that something mounts |
+| a warehouse | what keeps | `silo` | a round token with rising bars: a great store that is asked questions |
+| a registry | what keeps | `shelf` | a round token with four boxes: what was built, or what it is built from |
+| a queue | what passes on | `belt` | a token with three in a line: each waits its turn and is taken once |
+| a topic | what passes on | `mast` | a token with one place telling three: told once, heard by all who listen |
+| a pipeline | what passes on | `belt` | a token with three in a line: work moves from step to step |
+| a secret | who and what may | `lock` | a token with a padlock: what must not be read by all |
+| settings | who and what may | `sheet` | a token with three sliders: settings that others read |
+| an identity | who and what may | `badge` | a token with a card and a face: who a program is, or proof of it |
+| a person | who and what may | `pawn` | a token with a head and shoulders: someone, or a group of people |
+| a permission | who and what may | `shield` | a token with a shield: what an identity may do |
+| a scaler | what steers | `dial` | a token with a gauge: it adds and takes away as it reads |
+| a watch | what steers | `dial` | a token with a gauge: it warns, or holds to a limit |
+| a plan | what steers | `plan` | a token with a branch: how things are meant to be |
 
 ## What is listed
 
