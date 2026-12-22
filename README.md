@@ -15,14 +15,15 @@ beside it. Every thing says what it is and what it is called, on itself. A netwo
 under a shell one sees through, with all that is in it under it; what connects networks is
 drawn as what it is, and a link nobody declared stands out.
 
-What is neither a machine nor a network has a shape for what it does: a store of objects is a
-pail, a queue a belt with parcels on it, a secret a padlock, an identity a badge, a function a
-bolt of lightning. The word on it says what its maker calls it.
+What is neither a machine nor a network is a token: a low tile in the colour of its family with
+a simple sign on top, round if it holds data. A store of objects has a folder on it, a queue
+three in a line, a secret a padlock, a function a bolt of lightning. The word over it says
+what its maker calls it. What runs stays tall, so height alone says that a thing runs.
 
 A catalogue says which of these each kind of thing is, for Kubernetes, Argo CD, AWS and Google
 Cloud, under the name the provider's own records give it. `--legend aws` shows them all.
 
-![Shapes for what things do](docs/shots/31-roles.png)
+![Tokens for what things do](docs/shots/47-tokens.png)
 ![Two networks from near](docs/shots/26-domes-near.png)
 ![A cluster by workload](docs/shots/21-workloads.png)
 ![Racks from near](docs/shots/22-racks.png)
@@ -65,7 +66,7 @@ named; it never uses whichever one happens to be current.
 - [docs/architecture.md](docs/architecture.md): how it is built, and the lines of JSON a source speaks.
 - [docs/vision-pro.md](docs/vision-pro.md): what is in place for Apple Vision Pro and what is not.
 - [docs/graphics/](docs/graphics/README.md): how it draws: the light, the shapes, the names, the
-  networks, the islands, the workloads, the domes and the shapes for what things do, each with
+  networks, the islands, the workloads, the domes, the shapes for what things do and the tokens, each with
   what was decided and when.
 
 ## Check

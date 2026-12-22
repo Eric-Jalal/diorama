@@ -506,6 +506,9 @@ pub enum Lies {
     Floor,
     /// On a board of its own over it, turned to the eye.
     Board,
+    /// On a board of its own beyond its far edge, turned to the eye: for a flat thing whose top
+    /// must stay seen. On the screen the name stands over the thing, never on it.
+    Beyond,
     /// Round the shore of round ground, on the side the eye is on.
     Rim,
     /// Across the top of a low disc, turned to the eye.
@@ -537,6 +540,7 @@ const fn laid(low: P, high: P) -> Plate {
 /// above paint as plates.
 pub fn plate(shape: Shape, open: bool) -> Plate {
     let board = Plate { low: LOW, high: HIGH, lies: Lies::Board, upright: false };
+    let token = |shape: Shape| shape as usize > Shape::Server as usize;
     let over = p([0.0, 0.5, 0.0], [0.0, 0.03, 0.0]);
     match (shape, open) {
         (shape, true) if shape.ground() => Plate {
@@ -577,18 +581,7 @@ pub fn plate(shape: Shape, open: bool) -> Plate {
         (Shape::Server, false) => {
             face(p([-0.5, 0.5, 0.5], [0.12, -0.4, 0.014]), p([0.5, 0.5, 0.5], [-0.12, -0.1, 0.014]))
         }
-        (Shape::Disk, false) => {
-            face(p([-0.5, -0.5, 0.5], [0.12, 0.11, 0.012]), p([0.5, -0.5, 0.5], [-0.12, 0.59, 0.012]))
-        }
-        (Shape::Shelf, false) => {
-            face(p([-0.5, 0.5, 0.5], [0.27, -0.29, 0.012]), p([0.5, 0.5, 0.5], [-0.09, -0.07, 0.012]))
-        }
-        (Shape::Sheet, false) => {
-            face(p([-0.5, 0.5, 0.0], [0.27, -1.9, 0.112]), p([0.5, 0.5, 0.0], [-0.27, -0.6, 0.112]))
-        }
-        (Shape::Badge, false) => {
-            face(p([-0.5, -0.5, 0.0], [0.27, 0.37, 0.112]), p([0.5, 0.5, 0.0], [-0.27, -2.2, 0.112]))
-        }
+        (shape, false) if token(shape) => Plate { lies: Lies::Beyond, ..board },
         (Shape::Box, true) | (_, true) => {
             laid(p([-0.5, 0.5, 0.5], [1.2, 0.0, -5.4]), p([0.5, 0.5, 0.5], [-1.2, 0.0, -1.0]))
         }
@@ -636,6 +629,13 @@ impl Plate {
                 let tall = wide * 0.32;
                 let middle = center + Vec3::Y * (size.y / 2.0 + tall * 0.66);
                 Board { corner: middle - right * wide / 2.0 - up * tall / 2.0, right, up, wide, tall }
+            }
+            Lies::Beyond => {
+                let wide = (size.x * size.z).sqrt() * 1.3;
+                let level = |way: Vec3| Vec3::new(way.x, 0.0, way.z).try_normalize();
+                let away = level(center - eye).or(level(up)).unwrap_or(Vec3::NEG_Z);
+                let foot = center + away * size.x.max(size.z) / 2.0 + Vec3::Y * size.y / 2.0;
+                Board { corner: foot - right * wide / 2.0, right, up, wide, tall: wide * 0.32 }
             }
             Lies::Rim => {
                 // The board touches the shore where it is nearest the eye; `bend` then seats the
@@ -807,26 +807,34 @@ mod tests {
     }
 
     #[test]
-    fn what_has_a_flat_face_is_named_on_it_and_the_rest_on_a_board_as_wide_as_they_are_broad() {
+    fn a_machine_is_named_on_its_face_and_a_token_on_a_board_as_wide_as_it_is_broad() {
         let size = Vec3::new(1.2, 1.5, 0.4);
-        for shape in [Shape::Server, Shape::Disk, Shape::Shelf, Shape::Sheet, Shape::Badge] {
-            let plate = plate(shape, false);
-            assert_eq!(plate.lies, Lies::Face, "{shape:?}");
-            for eye in [Vec3::Z * 9.0, Vec3::NEG_Z * 9.0] {
-                let board = plate.board(Vec3::ZERO, size, 0.4, eye, Vec3::X, Vec3::Y);
-                let (low, high) = (board.corner, board.at(board.wide, board.tall));
-                assert!(low.x.min(high.x) > -0.6 && low.x.max(high.x) < 0.6, "{shape:?}: across its face");
-                assert!(low.y > -0.75 && high.y < 0.75 && board.tall > 0.05, "{shape:?}: {} to {}", low.y, high.y);
-                assert_eq!(board.facing().z, eye.z.signum(), "{shape:?}: on the side the eye is on");
-                assert!(low.z.abs() <= 0.2 + 0.02 * 0.4 + 1e-5, "{shape:?}: on the face, not in the air");
-            }
+        let plate_of = plate(Shape::Server, false);
+        assert_eq!(plate_of.lies, Lies::Face);
+        for eye in [Vec3::Z * 9.0, Vec3::NEG_Z * 9.0] {
+            let board = plate_of.board(Vec3::ZERO, size, 0.4, eye, Vec3::X, Vec3::Y);
+            let (low, high) = (board.corner, board.at(board.wide, board.tall));
+            assert!(low.x.min(high.x) > -0.6 && low.x.max(high.x) < 0.6, "across its face");
+            assert!(low.y > -0.75 && high.y < 0.75 && board.tall > 0.05);
+            assert_eq!(board.facing().z, eye.z.signum(), "on the side the eye is on");
         }
-        let floats = [Shape::Bolt, Shape::Clock, Shape::Dish, Shape::Shield, Shape::Chip, Shape::Bucket, Shape::Silo];
-        let more = [Shape::Belt, Shape::Mast, Shape::Lock, Shape::Pawn, Shape::Dial, Shape::Plan];
-        for shape in floats.into_iter().chain(more) {
-            assert_eq!(plate(shape, false).lies, Lies::Board, "{shape:?}");
+        let tokens = [Shape::Bolt, Shape::Clock, Shape::Dish, Shape::Shield, Shape::Chip, Shape::Bucket, Shape::Disk];
+        let more = [Shape::Silo, Shape::Belt, Shape::Mast, Shape::Shelf, Shape::Lock, Shape::Sheet, Shape::Badge];
+        for shape in tokens.into_iter().chain(more).chain([Shape::Pawn, Shape::Dial, Shape::Plan]) {
+            assert_eq!(plate(shape, false).lies, Lies::Beyond, "{shape:?}");
         }
-        let over = |size: Vec3| plate(Shape::Belt, false).board(Vec3::ZERO, size, 0.9, Vec3::Z, Vec3::X, Vec3::Y);
+        // The name of a token stands beyond its far edge and over its top, wherever the eye is.
+        let token = Vec3::new(1.5, 0.34, 1.5);
+        for eye in [Vec3::new(0.0, 6.0, 9.0), Vec3::new(-9.0, 4.0, 0.0), Vec3::new(5.0, 9.0, -5.0)] {
+            let ahead = (Vec3::ZERO - eye).normalize();
+            let right = ahead.cross(Vec3::Y).normalize();
+            let board = plate(Shape::Bucket, false).board(Vec3::ZERO, token, 0.34, eye, right, right.cross(ahead));
+            let away = Vec3::new(-eye.x, 0.0, -eye.z).normalize();
+            let foot = board.at(board.wide / 2.0, 0.0);
+            assert!((foot - (away * 0.75 + Vec3::Y * 0.17)).length() < 1e-4, "from {eye}: its foot is on the far edge");
+            assert!(board.at(board.wide / 2.0, board.tall).y > foot.y, "and it stands up from there");
+        }
+        let over = |size: Vec3| plate(Shape::Hub, false).board(Vec3::ZERO, size, 0.9, Vec3::Z, Vec3::X, Vec3::Y);
         let (long, square) = (over(Vec3::new(4.0, 0.9, 1.0)), over(Vec3::new(2.0, 0.9, 2.0)));
         assert!((long.wide - square.wide).abs() < 1e-5, "a long thing's board is no wider than a square one's");
         assert!((square.wide - 2.6).abs() < 1e-5 && long.wide < 4.0);

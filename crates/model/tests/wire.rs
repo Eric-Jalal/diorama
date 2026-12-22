@@ -187,9 +187,10 @@ fn there_is_a_shape_for_what_a_thing_does() {
         assert_eq!(kind.shape, shape);
         assert!(!shape.ground() && !shape.bounds() && shape.fit().is_none(), "{name} is a thing, not a place");
     }
-    let round = [Shape::Bolt, Shape::Dish, Shape::Bucket, Shape::Silo, Shape::Mast, Shape::Pawn];
-    assert!(round.iter().all(|shape| shape.round()), "what stands on a round foot is set out by its widest side");
-    assert!(!Shape::Server.round() && !Shape::Sheet.round() && !Shape::Belt.round());
+    let round = [Shape::Chip, Shape::Bucket, Shape::Disk, Shape::Silo, Shape::Shelf];
+    assert!(round.iter().all(|shape| shape.round()), "a token that holds data is round, and set out so");
+    let square = [Shape::Server, Shape::Bolt, Shape::Clock, Shape::Dish, Shape::Shield, Shape::Belt, Shape::Mast];
+    assert!(square.iter().all(|shape| !shape.round()) && !Shape::Sheet.round() && !Shape::Pawn.round());
 }
 
 #[test]

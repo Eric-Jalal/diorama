@@ -40,6 +40,7 @@ ways ([`Lies`](https://github.com/Eric-Jalal/diorama/blob/3d56a58aa7b2d845486074
 | on the floor, along the front | ~~hall,~~ the floor of a plain open thing | turned to read from that side |
 | **since 2026-12-21**: round the shore | open round ground: hall, plot, plaza, isle | the name is on whichever side the eye is on ([islands.md](islands.md), D37) |
 | **since 2026-12-21**: across the top | round ground that is shut | level with the eye's right, from any side (D39) |
+| **since 2026-12-22**: on a board of its own beyond its far edge | every token | the board always faces the eye and stands over the token on the screen ([tokens.md](tokens.md), D84) |
 | on a board of its own, under it | hub, sphere, cylinder, octahedron, hexagon | the board always faces the eye; **since 2026-12-22** no larger on the screen than a sign, and only where no other name lies (D60, D61) |
 
 [`Plate::board`](https://github.com/Eric-Jalal/diorama/blob/3d56a58aa7b2d845486074f43ccc1d23c4fc6264/crates/render/src/shapes.rs#L338) turns a plate into a board to write on

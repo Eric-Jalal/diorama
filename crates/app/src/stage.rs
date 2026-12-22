@@ -308,7 +308,7 @@ impl Stage {
             let item = self.layout.item(shown.item);
             let (center, size, unit) = Stage::drawn(item, shown);
             let plate = plate(item.shape, shown.open);
-            let floats = plate.lies == Lies::Board;
+            let floats = matches!(plate.lies, Lies::Board | Lies::Beyond);
             let mut board = plate.board(center, size, unit, sight.eye, sight.right, sight.up);
             let away = board.middle() - sight.eye;
             let distance = away.length().max(1e-4);

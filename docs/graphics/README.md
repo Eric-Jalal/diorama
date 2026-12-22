@@ -15,6 +15,7 @@ the commit they were written against.
 | Workloads: a cluster set out by what its pods do | [workloads.md](workloads.md) |
 | Domes: a network as a shell one sees through, and how what one sees through is drawn | [domes.md](domes.md) |
 | Shapes for what things do: a store, a queue, a secret, a person, and fourteen more | [roles.md](roles.md) |
+| Tokens: how the shapes for what things do are drawn now, and what was looked at first | [tokens.md](tokens.md) |
 | What each provider's things are for: the catalogue of Kubernetes, Argo CD, AWS and Google Cloud | [resources.md](resources.md) |
 
 ## Change log
@@ -51,3 +52,6 @@ the commit they were written against.
   Marked in place in [roles.md](roles.md): that no source used the shapes.
 - 2026-12-22: two example estates added to [resources.md](resources.md) (decisions D77 and D78):
   an AWS account and a Google Cloud project that say only what there is.
+- 2026-12-22: [tokens.md](tokens.md) written (decisions D79 to D84): seventeen shapes are redrawn
+  as tokens. Marked in place: the first drawing in [roles.md](roles.md), and the table of
+  purposes in [resources.md](resources.md), whose frames show the first drawing.

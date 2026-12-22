@@ -47,41 +47,42 @@ pub enum Shape {
     /// Round ground under a shell one sees through: a network one must be let into, with all
     /// that is in it under one roof.
     Dome,
-    /// A machine that stands alone: a case on feet, with bays and a grille.
+    /// A machine that stands alone: a plain case with a grille.
     Server,
-    /// A bolt of lightning on a foot: something that runs only when it is called.
+    /// The rest are tokens: a low tile in the thing's colour with a sign on its top, round if
+    /// the thing holds data. This one's sign is a bolt of lightning: what runs only when called.
     Bolt,
-    /// A clock: something that happens by the hour.
+    /// A clock face: what happens by the hour.
     Clock,
-    /// A dish on a mast: what is handed out at the edge, near those who ask.
+    /// A middle and four places round it: what is handed out at the edge.
     Dish,
     /// A shield: rules about what may pass.
     Shield,
-    /// A chip with its pins: what is kept in memory.
+    /// Round, a chip with its pins: what is kept in memory.
     Chip,
-    /// A pail with a handle: a store that things are dropped into whole.
+    /// Round, a folder: a store that things are put into whole.
     Bucket,
-    /// A drive: a volume that is mounted.
+    /// Round, a platter and its arm: a volume that is mounted.
     Disk,
-    /// A silo with a roof: a great store that is asked questions.
+    /// Round, bars that rise: a great store that is asked questions.
     Silo,
-    /// A belt with parcels in line on it: what waits its turn.
+    /// Three in a line and the way they go: what waits its turn.
     Belt,
-    /// A mast with rings round it: what is told to all who listen.
+    /// One place and three it tells: what is told to all who listen.
     Mast,
-    /// Shelves of boxes: a store of things that were built.
+    /// Round, four boxes: a store of things that were built.
     Shelf,
     /// A padlock: what is kept secret.
     Lock,
-    /// A sheet of writing: settings that are read.
+    /// Three sliders: settings that are read.
     Sheet,
-    /// A badge with a face on it: who a thing is.
+    /// A card with a face on it: who a thing is.
     Badge,
-    /// A pawn: a person.
+    /// A head and shoulders: a person.
     Pawn,
-    /// A gauge with a needle: what measures, and acts on what it measures.
+    /// A gauge and its needle: what measures, and acts on what it measures.
     Dial,
-    /// A drawing board with a plan on it: how things are meant to be.
+    /// A branch: how things are meant to be.
     Plan,
 }
 
@@ -186,7 +187,7 @@ impl Shape {
     /// side, where a box is set out by its corners. A station counts: the corners of its plinth
     /// are round.
     pub const fn round(self) -> bool {
-        const ROUND: [Shape; 13] = [
+        const ROUND: [Shape; 12] = [
             Shape::Cylinder,
             Shape::Sphere,
             Shape::Hub,
@@ -194,12 +195,11 @@ impl Shape {
             Shape::Globe,
             Shape::Drum,
             Shape::Station,
-            Shape::Bolt,
-            Shape::Dish,
+            Shape::Chip,
             Shape::Bucket,
+            Shape::Disk,
             Shape::Silo,
-            Shape::Mast,
-            Shape::Pawn,
+            Shape::Shelf,
         ];
         let mut at = 0;
         while at < ROUND.len() {
