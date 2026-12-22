@@ -62,6 +62,8 @@ The first four have no idea what Kubernetes is, and build for a headset as they 
 - 2026-12-22: eighteen more shapes, for what a thing does: `server`, `bolt`, `clock`, `dish`,
   `shield`, `chip`, `bucket`, `disk`, `silo`, `belt`, `mast`, `shelf`, `lock`, `sheet`, `badge`,
   `pawn`, `dial`, `plan`. See [graphics/roles.md](graphics/roles.md).
+- 2026-12-22: seventeen of those shapes are tokens: a low tile in the kind's colour with a sign on
+  its top. See [graphics/tokens.md](graphics/tokens.md).
 - 2026-12-22: a kind may carry a `label`, what is written on its things where that is not its
   name. A catalogue of kinds for Kubernetes, Argo CD, AWS and Google Cloud is known to every
   world, each kind under the name its provider's records give it. See

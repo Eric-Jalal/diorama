@@ -15,6 +15,12 @@ plain solids, told apart by the word on it. This is the set of shapes for the re
 
 `examples/shapes/roles.jsonl` shows all of them: `diorama --file examples/shapes/roles.jsonl`.
 
+**Obsolete since 2026-12-22, later the same day: seventeen of the eighteen are now drawn as
+tokens, a low tile with a sign on its top ([tokens.md](tokens.md), D79 to D84). What each
+shape is for, D63, D68 and D69 still hold. The table below, the frames, D64 to D66 and the
+part of D67 that names `pipe` and surfaces that face in or out describe the first drawing and
+are kept as they were written.**
+
 ## The shapes
 
 | Shape | What it is | What it is for | Its lamp | Its gauge | Its name |

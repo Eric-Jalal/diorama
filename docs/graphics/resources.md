@@ -4,6 +4,10 @@
 the list that says, for the kinds of thing Kubernetes, Argo CD, AWS and Google Cloud have,
 which of those each one is.
 
+**Since 2026-12-22, later the same day, seventeen of the shapes are drawn as tokens
+([tokens.md](tokens.md)); the frames in this document show the first drawing. The lists and
+the decisions hold.**
+
 ![The legend of AWS: every kind listed, standing with its family](../shots/39-legend-aws.png)
 ![One family from near: each thing says what its maker calls it and what it is](../shots/43-legend-aws-keeps.png)
 
