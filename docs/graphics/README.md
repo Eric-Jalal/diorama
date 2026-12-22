@@ -36,3 +36,6 @@ the commit they were written against.
 - 2026-12-21: signs added to [names.md](names.md) (decisions D56 to D58): a name one can read for
   ground too far to carry its own.
 - 2026-12-21: D59 added to [networks.md](networks.md): the pieces of a cable.
+- 2026-12-22: names in the air added to [names.md](names.md) (decisions D60 to D62): a name that
+  hangs over its thing keeps to a size one reads at ease and is written only where no other
+  lies. Marked in place: that signs were the only names tested for crowding.
