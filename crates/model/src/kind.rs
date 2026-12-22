@@ -287,6 +287,10 @@ pub enum Arrange {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Kind {
     pub name: String,
+    /// What is written on a thing of this kind, where that is not its name: a kind named as its
+    /// maker's records name it (`AWS::S3::Bucket`) is written as people say it (`S3 bucket`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     #[serde(default)]
     pub shape: Shape,
     #[serde(default)]
@@ -317,6 +321,7 @@ impl Kind {
     pub const fn plain(name: String) -> Self {
         Kind {
             name,
+            label: None,
             shape: Shape::Box,
             arrange: Arrange::Floor,
             line: Line::Thread,
@@ -331,6 +336,11 @@ impl Kind {
 
     pub fn new(name: impl Into<String>) -> Self {
         Kind::plain(name.into())
+    }
+
+    pub fn label(mut self, label: impl Into<String>) -> Self {
+        self.label = Some(label.into());
+        self
     }
 
     pub fn shape(mut self, shape: Shape) -> Self {

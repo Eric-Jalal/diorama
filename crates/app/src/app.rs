@@ -36,8 +36,12 @@ pub struct App {
 
 impl App {
     pub fn new(font: Font, script: Script, sources: Vec<Box<dyn Source>>) -> App {
+        // Every world knows the kinds of the catalogue, so a source may name a thing as its
+        // provider's records do and say no more about how it is drawn.
+        let mut stage = Stage::new();
+        stage.world.apply_all(diorama_catalog::kinds(None));
         App {
-            stage: Stage::new(),
+            stage,
             camera: Camera::new(),
             hud: Hud::default(),
             feeds: Feeds::start(sources),

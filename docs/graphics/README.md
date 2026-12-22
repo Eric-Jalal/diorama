@@ -15,6 +15,7 @@ the commit they were written against.
 | Workloads: a cluster set out by what its pods do | [workloads.md](workloads.md) |
 | Domes: a network as a shell one sees through, and how what one sees through is drawn | [domes.md](domes.md) |
 | Shapes for what things do: a store, a queue, a secret, a person, and fourteen more | [roles.md](roles.md) |
+| What each provider's things are for: the catalogue of Kubernetes, Argo CD, AWS and Google Cloud | [resources.md](resources.md) |
 
 ## Change log
 
@@ -46,3 +47,5 @@ the commit they were written against.
 - 2026-12-22: D70 added to [names.md](names.md): a sign hangs over the middle of the ground it
   names. Marked in place: that it hung outside, under the near shore, and stood over the far
   shore when its place was taken (D56, D58).
+- 2026-12-22: [resources.md](resources.md) written with the catalogue (decisions D71 to D76).
+  Marked in place in [roles.md](roles.md): that no source used the shapes.

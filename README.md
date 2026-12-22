@@ -19,6 +19,9 @@ What is neither a machine nor a network has a shape for what it does: a store of
 pail, a queue a belt with parcels on it, a secret a padlock, an identity a badge, a function a
 bolt of lightning. The word on it says what its maker calls it.
 
+A catalogue says which of these each kind of thing is, for Kubernetes, Argo CD, AWS and Google
+Cloud, under the name the provider's own records give it. `--legend aws` shows them all.
+
 ![Shapes for what things do](docs/shots/31-roles.png)
 ![Two networks from near](docs/shots/26-domes-near.png)
 ![A cluster by workload](docs/shots/21-workloads.png)
@@ -34,6 +37,7 @@ cargo run -p diorama -- --plain --by node             # set out by node: a node 
 cargo run -p diorama -- --file my-estate.jsonl --kube CONTEXT --inside net/dev/apps
 cargo run -p diorama -- --feed "python3 examples/docker/feed.py"
 cargo run -p diorama -- --file examples/shapes/roles.jsonl   # every shape for what a thing does
+cargo run -p diorama -- --legend aws                         # every kind of thing AWS has, as it is drawn
 cargo run -p diorama -- --help
 ```
 

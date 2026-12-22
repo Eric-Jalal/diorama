@@ -116,8 +116,10 @@ details. The frames of the families above were taken so.
 
 ## Open
 
-- 2026-12-22: no source uses these yet. The Kubernetes source still shows only what it
-  showed, and nothing reads a cloud provider. A file or a program can name them today.
+- 2026-12-22: ~~no source uses these yet.~~ **Since 2026-12-22** the catalogue names them
+  for the kinds of four providers ([resources.md](resources.md)). The Kubernetes source
+  still shows only what it showed, and nothing reads a cloud provider. A file or a program
+  can name them today.
 - 2026-12-22: a kind must give a size that suits its shape; nothing tells the writer of a
   file when a clock has become an oval.
 - 2026-12-22: the rings of a mast and the discs on a disk's face have no under side and no
