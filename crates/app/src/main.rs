@@ -55,6 +55,7 @@ diorama: a cluster mapped into space
     --frames N                 frames to let things settle (90)
     --find TEXT                select the first thing that matches
     --dive                     and open it
+    --at TEXT                  stand before the first thing that matches, open, and select nothing
     --search TEXT              leave the search open with this typed
     --turn DEG --tilt DEG      where the camera stands (29, 32)
     --zoom X                   how much closer than the whole view (1)
@@ -194,6 +195,7 @@ fn plan(mut words: impl Iterator<Item = String>) -> Result<Option<Plan>, String>
             "--frames" => shot.frames = number(&word, words.next())?,
             "--find" => shot.find = Some(number(&word, words.next())?),
             "--dive" => shot.dive = true,
+            "--at" => shot.at = Some(number(&word, words.next())?),
             "--search" => shot.search = Some(number(&word, words.next())?),
             "--turn" => shot.turn = Some(number(&word, words.next())?),
             "--tilt" => shot.tilt = Some(number(&word, words.next())?),

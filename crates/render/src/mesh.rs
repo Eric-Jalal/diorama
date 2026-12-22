@@ -111,6 +111,17 @@ pub enum Toward {
     Up,
 }
 
+/// Which way a surface between two rings round any axis faces.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Way {
+    /// Away from the middle of each ring.
+    Out,
+    /// Toward it.
+    In,
+    /// One way all round: the flat of a ring, or one side of a bowl.
+    To(Vec3),
+}
+
 #[derive(Default)]
 pub struct Mesh {
     pub vertices: Vec<Vertex>,
@@ -373,6 +384,96 @@ impl Mesh {
         self
     }
 
+    /// The surface between two rings of as many points, round any axis. Smooth, its normals
+    /// follow the surface, so a cone or a bowl is lit as one.
+    pub fn skin(&mut self, one: &[P], other: &[P], way: Way, smooth: bool) -> &mut Mesh {
+        self.sheet(one, other, way, smooth, true)
+    }
+
+    /// The same between two rows of points that do not close: a part of the way round.
+    pub fn ribbon(&mut self, one: &[P], other: &[P], way: Way, smooth: bool) -> &mut Mesh {
+        self.sheet(one, other, way, smooth, false)
+    }
+
+    fn sheet(&mut self, one: &[P], other: &[P], way: Way, smooth: bool, closed: bool) -> &mut Mesh {
+        let count = one.len();
+        let middle = |ring: &[P]| ring.iter().fold(Vec3::ZERO, |sum, point| sum + point.at()) / ring.len() as f32;
+        let middles = (middle(one), middle(other));
+        let facing = |at: usize| match way {
+            Way::Out => one[at].at() - middles.0 + other[at].at() - middles.1,
+            Way::In => middles.0 - one[at].at() + middles.1 - other[at].at(),
+            Way::To(toward) => toward,
+        };
+        let normal = |at: usize| {
+            let (before, after) = match closed {
+                true => ((at + count - 1) % count, (at + 1) % count),
+                false => (at.saturating_sub(1), (at + 1).min(count - 1)),
+            };
+            let round = one[after].at() - one[before].at() + other[after].at() - other[before].at();
+            let found = round.cross(other[at].at() - one[at].at()).normalize_or_zero();
+            let toward = facing(at);
+            match found.dot(toward) {
+                turned if turned < 0.0 => -found,
+                turned if turned > 0.0 => found,
+                _ => toward.normalize(),
+            }
+        };
+        for side in 0..if closed { count } else { count - 1 } {
+            let next = (side + 1) % count;
+            let corners = [one[side], one[next], other[next], other[side]];
+            let normals = smooth.then(|| [normal(side), normal(next), normal(next), normal(side)]);
+            self.quad(corners.map(|corner| (corner, 0.0)), facing(side) + facing(next), normals);
+        }
+        self
+    }
+
+    /// The flat end of a ring round any axis, facing `toward`. The ring must bulge all round.
+    pub fn face(&mut self, ring: &[P], toward: Vec3) -> &mut Mesh {
+        let sum = ring.iter().fold((Vec3::ZERO, Vec3::ZERO), |sum, point| (sum.0 + point.anchor, sum.1 + point.offset));
+        let middle = P { anchor: sum.0 / ring.len() as f32, offset: sum.1 / ring.len() as f32 };
+        for side in 0..ring.len() {
+            let corners = [middle, ring[side], ring[(side + 1) % ring.len()]];
+            self.triangle(corners.map(|corner| (corner, 0.0)), toward, None);
+        }
+        self
+    }
+
+    /// A round pipe that follows a path, `radius` units thick, closed at both ends: a handle, a
+    /// shackle.
+    pub fn pipe(&mut self, path: &[P], radius: f32, sides: usize) -> &mut Mesh {
+        let places: Vec<Vec3> = path.iter().map(|point| point.at()).collect();
+        let last = path.len() - 1;
+        let heading = |at: usize| (places[(at + 1).min(last)] - places[at.saturating_sub(1)]).normalize();
+        let mut aside = heading(0).any_orthonormal_vector();
+        let mut rings: Vec<Vec<(P, Vec3)>> = Vec::with_capacity(path.len());
+        for (at, point) in path.iter().enumerate() {
+            let ahead = heading(at);
+            aside = (aside - ahead * aside.dot(ahead)).normalize();
+            let across = ahead.cross(aside);
+            let spoke = |side: usize| {
+                let (sin, cos) = (side as f32 / sides as f32 * TAU).sin_cos();
+                let out = aside * cos + across * sin;
+                (point.moved(out * radius), out)
+            };
+            rings.push((0..sides).map(spoke).collect());
+        }
+        for pair in rings.windows(2) {
+            for side in 0..sides {
+                let next = (side + 1) % sides;
+                let corners = [pair[0][side], pair[0][next], pair[1][next], pair[1][side]];
+                let toward = corners[0].1 + corners[1].1;
+                self.quad(corners.map(|(point, _)| (point, 0.0)), toward, Some(corners.map(|(_, out)| out)));
+            }
+        }
+        for (end, toward) in [(0, -heading(0)), (last, heading(last))] {
+            for side in 0..sides {
+                let corners = [path[end], rings[end][side].0, rings[end][(side + 1) % sides].0];
+                self.triangle(corners.map(|corner| (corner, 0.0)), toward, None);
+            }
+        }
+        self
+    }
+
     /// Eight faces, a point on each axis.
     pub fn gem(&mut self) -> &mut Mesh {
         for x in [-0.5, 0.5] {
@@ -417,6 +518,21 @@ pub fn hoop(sides: usize, reach: f32, anchor: f32, lift: f32, out: f32) -> Vec<P
         .map(|side| {
             let (sin, cos) = ((side as f32 + turned) / sides as f32 * TAU).sin_cos();
             P { anchor: Vec3::new(cos * reach, anchor, sin * reach), offset: Vec3::new(cos * out, lift, sin * out) }
+        })
+        .collect()
+}
+
+/// A ring of points round any axis: about `middle`, the point it starts at lying `reach[0]` of
+/// the box from it and the point a quarter turn on `reach[1]`, each then moved outward by as
+/// much of `out`, in units.
+pub fn circle(sides: usize, middle: P, reach: [Vec3; 2], out: [Vec3; 2]) -> Vec<P> {
+    (0..sides)
+        .map(|side| {
+            let (sin, cos) = (side as f32 / sides as f32 * TAU).sin_cos();
+            P {
+                anchor: middle.anchor + reach[0] * cos + reach[1] * sin,
+                offset: middle.offset + out[0] * cos + out[1] * sin,
+            }
         })
         .collect()
 }
@@ -607,6 +723,74 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_surface_round_any_axis_faces_the_way_it_is_told() {
+        let round = |reach: f32, forth: f32| {
+            circle(12, p([0.0, 0.0, forth], [0.0; 3]), [Vec3::X * reach, Vec3::Y * reach], [Vec3::ZERO; 2])
+        };
+        let (back, front) = (round(0.4, -0.2), round(0.2, 0.2));
+        let built = |build: &dyn Fn(&mut Mesh)| {
+            let mut mesh = Mesh::default();
+            build(&mut mesh);
+            mesh.vertices
+        };
+        let size = Vec3::splat(10.0);
+        let outward = |vertex: &Vertex| {
+            let place = vertex.at(size, 1.0);
+            Vec3::from(vertex.normal).dot(Vec3::new(place.x, place.y, 0.0))
+        };
+        let out = built(&|mesh| {
+            mesh.skin(&back, &front, Way::Out, true);
+        });
+        assert_eq!(out.len(), 12 * 6, "two triangles a side, all the way round");
+        assert!(out.iter().all(|vertex| outward(vertex) > 0.0), "a cone's wall faces away from its axis");
+        assert!(out.iter().all(|vertex| vertex.normal[2] > 0.1), "and leans the way the cone narrows");
+        let inward = built(&|mesh| {
+            mesh.skin(&back, &front, Way::In, true);
+        });
+        assert!(inward.iter().all(|vertex| outward(vertex) < 0.0));
+        let flat = built(&|mesh| {
+            mesh.skin(&round(0.4, 0.0), &round(0.3, 0.0), Way::To(Vec3::NEG_Z), false);
+        });
+        let faces = |vertex: &Vertex, way: Vec3| Vec3::from(vertex.normal).distance(way) < 1e-5;
+        assert!(flat.iter().all(|vertex| faces(vertex, Vec3::NEG_Z)), "the flat of a ring faces one way");
+        let open = built(&|mesh| {
+            mesh.ribbon(&back, &front, Way::Out, false);
+        });
+        assert_eq!(open.len(), 11 * 6, "a ribbon does not close");
+        let end = built(&|mesh| {
+            mesh.face(&front, Vec3::Z);
+        });
+        assert_eq!(end.len(), 12 * 3);
+        assert!(end.iter().all(|vertex| faces(vertex, Vec3::Z) && (vertex.at(size, 1.0).z - 2.0).abs() < 1e-5));
+        for triangle in out.chunks(3).chain(inward.chunks(3)).chain(flat.chunks(3)).chain(end.chunks(3)) {
+            let [a, b, c] = [0, 1, 2].map(|at| triangle[at].at(size, 1.0));
+            assert!((b - a).cross(c - a).dot(Vec3::from(triangle[0].normal)) > 0.0, "wound to face as its normal says");
+        }
+    }
+
+    #[test]
+    fn a_pipe_keeps_its_thickness_round_a_bend_and_is_closed_at_its_ends() {
+        let path: Vec<P> = (0..=8)
+            .map(|step| {
+                let (sin, cos) = (PI * step as f32 / 8.0).sin_cos();
+                p([0.4 * cos, 0.4 * sin, 0.0], [0.0; 3])
+            })
+            .collect();
+        let mut mesh = Mesh::default();
+        mesh.pipe(&path, 0.5, 8);
+        assert_eq!(mesh.vertices.len(), 8 * 8 * 6 + 2 * 8 * 3, "eight sides along eight pieces, and two ends");
+        let size = Vec3::splat(40.0);
+        let places: Vec<Vec3> = path.iter().map(|point| point.place(size, 1.0)).collect();
+        for vertex in &mesh.vertices {
+            let place = vertex.at(size, 1.0);
+            let nearest = places.iter().map(|on| on.distance(place)).fold(f32::MAX, f32::min);
+            assert!(nearest < 0.5 + 1e-3, "no point is further from the path than the pipe is thick: {nearest}");
+        }
+        let across = mesh.vertices.iter().map(|vertex| vertex.at(size, 1.0).z.abs()).fold(0.0, f32::max);
+        assert!(across > 0.45 && across < 0.5 + 1e-3, "it is as thick across the bend as along it: {across}");
     }
 
     #[test]

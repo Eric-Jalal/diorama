@@ -6,6 +6,7 @@ mod layers;
 mod mesh;
 mod paint;
 mod renderer;
+mod roles;
 mod script;
 mod shapes;
 

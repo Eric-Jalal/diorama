@@ -12,6 +12,7 @@ pub struct Shot {
     pub frames: usize,
     pub find: Option<String>,
     pub dive: bool,
+    pub at: Option<String>,
     pub search: Option<String>,
     pub turn: Option<f32>,
     pub tilt: Option<f32>,
@@ -29,6 +30,7 @@ impl Shot {
             frames: 90,
             find: None,
             dive: false,
+            at: None,
             search: None,
             turn: None,
             tilt: None,
@@ -58,6 +60,11 @@ pub fn shoot(sources: Vec<Box<dyn Source>>, shot: &Shot) -> Result<(), String> {
             true => app.dive(key),
             false => app.choose(Some(key), true),
         }
+    }
+    if let Some(at) = &shot.at {
+        let key = app.stage.world.search(at, 1).first().map(|entity| entity.key.clone());
+        app.dive(key.ok_or_else(|| format!("nothing is called {at}"))?);
+        app.choose(None, false);
     }
     if shot.turn.is_some() || shot.tilt.is_some() {
         let (turn, tilt) = (shot.turn.unwrap_or(29.0), shot.tilt.unwrap_or(32.0));

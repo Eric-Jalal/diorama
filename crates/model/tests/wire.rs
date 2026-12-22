@@ -114,7 +114,7 @@ fn a_kind_says_how_its_links_are_drawn_and_whether_it_marks_off_a_network() {
     assert!(!Shape::Hall.bounds() && !Shape::Rack.bounds());
     let written = serde_json::to_string(&Delta::Kind(Kind::new("vpn").line(diorama_model::Line::Tunnel))).unwrap();
     assert!(written.contains(r#""line":"tunnel""#), "{written}");
-    assert_eq!(Shape::ALL.len(), 23);
+    assert_eq!(Shape::ALL.len(), 41);
 }
 
 #[test]
@@ -157,4 +157,37 @@ fn round_ground_is_a_shape_and_packing_an_arrangement() {
     assert!(!Shape::Isle.bounds(), "an island groups things; it marks off no network");
     assert!(Shape::Drum.round() && !Shape::Drum.ground() && !Shape::Rack.round());
     assert_eq!(Shape::Rack.fit().unwrap().shore, 0.0);
+}
+
+#[test]
+fn there_is_a_shape_for_what_a_thing_does() {
+    let roles = [
+        ("server", Shape::Server),
+        ("bolt", Shape::Bolt),
+        ("clock", Shape::Clock),
+        ("dish", Shape::Dish),
+        ("shield", Shape::Shield),
+        ("chip", Shape::Chip),
+        ("bucket", Shape::Bucket),
+        ("disk", Shape::Disk),
+        ("silo", Shape::Silo),
+        ("belt", Shape::Belt),
+        ("mast", Shape::Mast),
+        ("shelf", Shape::Shelf),
+        ("lock", Shape::Lock),
+        ("sheet", Shape::Sheet),
+        ("badge", Shape::Badge),
+        ("pawn", Shape::Pawn),
+        ("dial", Shape::Dial),
+        ("plan", Shape::Plan),
+    ];
+    for (name, shape) in roles {
+        let kind = line(&format!(r#"{{"op":"kind","name":"x","shape":"{name}"}}"#));
+        let Delta::Kind(kind) = kind else { panic!("{name} is not a kind") };
+        assert_eq!(kind.shape, shape);
+        assert!(!shape.ground() && !shape.bounds() && shape.fit().is_none(), "{name} is a thing, not a place");
+    }
+    let round = [Shape::Bolt, Shape::Dish, Shape::Bucket, Shape::Silo, Shape::Mast, Shape::Pawn];
+    assert!(round.iter().all(|shape| shape.round()), "what stands on a round foot is set out by its widest side");
+    assert!(!Shape::Server.round() && !Shape::Sheet.round() && !Shape::Belt.round());
 }

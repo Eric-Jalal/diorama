@@ -15,6 +15,11 @@ beside it. Every thing says what it is and what it is called, on itself. A netwo
 under a shell one sees through, with all that is in it under it; what connects networks is
 drawn as what it is, and a link nobody declared stands out.
 
+What is neither a machine nor a network has a shape for what it does: a store of objects is a
+pail, a queue a belt with parcels on it, a secret a padlock, an identity a badge, a function a
+bolt of lightning. The word on it says what its maker calls it.
+
+![Shapes for what things do](docs/shots/31-roles.png)
 ![Two networks from near](docs/shots/26-domes-near.png)
 ![A cluster by workload](docs/shots/21-workloads.png)
 ![Racks from near](docs/shots/22-racks.png)
@@ -28,6 +33,7 @@ cargo run -p diorama -- --kube CONTEXT                # a real cluster, read-onl
 cargo run -p diorama -- --plain --by node             # set out by node: a node is a rack of its pods
 cargo run -p diorama -- --file my-estate.jsonl --kube CONTEXT --inside net/dev/apps
 cargo run -p diorama -- --feed "python3 examples/docker/feed.py"
+cargo run -p diorama -- --file examples/shapes/roles.jsonl   # every shape for what a thing does
 cargo run -p diorama -- --help
 ```
 
@@ -54,7 +60,8 @@ named; it never uses whichever one happens to be current.
 - [docs/architecture.md](docs/architecture.md): how it is built, and the lines of JSON a source speaks.
 - [docs/vision-pro.md](docs/vision-pro.md): what is in place for Apple Vision Pro and what is not.
 - [docs/graphics/](docs/graphics/README.md): how it draws: the light, the shapes, the names, the
-  networks, the islands, the workloads and the domes, each with what was decided and when.
+  networks, the islands, the workloads, the domes and the shapes for what things do, each with
+  what was decided and when.
 
 ## Check
 

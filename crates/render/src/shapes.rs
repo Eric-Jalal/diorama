@@ -3,7 +3,7 @@
 
 use crate::mesh::paint::*;
 use crate::mesh::{Mesh, P, Toward, Vertex, geodesic, hoop, p, ring, rounded};
-use crate::{Board, Label};
+use crate::{Board, Label, roles};
 use diorama_model::Shape;
 use glam::Vec3;
 use std::ops::Range;
@@ -92,6 +92,24 @@ fn closed(shape: Shape, mesh: &mut Mesh) {
         Shape::Drum => drum(mesh),
         Shape::Laptop => laptop(mesh),
         Shape::Cloud => cloud(mesh),
+        Shape::Server => roles::server(mesh),
+        Shape::Bolt => roles::bolt(mesh),
+        Shape::Clock => roles::clock(mesh),
+        Shape::Dish => roles::dish(mesh),
+        Shape::Shield => roles::shield(mesh),
+        Shape::Chip => roles::chip(mesh),
+        Shape::Bucket => roles::bucket(mesh),
+        Shape::Disk => roles::disk(mesh),
+        Shape::Silo => roles::silo(mesh),
+        Shape::Belt => roles::belt(mesh),
+        Shape::Mast => roles::mast(mesh),
+        Shape::Shelf => roles::shelf(mesh),
+        Shape::Lock => roles::lock(mesh),
+        Shape::Sheet => roles::sheet(mesh),
+        Shape::Badge => roles::badge(mesh),
+        Shape::Pawn => roles::pawn(mesh),
+        Shape::Dial => roles::dial(mesh),
+        Shape::Plan => roles::plan(mesh),
     }
 }
 
@@ -286,7 +304,7 @@ enum Marked {
 }
 
 /// How many sides a disc of ground has.
-const SIDES: usize = 96;
+pub(crate) const SIDES: usize = 96;
 /// How high the wall of walled ground stands over its floor.
 const WALL: f32 = 2.4;
 
@@ -353,7 +371,7 @@ fn lid(mesh: &mut Mesh, top: u32, marked: Marked) {
 /// A strip that runs round, `wide` units wide and `tall` units high. Its foot is at `foot` (a
 /// height of the box and a lift over it), its outer edge at `edge` (a part of the box from the
 /// axis, 0.5 being the rim, and units outward from there).
-fn strip(mesh: &mut Mesh, paint: u32, foot: (f32, f32), tall: f32, edge: (f32, f32), wide: f32) {
+pub(crate) fn strip(mesh: &mut Mesh, paint: u32, foot: (f32, f32), tall: f32, edge: (f32, f32), wide: f32) {
     let at = |lift: f32, out: f32| hoop(SIDES, edge.0, foot.0, foot.1 + lift, edge.1 + out);
     let (outer, inner) = ([at(0.0, 0.0), at(tall, 0.0)], [at(0.0, -wide), at(tall, -wide)]);
     mesh.paint(paint | SCALED).around();
@@ -556,6 +574,21 @@ pub fn plate(shape: Shape, open: bool) -> Plate {
         },
         (Shape::Gate, _) => face(p([-0.5, 0.5, 0.5], [0.4, -0.4, 0.068]), p([0.5, 0.5, 0.5], [-0.12, -0.1, 0.068])),
         (Shape::Box, false) => face(p([-0.5, -0.5, 0.5], [0.1, 0.1, 0.0]), p([0.5, 0.5, 0.5], [-0.1, -0.38, 0.0])),
+        (Shape::Server, false) => {
+            face(p([-0.5, 0.5, 0.5], [0.12, -0.4, 0.014]), p([0.5, 0.5, 0.5], [-0.12, -0.1, 0.014]))
+        }
+        (Shape::Disk, false) => {
+            face(p([-0.5, -0.5, 0.5], [0.12, 0.11, 0.012]), p([0.5, -0.5, 0.5], [-0.12, 0.59, 0.012]))
+        }
+        (Shape::Shelf, false) => {
+            face(p([-0.5, 0.5, 0.5], [0.27, -0.29, 0.012]), p([0.5, 0.5, 0.5], [-0.09, -0.07, 0.012]))
+        }
+        (Shape::Sheet, false) => {
+            face(p([-0.5, 0.5, 0.0], [0.27, -1.9, 0.112]), p([0.5, 0.5, 0.0], [-0.27, -0.6, 0.112]))
+        }
+        (Shape::Badge, false) => {
+            face(p([-0.5, -0.5, 0.0], [0.27, 0.37, 0.112]), p([0.5, 0.5, 0.0], [-0.27, -2.2, 0.112]))
+        }
         (Shape::Box, true) | (_, true) => {
             laid(p([-0.5, 0.5, 0.5], [1.2, 0.0, -5.4]), p([0.5, 0.5, 0.5], [-1.2, 0.0, -1.0]))
         }
@@ -597,7 +630,9 @@ impl Plate {
                 }
             }
             Lies::Board => {
-                let wide = size.x.max(size.z) * 1.3;
+                // As wide as the thing is broad: by the mean of its two sides, so that a long
+                // thing does not get a board that shouts over its neighbours'.
+                let wide = (size.x * size.z).sqrt() * 1.3;
                 let tall = wide * 0.32;
                 let middle = center + Vec3::Y * (size.y / 2.0 + tall * 0.66);
                 Board { corner: middle - right * wide / 2.0 - up * tall / 2.0, right, up, wide, tall }
@@ -769,6 +804,32 @@ mod tests {
         assert_eq!((hub.right, hub.up), (right, up));
         assert!(hub.middle().y > 9.0 + 0.275, "over the hub");
         assert!((hub.middle().x).abs() < 1e-5 && hub.wide > 1.5);
+    }
+
+    #[test]
+    fn what_has_a_flat_face_is_named_on_it_and_the_rest_on_a_board_as_wide_as_they_are_broad() {
+        let size = Vec3::new(1.2, 1.5, 0.4);
+        for shape in [Shape::Server, Shape::Disk, Shape::Shelf, Shape::Sheet, Shape::Badge] {
+            let plate = plate(shape, false);
+            assert_eq!(plate.lies, Lies::Face, "{shape:?}");
+            for eye in [Vec3::Z * 9.0, Vec3::NEG_Z * 9.0] {
+                let board = plate.board(Vec3::ZERO, size, 0.4, eye, Vec3::X, Vec3::Y);
+                let (low, high) = (board.corner, board.at(board.wide, board.tall));
+                assert!(low.x.min(high.x) > -0.6 && low.x.max(high.x) < 0.6, "{shape:?}: across its face");
+                assert!(low.y > -0.75 && high.y < 0.75 && board.tall > 0.05, "{shape:?}: {} to {}", low.y, high.y);
+                assert_eq!(board.facing().z, eye.z.signum(), "{shape:?}: on the side the eye is on");
+                assert!(low.z.abs() <= 0.2 + 0.02 * 0.4 + 1e-5, "{shape:?}: on the face, not in the air");
+            }
+        }
+        let floats = [Shape::Bolt, Shape::Clock, Shape::Dish, Shape::Shield, Shape::Chip, Shape::Bucket, Shape::Silo];
+        let more = [Shape::Belt, Shape::Mast, Shape::Lock, Shape::Pawn, Shape::Dial, Shape::Plan];
+        for shape in floats.into_iter().chain(more) {
+            assert_eq!(plate(shape, false).lies, Lies::Board, "{shape:?}");
+        }
+        let over = |size: Vec3| plate(Shape::Belt, false).board(Vec3::ZERO, size, 0.9, Vec3::Z, Vec3::X, Vec3::Y);
+        let (long, square) = (over(Vec3::new(4.0, 0.9, 1.0)), over(Vec3::new(2.0, 0.9, 2.0)));
+        assert!((long.wide - square.wide).abs() < 1e-5, "a long thing's board is no wider than a square one's");
+        assert!((square.wide - 2.6).abs() < 1e-5 && long.wide < 4.0);
     }
 
     #[test]

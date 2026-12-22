@@ -47,6 +47,42 @@ pub enum Shape {
     /// Round ground under a shell one sees through: a network one must be let into, with all
     /// that is in it under one roof.
     Dome,
+    /// A machine that stands alone: a case on feet, with bays and a grille.
+    Server,
+    /// A bolt of lightning on a foot: something that runs only when it is called.
+    Bolt,
+    /// A clock: something that happens by the hour.
+    Clock,
+    /// A dish on a mast: what is handed out at the edge, near those who ask.
+    Dish,
+    /// A shield: rules about what may pass.
+    Shield,
+    /// A chip with its pins: what is kept in memory.
+    Chip,
+    /// A pail with a handle: a store that things are dropped into whole.
+    Bucket,
+    /// A drive: a volume that is mounted.
+    Disk,
+    /// A silo with a roof: a great store that is asked questions.
+    Silo,
+    /// A belt with parcels in line on it: what waits its turn.
+    Belt,
+    /// A mast with rings round it: what is told to all who listen.
+    Mast,
+    /// Shelves of boxes: a store of things that were built.
+    Shelf,
+    /// A padlock: what is kept secret.
+    Lock,
+    /// A sheet of writing: settings that are read.
+    Sheet,
+    /// A badge with a face on it: who a thing is.
+    Badge,
+    /// A pawn: a person.
+    Pawn,
+    /// A gauge with a needle: what measures, and acts on what it measures.
+    Dial,
+    /// A drawing board with a plan on it: how things are meant to be.
+    Plan,
 }
 
 /// The room a shape keeps around what stands inside it, each as a part of the kind's smallest side.
@@ -84,7 +120,7 @@ impl Fit {
 }
 
 impl Shape {
-    pub const ALL: [Shape; 23] = [
+    pub const ALL: [Shape; 41] = [
         Shape::Box,
         Shape::Cylinder,
         Shape::Sphere,
@@ -108,6 +144,24 @@ impl Shape {
         Shape::Isle,
         Shape::Station,
         Shape::Dome,
+        Shape::Server,
+        Shape::Bolt,
+        Shape::Clock,
+        Shape::Dish,
+        Shape::Shield,
+        Shape::Chip,
+        Shape::Bucket,
+        Shape::Disk,
+        Shape::Silo,
+        Shape::Belt,
+        Shape::Mast,
+        Shape::Shelf,
+        Shape::Lock,
+        Shape::Sheet,
+        Shape::Badge,
+        Shape::Pawn,
+        Shape::Dial,
+        Shape::Plan,
     ];
 
     /// Whether the shape is a piece of ground that marks off a network: what is inside it is in one
@@ -132,8 +186,21 @@ impl Shape {
     /// side, where a box is set out by its corners. A station counts: the corners of its plinth
     /// are round.
     pub const fn round(self) -> bool {
-        const ROUND: [Shape; 7] =
-            [Shape::Cylinder, Shape::Sphere, Shape::Hub, Shape::Tower, Shape::Globe, Shape::Drum, Shape::Station];
+        const ROUND: [Shape; 13] = [
+            Shape::Cylinder,
+            Shape::Sphere,
+            Shape::Hub,
+            Shape::Tower,
+            Shape::Globe,
+            Shape::Drum,
+            Shape::Station,
+            Shape::Bolt,
+            Shape::Dish,
+            Shape::Bucket,
+            Shape::Silo,
+            Shape::Mast,
+            Shape::Pawn,
+        ];
         let mut at = 0;
         while at < ROUND.len() {
             if ROUND[at] as u8 == self as u8 {

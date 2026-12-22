@@ -138,7 +138,8 @@ headset. But it is drawn over things that are nearer, which two eyes will see as
 
 A hub, a drum, a tower, a globe and every other thing with no flat face of its own carries its
 name on a board that hangs over it and faces the eye (D19). Two things were wrong with such
-boards. A board is a thing in the world, as wide as its thing is broad, so from near it grew
+boards. A board is a thing in the world, as wide as its thing is broad (since 2026-12-22 by
+the mean of its two sides, not the longer: [roles.md](roles.md), D68), so from near it grew
 until it covered what stood behind it: the name of a queue in front hid an island. And
 nothing kept two of them apart: seen along a row, the names of the things in the row lay one
 over the other, and none could be read.
