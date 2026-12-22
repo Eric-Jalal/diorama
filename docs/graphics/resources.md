@@ -267,6 +267,22 @@ Written is what stands on the thing, in capitals as it is drawn.
 ![Argo CD](../shots/42-legend-argo.png)
 ![Google Cloud](../shots/40-legend-gcp.png)
 
+## Two estates as examples
+
+![An AWS account: a region, a network with two subnets, and what stands outside it](../shots/44-estate-aws.png)
+![The private subnet from near: two racks, a database anyone can reach, its security group, a cache](../shots/46-estate-aws-private.png)
+![A Google Cloud project: a network across two regions](../shots/45-estate-gcp.png)
+
+```
+diorama --file examples/aws/estate.jsonl
+diorama --file examples/gcp/estate.jsonl
+```
+
+Both are made up. Each says what there is, a parent for each thing and the links between
+them, and no shape, size or colour: [`examples/aws/estate.jsonl`](https://github.com/Eric-Jalal/diorama/blob/5a8ea0fea7e10be352bae6259a3cfdf2fdd503a1/examples/aws/estate.jsonl),
+[`examples/gcp/estate.jsonl`](https://github.com/Eric-Jalal/diorama/blob/5a8ea0fea7e10be352bae6259a3cfdf2fdd503a1/examples/gcp/estate.jsonl). They define only what the
+catalogue does not have: the internet, people, and how each kind of link is drawn.
+
 ## Decisions
 
 **D71, 2026-12-22. A kind is named as its provider's own records name it.**
@@ -314,6 +330,25 @@ world with one thing of every listed kind, standing on an island with the others
 family and named by what it is for, so that the word on it and its meaning are read
 together. Choosing one shows the name it is recorded under and why it is drawn so.
 
+**D77, 2026-12-22. Where a thing stands says what network it is in.** A thing's parent is the
+smallest place that holds it. On AWS that is the subnet for what has an address in one (an
+instance, a task, a database), the network for what is attached to the network itself (an
+internet gateway), the region for what is regional and reached through the provider's own
+network (a queue, a function outside the network, a bucket), and the account for what is
+global (a hosted zone, a role, a distribution). So one sees at a glance what is under the
+shell and what is not, and a link from under it to outside it is a crossing one can see. On
+Google Cloud a network spans regions and its subnets are regional, so the shell stands on the
+project and each subnet is its region. Nothing enforces this: it is how the examples are
+written and how a reader of a cloud should write.
+
+**D78, 2026-12-22. A machine as one of its group is a kind of its own.**
+([`entries`](https://github.com/Eric-Jalal/diorama/blob/5a8ea0fea7e10be352bae6259a3cfdf2fdd503a1/crates/catalog/src/entries.rs#L20)) A kind has one shape. An instance that
+stands alone is a server; the same instance as one of an auto scaling group is a unit of that
+group's rack. So the catalogue has `AWS::AutoScaling::Instance` and
+`compute.googleapis.com/ManagedInstance` for the second, beside the providers' own name for
+the first, and `run.googleapis.com/Revision` for a revision of a service. A reader names a
+machine by where it found it.
+
 ## Tests
 
 - In `crates/catalog/tests/catalog.rs`: every kind is listed once and named in its
@@ -322,7 +357,9 @@ together. Choosing one shows the name it is recorded under and why it is drawn s
   every family; a purpose has one look, and two that share a shape differ in colour; a place
   is ground that packs and opens, a group a rack, a member a unit; a legend holds every kind
   of its provider under its family, named by its purpose; this document lists every kind and
-  every purpose as the catalogue has them.
+  every purpose as the catalogue has them; each example estate defines no kind the catalogue
+  has, has at least thirty-five things of listed kinds and something of every family, every
+  parent and every end of a link is there, and every member stands in a group.
 - In `crates/model/tests/wire.rs`: a kind's label is read from a line of JSON and left out of
   one when there is none; the world gives the label as what is written, and the name where
   there is none or the kind is unknown; search finds a thing by its kind's label.
@@ -332,6 +369,8 @@ together. Choosing one shows the name it is recorded under and why it is drawn s
 - 2026-12-22: the names were written from knowledge of each provider's list of types and were
   not checked one by one against the lists the providers publish. A wrong one does no harm
   until a reader passes the right one, which then is not found and is drawn as a plain box.
+- 2026-12-22: in the example estates a network with two subnets is mostly bare ground, and
+  from the home view the things in a subnet are too small to name.
 - 2026-12-22: nothing reads AWS or Google Cloud yet. The catalogue says how their things are
   drawn once something does; today a file or a program must say what there is.
 - 2026-12-22: the Kubernetes source still names its kinds in its own way (`pod`,
