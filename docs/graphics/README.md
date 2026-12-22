@@ -43,3 +43,6 @@ the commit they were written against.
 - 2026-12-22: [roles.md](roles.md) written with eighteen shapes for what things do (decisions D63
   to D69). Marked in place: the width of a board over a thing in [names.md](names.md), and the
   list of shapes in [shapes.md](shapes.md).
+- 2026-12-22: D70 added to [names.md](names.md): a sign hangs over the middle of the ground it
+  names. Marked in place: that it hung outside, under the near shore, and stood over the far
+  shore when its place was taken (D56, D58).

@@ -6,7 +6,7 @@ connections between them become a world you can orbit, dive into and read.
 Kubernetes is the first provider. The engine itself knows nothing about Kubernetes: sources
 describe a world as a stream of small changes, and the engine places, draws and updates it.
 
-![An estate: the internet, two networks under domes and an office, a cluster in each network](docs/shots/28-signs.png)
+![An estate: the internet, two networks under domes and an office, a cluster in each network](docs/shots/37-signs-over.png)
 
 A cluster is set out by what its pods do. A namespace is an island; a deployment, a stateful
 set or a daemon set is a rack on it, with one unit for each of its pods and its service

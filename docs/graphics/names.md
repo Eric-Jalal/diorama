@@ -91,9 +91,10 @@ read from any distance.
 and grows with the ground ([islands.md](islands.md), D36). A small island beside a large one
 therefore had a name too small to read from where both were in view, and from the home view
 most of a world was unnamed. A sign is the kind and the name of such ground on a board that
-hangs from its shore where that is nearest the eye, faces the eye, and has letters 13 pixels
-high (times the scale of the screen) from any distance. It hangs outside the ground it
-names, so it does not cover it. Ground gets one when it is at least 34 pixels across (fully
+~~hangs from its shore where that is nearest the eye~~, faces the eye, and has letters 13 pixels
+high (times the scale of the screen) from any distance. ~~It hangs outside the ground it
+names, so it does not cover it.~~ **Obsolete since 2026-12-22:** it hangs over the middle of
+its ground (D70). Ground gets one when it is at least 34 pixels across (fully
 at 50, times the scale): smaller than that it is not worth naming from there.
 
 **D57, 2026-12-21. A sign and a name written on the ground give way to each other.**
@@ -106,21 +107,39 @@ and never neither.
 ([`Frame::signs`](https://github.com/Eric-Jalal/diorama/blob/f2353a38302b11f8a1303eb297a73a443e939e40/crates/render/src/draw.rs#L128), [`sign`](https://github.com/Eric-Jalal/diorama/blob/f2353a38302b11f8a1303eb297a73a443e939e40/crates/render/src/renderer.rs#L222),
 [`hung`](https://github.com/Eric-Jalal/diorama/blob/f2353a38302b11f8a1303eb297a73a443e939e40/crates/app/src/stage.rs#L380)) A sign is drawn after everything else in the world, with no test of
 depth: it names a thing one sees, and a rack in front of an island's shore must not take
-its name away. The largest ground on the screen is served first. A sign whose place is
+its name away. The largest ground on the screen is served first. ~~A sign whose place is
 taken, by another sign or by a name written on its ground ([`written_on`](https://github.com/Eric-Jalal/diorama/blob/f2353a38302b11f8a1303eb297a73a443e939e40/crates/app/src/stage.rs#L326)), stands
-over the far shore instead; if that is taken too it is left out. A thing that is chosen or
-pointed at has its tag (D25) and no sign.
+over the far shore instead; if that is taken too it is left out.~~ **Obsolete since
+2026-12-22:** it is lifted clear of what is there, or left out (D70). A thing that is chosen
+or pointed at has its tag (D25) and no sign.
 
 A sign is a board in the world, not a tag pinned to the screen: it would be drawn on a
 headset. But it is drawn over things that are nearer, which two eyes will see as wrong.
+
+![The estate from the home view: each sign over the middle of its ground](../shots/37-signs-over.png)
+![A cluster from the home view: each island's name over its own racks](../shots/38-signs-over-cluster.png)
+
+**D70, 2026-12-22. A sign hangs over the middle of the ground it names.**
+([`at`](https://github.com/Eric-Jalal/diorama/blob/0ee744a27e9b5e0204735d28bc045f7576f723a1/crates/app/src/stage.rs#L339), [`signs`](https://github.com/Eric-Jalal/diorama/blob/0ee744a27e9b5e0204735d28bc045f7576f723a1/crates/app/src/stage.rs#L470)) Hung outside its ground, under the shore nearest
+the eye (D56), a sign lay on whatever was in front of that shore. Between islands that lie
+close that is the next island, and the sign read as the next island's name: in a legend of
+seven islands most names seemed to belong to a neighbour. A sign now hangs over the middle
+of its own ground, half a letter above the tallest thing on it, so it stands on what it
+names and on nothing else's ground. It covers some of what is behind it; that was chosen
+over a name one cannot place. A sign whose place is taken by another sign, or by a name
+written on ground, is lifted clear of it if that takes no more than a line and a half, and
+is left out otherwise. It no longer jumps to the far shore, where it lay on the island
+behind. Nested ground (a network, the subnet in it, the cluster in that) has its signs one
+above the other over the same middle, the tallest ground's highest.
 
 ### Tests
 
 - In `crates/app/src/stage.rs`: a sign stands for ground until its own name can be read
   (each of two islands has one from far, neither carries its own name; from near an island
   carries its name and has no sign; what is chosen has none; an island a few pixels across
-  has none); a sign hangs below the near shore of its island and is as tall on the screen
-  from near and from far.
+  has none); ~~a sign hangs below the near shore of its island~~ (**since 2026-12-22** it is
+  centred over its island, above its middle and within its shores, D70) and is as tall on
+  the screen from near and from far.
 - In `crates/app/src/app.rs`: from the home view the islands of a cluster are named, every
   sign is large enough to read, and no sign lies over another.
 
@@ -129,8 +148,11 @@ headset. But it is drawn over things that are nearer, which two eyes will see as
 - 2026-12-21: signs are for ground only. A rack is named on its header, which is too small
   to read from where a whole cluster is in view.
 - 2026-12-21: on a headset a sign would be drawn over nearer things.
-- 2026-12-21: signs are set afresh every frame; one whose place is taken as the eye moves
-  jumps to the far shore.
+- 2026-12-21: signs are set afresh every frame; ~~one whose place is taken as the eye moves
+  jumps to the far shore.~~ **Since 2026-12-22** one whose place is taken is lifted or left
+  out (D70); it still appears and goes at once.
+- 2026-12-22: a sign over the middle of its ground covers what stands behind that middle,
+  and the signs of nested ground stand in the order of their heights, not of their nesting.
 
 ## Names in the air (2026-12-22)
 
