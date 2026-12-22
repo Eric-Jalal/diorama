@@ -530,6 +530,7 @@ dependencies = [
 name = "diorama-catalog"
 version = "0.1.0"
 dependencies = [
+ "diorama-feed",
  "diorama-model",
 ]
 

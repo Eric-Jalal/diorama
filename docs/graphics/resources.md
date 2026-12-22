@@ -148,6 +148,7 @@ Written is what stands on the thing, in capitals as it is drawn.
 | `AWS::ECS::Service` | ECS SERVICE | a group of the same | `station` |
 | `AWS::AppRunner::Service` | APP RUNNER | a group of the same | `station` |
 | `AWS::ECS::Task` | ECS TASK | one of a group | `unit` |
+| `AWS::AutoScaling::Instance` | INSTANCE | one of a group | `unit` |
 | `AWS::Lambda::Function` | LAMBDA | a function | `bolt` |
 | `AWS::Scheduler::Schedule` | SCHEDULE | a schedule | `clock` |
 | `AWS::Events::Rule` | EVENTS RULE | a schedule | `clock` |
@@ -224,6 +225,8 @@ Written is what stands on the thing, in capitals as it is drawn.
 | `run.googleapis.com/Service` | CLOUD RUN | a group of the same | `station` |
 | `run.googleapis.com/Job` | CLOUD RUN JOB | a group of the same | `station` |
 | `appengine.googleapis.com/Service` | APP ENGINE | a group of the same | `station` |
+| `compute.googleapis.com/ManagedInstance` | INSTANCE | one of a group | `unit` |
+| `run.googleapis.com/Revision` | REVISION | one of a group | `unit` |
 | `cloudfunctions.googleapis.com/Function` | CLOUD FUNCTION | a function | `bolt` |
 | `cloudscheduler.googleapis.com/Job` | SCHEDULER JOB | a schedule | `clock` |
 | `compute.googleapis.com/ForwardingRule` | LOAD BALANCER | a balancer | `hub` |
