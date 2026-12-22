@@ -124,3 +124,57 @@ fn a_legend_shows_every_kind_of_one_provider_with_its_family() {
         }
     }
 }
+
+/// The lines of the tables in `docs/graphics/resources.md`, one provider after another.
+fn tables() -> String {
+    let mut text = String::new();
+    for provider in Provider::ALL {
+        text.push_str(&format!(
+            "\n### {}\n\n| Recorded as | Written | Is | Drawn as |\n|---|---|---|---|\n",
+            provider.name()
+        ));
+        for entry in ENTRIES.iter().filter(|entry| entry.provider == provider) {
+            let role = entry.is.role();
+            let shape = format!("{:?}", role.shape).to_lowercase();
+            text.push_str(&format!(
+                "| `{}` | {} | {} | `{shape}` |\n",
+                entry.id,
+                entry.label.to_uppercase(),
+                role.name
+            ));
+        }
+    }
+    text
+}
+
+/// The table of purposes in the document.
+fn purposes() -> String {
+    let mut text = String::from("| Is | Answers | Drawn as | Why |\n|---|---|---|---|\n");
+    for is in Is::ALL {
+        let role = is.role();
+        let shape = format!("{:?}", role.shape).to_lowercase();
+        text.push_str(&format!("| {} | {} | `{shape}` | {} |\n", role.name, role.family.name(), role.about));
+    }
+    text
+}
+
+#[test]
+#[ignore = "prints the tables for the document"]
+fn print_the_tables() {
+    println!("{}\n{}", purposes(), tables());
+}
+
+#[test]
+fn the_document_lists_every_kind_as_the_catalogue_has_it() {
+    let document = include_str!("../../../docs/graphics/resources.md");
+    for line in tables().lines().filter(|line| line.starts_with("| `")) {
+        assert!(document.contains(line), "docs/graphics/resources.md lacks or misstates: {line}");
+    }
+    for is in Is::ALL {
+        let role = is.role();
+        let shape = format!("`{:?}`", role.shape).to_lowercase();
+        let row = document.lines().find(|line| line.starts_with(&format!("| {} |", role.name)));
+        let row = row.unwrap_or_else(|| panic!("the document has no row for {}", role.name));
+        assert!(row.contains(&shape) && row.contains(role.about), "{}: {row}", role.name);
+    }
+}

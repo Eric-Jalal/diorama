@@ -62,6 +62,10 @@ The first four have no idea what Kubernetes is, and build for a headset as they 
 - 2026-12-22: eighteen more shapes, for what a thing does: `server`, `bolt`, `clock`, `dish`,
   `shield`, `chip`, `bucket`, `disk`, `silo`, `belt`, `mast`, `shelf`, `lock`, `sheet`, `badge`,
   `pawn`, `dial`, `plan`. See [graphics/roles.md](graphics/roles.md).
+- 2026-12-22: a kind may carry a `label`, what is written on its things where that is not its
+  name. A catalogue of kinds for Kubernetes, Argo CD, AWS and Google Cloud is known to every
+  world, each kind under the name its provider's records give it. See
+  [graphics/resources.md](graphics/resources.md).
   A kind is data. A source may define or redefine one at any time; an unknown kind is a plain box.
 - **Status** is one of `unknown`, `done`, `ok`, `progressing`, `warn`, `error`. A closed parent
   shows the worst status inside it.
