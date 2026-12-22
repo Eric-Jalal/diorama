@@ -147,7 +147,7 @@ over the other, and none could be read.
 ([`ALOFT`](https://github.com/Eric-Jalal/diorama/blob/ed6b1a6e41bb28d4a512bab072cbc29792dfbfe2/crates/app/src/stage.rs#L44), [`names`](https://github.com/Eric-Jalal/diorama/blob/ed6b1a6e41bb28d4a512bab072cbc29792dfbfe2/crates/app/src/stage.rs#L322)) Its letters are at most 13
 pixels high (times the scale of the screen), the height of a sign's (D56). From further off the
 board is its size in the world, shrinks with distance, and is left out under 7 pixels as
-every name is (D24). From nearer the board is made smaller where it hangs, about the middle
+every name is (D23). From nearer the board is made smaller where it hangs, about the middle
 of its lower edge, so it stays just over its thing and the thing grows under it. A name
 written on a thing's own face is not held back: it is part of the thing.
 
