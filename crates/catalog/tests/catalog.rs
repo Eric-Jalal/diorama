@@ -178,3 +178,48 @@ fn the_document_lists_every_kind_as_the_catalogue_has_it() {
         assert!(row.contains(&shape) && row.contains(role.about), "{}: {row}", role.name);
     }
 }
+
+#[test]
+fn the_example_estates_say_what_there_is_and_the_catalogue_how_it_is_drawn() {
+    let estates = [
+        (Provider::Aws, include_str!("../../../examples/aws/estate.jsonl")),
+        (Provider::Gcp, include_str!("../../../examples/gcp/estate.jsonl")),
+    ];
+    for (provider, text) in estates {
+        let mut world = World::new();
+        world.apply_all(kinds(None));
+        let mut own = Vec::new();
+        for line in text.lines() {
+            match diorama_feed::read(line) {
+                diorama_feed::Line::Nothing => {}
+                diorama_feed::Line::Delta(delta) => {
+                    if let Delta::Kind(kind) = &delta {
+                        own.push(kind.name.clone());
+                    }
+                    world.apply(delta);
+                }
+                other => panic!("{}: a line that is not a change: {other:?}", provider.name()),
+            }
+        }
+        assert!(own.iter().all(|name| entry(name).is_none()), "the file defines no kind the catalogue has");
+        let listed = world.entities().filter(|thing| entry(&thing.kind).is_some());
+        let listed: Vec<_> = listed.collect();
+        assert!(listed.len() >= 35, "{}: {} things of listed kinds", provider.name(), listed.len());
+        assert!(listed.iter().all(|thing| entry(&thing.kind).unwrap().provider == provider));
+        for thing in world.entities() {
+            assert!(entry(&thing.kind).is_some() || own.contains(&thing.kind), "{} is of no known kind", thing.key);
+            assert!(thing.parent.as_ref().is_none_or(|parent| world.get(parent).is_some()), "{}", thing.key);
+        }
+        for link in world.relations() {
+            assert!(world.get(&link.from).is_some() && world.get(&link.to).is_some(), "{} to {}", link.from, link.to);
+        }
+        let families: HashSet<Family> =
+            listed.iter().map(|thing| entry(&thing.kind).unwrap().is.role().family).collect();
+        assert_eq!(families.len(), Family::ALL.len(), "{}: something of every family", provider.name());
+        let members = listed.iter().filter(|thing| entry(&thing.kind).unwrap().is == Is::Member);
+        for member in members {
+            let group = world.get(member.parent.as_ref().unwrap()).unwrap();
+            assert_eq!(entry(&group.kind).unwrap().is, Is::Group, "{} is one of a group", member.key);
+        }
+    }
+}

@@ -1,0 +1,86 @@
+# A Google Cloud project, made up, as the catalogue draws it: nothing here says a shape, a size
+# or a colour. Each thing is named as Cloud Asset Inventory names its type; see
+# docs/graphics/resources.md.
+#   diorama --file examples/gcp/estate.jsonl
+#
+# A network here spans regions and its subnets are regional, so the shell stands on the
+# project and the regions are told by the subnets. What stands outside the shell is reached
+# through Google's own network.
+
+{"op":"kind","name":"internet","shape":"plaza","arrange":"pack","size":[9,0.5,9],"color":[0.62,0.36,0.28],"order":-1,"open_at":0.02}
+{"op":"kind","name":"people","shape":"laptop","size":[1.8,1.2,1.3],"color":[0.74,0.76,0.8]}
+{"op":"kind","name":"https","line":"cable","color":[0.55,0.75,1.0]}
+{"op":"kind","name":"sql","line":"cable","color":[0.72,0.62,1.0]}
+{"op":"kind","name":"events","line":"cable","color":[0.95,0.6,0.3]}
+{"op":"kind","name":"deploys","line":"cable","color":[0.85,0.75,0.35]}
+{"op":"kind","name":"reads","line":"tie","color":[0.8,0.7,0.35]}
+{"op":"kind","name":"acts as","line":"tie","color":[0.35,0.7,0.8]}
+{"op":"kind","name":"watches","line":"tie","color":[0.9,0.5,0.35]}
+
+{"op":"put","key":"net","kind":"internet","name":"public internet"}
+{"op":"put","key":"net/customers","kind":"people","name":"customers","parent":"net","status":"ok"}
+
+{"op":"put","key":"gcp","kind":"cloudresourcemanager.googleapis.com/Project","name":"shop-prod","attrs":{"number":"123456789012"}}
+
+# On the project, outside the network.
+{"op":"put","key":"gcp/dns","kind":"dns.googleapis.com/ManagedZone","name":"shop.example.com","parent":"gcp","status":"ok"}
+{"op":"put","key":"gcp/lb","kind":"compute.googleapis.com/ForwardingRule","name":"shop-https","parent":"gcp","status":"ok","load":0.4}
+{"op":"put","key":"gcp/armor","kind":"compute.googleapis.com/SecurityPolicy","name":"edge-rules","parent":"gcp","status":"ok"}
+{"op":"put","key":"gcp/api","kind":"run.googleapis.com/Service","name":"api","parent":"gcp","status":"ok","load":0.5}
+{"op":"put","key":"gcp/api/1","kind":"run.googleapis.com/Revision","name":"api-00041","parent":"gcp/api","status":"ok","load":0.55}
+{"op":"put","key":"gcp/api/2","kind":"run.googleapis.com/Revision","name":"api-00042","parent":"gcp/api","status":"progressing","load":0.1}
+{"op":"put","key":"gcp/resize","kind":"cloudfunctions.googleapis.com/Function","name":"resize-image","parent":"gcp","status":"ok"}
+{"op":"put","key":"gcp/orders","kind":"pubsub.googleapis.com/Topic","name":"orders","parent":"gcp","status":"ok"}
+{"op":"put","key":"gcp/orders-sub","kind":"pubsub.googleapis.com/Subscription","name":"orders-to-fulfil","parent":"gcp","status":"ok","load":0.3}
+{"op":"put","key":"gcp/tasks","kind":"cloudtasks.googleapis.com/Queue","name":"emails","parent":"gcp","status":"ok","load":0.15}
+{"op":"put","key":"gcp/nightly","kind":"cloudscheduler.googleapis.com/Job","name":"nightly-export","parent":"gcp","status":"ok"}
+{"op":"put","key":"gcp/uploads","kind":"storage.googleapis.com/Bucket","name":"shop-uploads","parent":"gcp","status":"ok"}
+{"op":"put","key":"gcp/exports","kind":"storage.googleapis.com/Bucket","name":"shop-exports","parent":"gcp","status":"ok"}
+{"op":"put","key":"gcp/warehouse","kind":"bigquery.googleapis.com/Dataset","name":"analytics","parent":"gcp","status":"ok","load":0.45}
+{"op":"put","key":"gcp/logs","kind":"logging.googleapis.com/LogBucket","name":"_Default","parent":"gcp","status":"ok","load":0.6}
+{"op":"put","key":"gcp/images","kind":"artifactregistry.googleapis.com/Repository","name":"shop","parent":"gcp","status":"ok"}
+{"op":"put","key":"gcp/sa-api","kind":"iam.googleapis.com/ServiceAccount","name":"api@shop-prod","parent":"gcp","status":"ok"}
+{"op":"put","key":"gcp/sa-nodes","kind":"iam.googleapis.com/ServiceAccount","name":"gke-nodes@shop-prod","parent":"gcp","status":"ok"}
+{"op":"put","key":"gcp/secret","kind":"secretmanager.googleapis.com/Secret","name":"orders-db-password","parent":"gcp","status":"ok"}
+{"op":"put","key":"gcp/key","kind":"cloudkms.googleapis.com/CryptoKey","name":"shop-data","parent":"gcp","status":"ok"}
+{"op":"put","key":"gcp/alert","kind":"monitoring.googleapis.com/AlertPolicy","name":"api-errors","parent":"gcp","status":"warn","load":0.85}
+
+# The network, with a subnet in each of two regions.
+{"op":"put","key":"gcp/vpc","kind":"compute.googleapis.com/Network","name":"prod","parent":"gcp"}
+{"op":"put","key":"gcp/vpc/connector","kind":"vpcaccess.googleapis.com/Connector","name":"run-to-vpc","parent":"gcp/vpc","status":"ok"}
+{"op":"put","key":"gcp/vpc/fw","kind":"compute.googleapis.com/Firewall","name":"allow-lb-health","parent":"gcp/vpc","status":"ok"}
+{"op":"put","key":"gcp/vpc/north","kind":"compute.googleapis.com/Subnetwork","name":"europe-north1","parent":"gcp/vpc","attrs":{"cidr":"10.10.0.0/20"}}
+{"op":"put","key":"gcp/vpc/north/gke","kind":"container.googleapis.com/Cluster","name":"shop","parent":"gcp/vpc/north","status":"ok"}
+{"op":"put","key":"gcp/vpc/north/gke/pool","kind":"container.googleapis.com/NodePool","name":"default-pool","parent":"gcp/vpc/north/gke","status":"ok","load":0.5}
+{"op":"put","key":"gcp/vpc/north/gke/pool/1","kind":"compute.googleapis.com/ManagedInstance","name":"gke-shop-a1","parent":"gcp/vpc/north/gke/pool","status":"ok","load":0.52}
+{"op":"put","key":"gcp/vpc/north/gke/pool/2","kind":"compute.googleapis.com/ManagedInstance","name":"gke-shop-b2","parent":"gcp/vpc/north/gke/pool","status":"ok","load":0.47}
+{"op":"put","key":"gcp/vpc/north/gke/pool/3","kind":"compute.googleapis.com/ManagedInstance","name":"gke-shop-c3","parent":"gcp/vpc/north/gke/pool","status":"ok","load":0.5}
+{"op":"put","key":"gcp/vpc/north/db","kind":"sqladmin.googleapis.com/Instance","name":"orders","parent":"gcp/vpc/north","status":"ok","load":0.35}
+{"op":"put","key":"gcp/vpc/north/cache","kind":"redis.googleapis.com/Instance","name":"sessions","parent":"gcp/vpc/north","status":"ok","load":0.65}
+{"op":"put","key":"gcp/vpc/north/nat","kind":"compute.googleapis.com/Router","name":"nat-north","parent":"gcp/vpc/north","status":"ok"}
+{"op":"put","key":"gcp/vpc/west","kind":"compute.googleapis.com/Subnetwork","name":"europe-west4","parent":"gcp/vpc","attrs":{"cidr":"10.20.0.0/20"}}
+{"op":"put","key":"gcp/vpc/west/batch","kind":"compute.googleapis.com/InstanceGroupManager","name":"batch","parent":"gcp/vpc/west","status":"ok","load":0.3}
+{"op":"put","key":"gcp/vpc/west/batch/1","kind":"compute.googleapis.com/ManagedInstance","name":"batch-x7k2","parent":"gcp/vpc/west/batch","status":"ok","load":0.3}
+{"op":"put","key":"gcp/vpc/west/batch/2","kind":"compute.googleapis.com/ManagedInstance","name":"batch-m4p9","parent":"gcp/vpc/west/batch","status":"ok","load":0.3}
+{"op":"put","key":"gcp/vpc/west/scaler","kind":"compute.googleapis.com/Autoscaler","name":"batch","parent":"gcp/vpc/west","status":"ok","load":0.3}
+{"op":"put","key":"gcp/vpc/west/vm","kind":"compute.googleapis.com/Instance","name":"build-01","parent":"gcp/vpc/west","status":"ok","load":0.2}
+{"op":"put","key":"gcp/vpc/west/disk","kind":"compute.googleapis.com/Disk","name":"build-cache","parent":"gcp/vpc/west","status":"ok","load":0.7}
+
+{"op":"link","from":"net/customers","to":"gcp/lb","kind":"https"}
+{"op":"link","from":"gcp/lb","to":"gcp/api","kind":"https"}
+{"op":"link","from":"gcp/lb","to":"gcp/vpc/north/gke","kind":"https"}
+{"op":"link","from":"gcp/api","to":"gcp/vpc/connector","kind":"https"}
+{"op":"link","from":"gcp/vpc/connector","to":"gcp/vpc/north/db","kind":"sql"}
+{"op":"link","from":"gcp/vpc/connector","to":"gcp/vpc/north/cache","kind":"sql"}
+{"op":"link","from":"gcp/api","to":"gcp/orders","kind":"events"}
+{"op":"link","from":"gcp/orders","to":"gcp/orders-sub","kind":"events"}
+{"op":"link","from":"gcp/orders-sub","to":"gcp/vpc/north/gke","kind":"events"}
+{"op":"link","from":"gcp/uploads","to":"gcp/resize","kind":"events"}
+{"op":"link","from":"gcp/nightly","to":"gcp/vpc/west/batch","kind":"events"}
+{"op":"link","from":"gcp/vpc/west/batch","to":"gcp/exports","kind":"sql"}
+{"op":"link","from":"gcp/exports","to":"gcp/warehouse","kind":"sql"}
+{"op":"link","from":"gcp/images","to":"gcp/api","kind":"deploys"}
+{"op":"link","from":"gcp/api","to":"gcp/sa-api","kind":"acts as"}
+{"op":"link","from":"gcp/vpc/north/gke/pool","to":"gcp/sa-nodes","kind":"acts as"}
+{"op":"link","from":"gcp/api","to":"gcp/secret","kind":"reads"}
+{"op":"link","from":"gcp/alert","to":"gcp/api","kind":"watches"}

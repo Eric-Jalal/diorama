@@ -6,3 +6,6 @@ publish.workspace = true
 
 [dependencies]
 diorama-model.workspace = true
+
+[dev-dependencies]
+diorama-feed.workspace = true

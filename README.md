@@ -38,6 +38,7 @@ cargo run -p diorama -- --file my-estate.jsonl --kube CONTEXT --inside net/dev/a
 cargo run -p diorama -- --feed "python3 examples/docker/feed.py"
 cargo run -p diorama -- --file examples/shapes/roles.jsonl   # every shape for what a thing does
 cargo run -p diorama -- --legend aws                         # every kind of thing AWS has, as it is drawn
+cargo run -p diorama -- --file examples/aws/estate.jsonl     # a made-up AWS account; examples/gcp for Google Cloud
 cargo run -p diorama -- --help
 ```
 

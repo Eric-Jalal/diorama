@@ -86,6 +86,7 @@ pub static ENTRIES: &[Entry] = &[
     e(Aws, "AWS::ECS::Service", "ecs service", Is::Group),
     e(Aws, "AWS::AppRunner::Service", "app runner", Is::Group),
     e(Aws, "AWS::ECS::Task", "ecs task", Is::Member), // not a resource type
+    e(Aws, "AWS::AutoScaling::Instance", "instance", Is::Member), // not a resource type: a machine as one of its group
     e(Aws, "AWS::Lambda::Function", "lambda", Is::Function),
     e(Aws, "AWS::Scheduler::Schedule", "schedule", Is::Schedule),
     e(Aws, "AWS::Events::Rule", "events rule", Is::Schedule),
@@ -162,6 +163,8 @@ pub static ENTRIES: &[Entry] = &[
     e(Gcp, "run.googleapis.com/Service", "cloud run", Is::Group),
     e(Gcp, "run.googleapis.com/Job", "cloud run job", Is::Group),
     e(Gcp, "appengine.googleapis.com/Service", "app engine", Is::Group),
+    e(Gcp, "compute.googleapis.com/ManagedInstance", "instance", Is::Member), // not an asset type: a machine as one of its group
+    e(Gcp, "run.googleapis.com/Revision", "revision", Is::Member),
     e(Gcp, "cloudfunctions.googleapis.com/Function", "cloud function", Is::Function),
     e(Gcp, "cloudscheduler.googleapis.com/Job", "scheduler job", Is::Schedule),
     // Google Cloud: what connects.

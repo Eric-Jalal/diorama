@@ -49,3 +49,5 @@ the commit they were written against.
   shore when its place was taken (D56, D58).
 - 2026-12-22: [resources.md](resources.md) written with the catalogue (decisions D71 to D76).
   Marked in place in [roles.md](roles.md): that no source used the shapes.
+- 2026-12-22: two example estates added to [resources.md](resources.md) (decisions D77 and D78):
+  an AWS account and a Google Cloud project that say only what there is.

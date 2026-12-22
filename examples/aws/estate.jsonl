@@ -1,0 +1,110 @@
+# An AWS account, made up, as the catalogue draws it: nothing here says a shape, a size or a
+# colour. Each thing is named as CloudFormation names its type; see docs/graphics/resources.md.
+#   diorama --file examples/aws/estate.jsonl
+#
+# What stands under the shell is in the network; what stands outside it on the region's ground
+# is reached through AWS's own network; what stands on the account outside the region is global.
+
+# Three kinds the catalogue does not have: the internet, people, and how links are drawn.
+{"op":"kind","name":"internet","shape":"plaza","arrange":"pack","size":[9,0.5,9],"color":[0.62,0.36,0.28],"order":-1,"open_at":0.02}
+{"op":"kind","name":"people","shape":"laptop","size":[1.8,1.2,1.3],"color":[0.74,0.76,0.8]}
+{"op":"kind","name":"https","line":"cable","color":[0.55,0.75,1.0]}
+{"op":"kind","name":"sql","line":"cable","color":[0.72,0.62,1.0]}
+{"op":"kind","name":"events","line":"cable","color":[0.95,0.6,0.3]}
+{"op":"kind","name":"deploys","line":"cable","color":[0.85,0.75,0.35]}
+{"op":"kind","name":"reads","line":"tie","color":[0.8,0.7,0.35]}
+{"op":"kind","name":"acts as","line":"tie","color":[0.35,0.7,0.8]}
+{"op":"kind","name":"watches","line":"tie","color":[0.9,0.5,0.35]}
+{"op":"kind","name":"scales","line":"tie","color":[0.4,0.75,0.5]}
+
+{"op":"put","key":"net","kind":"internet","name":"public internet"}
+{"op":"put","key":"net/customers","kind":"people","name":"customers","parent":"net","status":"ok"}
+{"op":"put","key":"net/anyone","kind":"people","name":"anyone","parent":"net"}
+
+{"op":"put","key":"aws","kind":"AWS::Organizations::Account","name":"shop-prod","attrs":{"account":"111122223333"}}
+
+# Global: on the account, outside any region.
+{"op":"put","key":"aws/zone","kind":"AWS::Route53::HostedZone","name":"shop.example.com","parent":"aws","status":"ok"}
+{"op":"put","key":"aws/cdn","kind":"AWS::CloudFront::Distribution","name":"shop-edge","parent":"aws","status":"ok"}
+{"op":"put","key":"aws/waf","kind":"AWS::WAFv2::WebACL","name":"edge-rules","parent":"aws","status":"ok"}
+{"op":"put","key":"aws/role-api","kind":"AWS::IAM::Role","name":"api-task","parent":"aws","status":"ok"}
+{"op":"put","key":"aws/role-worker","kind":"AWS::IAM::Role","name":"worker","parent":"aws","status":"ok"}
+{"op":"put","key":"aws/policy","kind":"AWS::IAM::ManagedPolicy","name":"orders-read-write","parent":"aws","status":"ok"}
+{"op":"put","key":"aws/ops","kind":"AWS::IAM::Group","name":"operators","parent":"aws","status":"ok"}
+{"op":"put","key":"aws/stack","kind":"AWS::CloudFormation::Stack","name":"shop","parent":"aws","status":"ok"}
+
+# One region.
+{"op":"put","key":"aws/eu","kind":"AWS::Region","name":"eu-north-1","parent":"aws"}
+
+# In the region, outside the network.
+{"op":"put","key":"aws/eu/site","kind":"AWS::S3::Bucket","name":"shop-site","parent":"aws/eu","status":"ok"}
+{"op":"put","key":"aws/eu/uploads","kind":"AWS::S3::Bucket","name":"shop-uploads","parent":"aws/eu","status":"ok"}
+{"op":"put","key":"aws/eu/orders","kind":"AWS::SQS::Queue","name":"orders","parent":"aws/eu","status":"ok","load":0.35}
+{"op":"put","key":"aws/eu/dead","kind":"AWS::SQS::Queue","name":"orders-dead-letter","parent":"aws/eu","status":"warn","load":0.8}
+{"op":"put","key":"aws/eu/placed","kind":"AWS::SNS::Topic","name":"order-placed","parent":"aws/eu","status":"ok"}
+{"op":"put","key":"aws/eu/worker","kind":"AWS::Lambda::Function","name":"fulfil-order","parent":"aws/eu","status":"ok"}
+{"op":"put","key":"aws/eu/report","kind":"AWS::Lambda::Function","name":"nightly-report","parent":"aws/eu","status":"ok"}
+{"op":"put","key":"aws/eu/nightly","kind":"AWS::Scheduler::Schedule","name":"every night at two","parent":"aws/eu","status":"ok"}
+{"op":"put","key":"aws/eu/carts","kind":"AWS::DynamoDB::Table","name":"carts","parent":"aws/eu","status":"ok","load":0.2}
+{"op":"put","key":"aws/eu/lake","kind":"AWS::Athena::WorkGroup","name":"analytics","parent":"aws/eu","status":"ok","load":0.4}
+{"op":"put","key":"aws/eu/logs","kind":"AWS::Logs::LogGroup","name":"/shop/api","parent":"aws/eu","status":"ok","load":0.55}
+{"op":"put","key":"aws/eu/images","kind":"AWS::ECR::Repository","name":"shop/api","parent":"aws/eu","status":"ok"}
+{"op":"put","key":"aws/eu/pipeline","kind":"AWS::CodePipeline::Pipeline","name":"release","parent":"aws/eu","status":"ok","load":0.3}
+{"op":"put","key":"aws/eu/db-secret","kind":"AWS::SecretsManager::Secret","name":"orders-db","parent":"aws/eu","status":"ok"}
+{"op":"put","key":"aws/eu/key","kind":"AWS::KMS::Key","name":"shop-data","parent":"aws/eu","status":"ok"}
+{"op":"put","key":"aws/eu/flags","kind":"AWS::SSM::Parameter","name":"/shop/flags","parent":"aws/eu","status":"ok"}
+{"op":"put","key":"aws/eu/alarm","kind":"AWS::CloudWatch::Alarm","name":"api-5xx","parent":"aws/eu","status":"ok","load":0.1}
+
+# The network: a public and a private subnet.
+{"op":"put","key":"aws/eu/vpc","kind":"AWS::EC2::VPC","name":"prod","parent":"aws/eu","attrs":{"cidr":"10.0.0.0/16"}}
+{"op":"put","key":"aws/eu/vpc/igw","kind":"AWS::EC2::InternetGateway","name":"prod-igw","parent":"aws/eu/vpc","status":"ok"}
+{"op":"put","key":"aws/eu/vpc/public","kind":"AWS::EC2::Subnet","name":"public-a","parent":"aws/eu/vpc","attrs":{"cidr":"10.0.0.0/24"}}
+{"op":"put","key":"aws/eu/vpc/public/alb","kind":"AWS::ElasticLoadBalancingV2::LoadBalancer","name":"shop-alb","parent":"aws/eu/vpc/public","status":"ok","load":0.45}
+{"op":"put","key":"aws/eu/vpc/public/nat","kind":"AWS::EC2::NatGateway","name":"nat-a","parent":"aws/eu/vpc/public","status":"ok"}
+{"op":"put","key":"aws/eu/vpc/public/bastion","kind":"AWS::EC2::Instance","name":"bastion","parent":"aws/eu/vpc/public","status":"ok","load":0.05}
+{"op":"put","key":"aws/eu/vpc/private","kind":"AWS::EC2::Subnet","name":"private-a","parent":"aws/eu/vpc","attrs":{"cidr":"10.0.16.0/20"}}
+{"op":"put","key":"aws/eu/vpc/private/api","kind":"AWS::ECS::Service","name":"api","parent":"aws/eu/vpc/private","status":"ok","load":0.5}
+{"op":"put","key":"aws/eu/vpc/private/api/1","kind":"AWS::ECS::Task","name":"api-7c1f","parent":"aws/eu/vpc/private/api","status":"ok","load":0.55}
+{"op":"put","key":"aws/eu/vpc/private/api/2","kind":"AWS::ECS::Task","name":"api-a09e","parent":"aws/eu/vpc/private/api","status":"ok","load":0.48}
+{"op":"put","key":"aws/eu/vpc/private/api/3","kind":"AWS::ECS::Task","name":"api-d3b2","parent":"aws/eu/vpc/private/api","status":"progressing","load":0.1}
+{"op":"put","key":"aws/eu/vpc/private/web","kind":"AWS::AutoScaling::AutoScalingGroup","name":"web","parent":"aws/eu/vpc/private","status":"ok","load":0.6}
+{"op":"put","key":"aws/eu/vpc/private/web/1","kind":"AWS::AutoScaling::Instance","name":"i-0a1b","parent":"aws/eu/vpc/private/web","status":"ok","load":0.62}
+{"op":"put","key":"aws/eu/vpc/private/web/2","kind":"AWS::AutoScaling::Instance","name":"i-0c2d","parent":"aws/eu/vpc/private/web","status":"ok","load":0.58}
+{"op":"put","key":"aws/eu/vpc/private/web/3","kind":"AWS::AutoScaling::Instance","name":"i-0e3f","parent":"aws/eu/vpc/private/web","status":"ok","load":0.66}
+{"op":"put","key":"aws/eu/vpc/private/web/4","kind":"AWS::AutoScaling::Instance","name":"i-0a4b","parent":"aws/eu/vpc/private/web","status":"ok","load":0.6}
+{"op":"put","key":"aws/eu/vpc/private/scaling","kind":"AWS::AutoScaling::ScalingPolicy","name":"web-cpu-60","parent":"aws/eu/vpc/private","status":"ok","load":0.6}
+{"op":"put","key":"aws/eu/vpc/private/db","kind":"AWS::RDS::DBInstance","name":"orders-db","parent":"aws/eu/vpc/private","status":"warn","load":0.3,"attrs":{"port":"5432 open to 0.0.0.0/0"}}
+{"op":"put","key":"aws/eu/vpc/private/cache","kind":"AWS::ElastiCache::CacheCluster","name":"sessions","parent":"aws/eu/vpc/private","status":"ok","load":0.7}
+{"op":"put","key":"aws/eu/vpc/private/db-sg","kind":"AWS::EC2::SecurityGroup","name":"orders-db-sg","parent":"aws/eu/vpc/private","status":"warn","attrs":{"allows":"5432 from 0.0.0.0/0"}}
+{"op":"put","key":"aws/eu/vpc/private/volume","kind":"AWS::EFS::FileSystem","name":"shared","parent":"aws/eu/vpc/private","status":"ok","load":0.25}
+
+# In from the internet.
+{"op":"link","from":"net/customers","to":"aws/cdn","kind":"https"}
+{"op":"link","from":"aws/cdn","to":"aws/eu/site","kind":"https"}
+{"op":"link","from":"aws/cdn","to":"aws/eu/vpc/public/alb","kind":"https"}
+{"op":"link","from":"aws/eu/vpc/public/alb","to":"aws/eu/vpc/private/web","kind":"https"}
+{"op":"link","from":"aws/eu/vpc/private/web","to":"aws/eu/vpc/private/api","kind":"https"}
+
+# What the service talks to.
+{"op":"link","from":"aws/eu/vpc/private/api","to":"aws/eu/vpc/private/db","kind":"sql"}
+{"op":"link","from":"aws/eu/vpc/private/api","to":"aws/eu/vpc/private/cache","kind":"sql"}
+{"op":"link","from":"aws/eu/vpc/private/api","to":"aws/eu/orders","kind":"events"}
+{"op":"link","from":"aws/eu/orders","to":"aws/eu/worker","kind":"events"}
+{"op":"link","from":"aws/eu/orders","to":"aws/eu/dead","kind":"events"}
+{"op":"link","from":"aws/eu/worker","to":"aws/eu/carts","kind":"sql"}
+{"op":"link","from":"aws/eu/worker","to":"aws/eu/placed","kind":"events"}
+{"op":"link","from":"aws/eu/nightly","to":"aws/eu/report","kind":"events"}
+{"op":"link","from":"aws/eu/report","to":"aws/eu/lake","kind":"sql"}
+{"op":"link","from":"aws/eu/pipeline","to":"aws/eu/images","kind":"deploys"}
+{"op":"link","from":"aws/eu/images","to":"aws/eu/vpc/private/api","kind":"deploys"}
+
+# Asked about by choosing an end: who acts as what, what reads what, what watches and scales.
+{"op":"link","from":"aws/eu/vpc/private/api","to":"aws/role-api","kind":"acts as"}
+{"op":"link","from":"aws/eu/worker","to":"aws/role-worker","kind":"acts as"}
+{"op":"link","from":"aws/eu/vpc/private/api","to":"aws/eu/db-secret","kind":"reads"}
+{"op":"link","from":"aws/eu/vpc/private/api","to":"aws/eu/flags","kind":"reads"}
+{"op":"link","from":"aws/eu/alarm","to":"aws/eu/vpc/public/alb","kind":"watches"}
+{"op":"link","from":"aws/eu/vpc/private/scaling","to":"aws/eu/vpc/private/web","kind":"scales"}
+
+# The one that should not be there: anyone on the internet reaches the database.
+{"op":"link","from":"net/anyone","to":"aws/eu/vpc/private/db","kind":"reaches"}
