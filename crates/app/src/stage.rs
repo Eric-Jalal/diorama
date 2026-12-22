@@ -23,9 +23,8 @@ pub enum Edges {
 /// many pixels across the ground is, and how strongly the sign is wanted.
 struct Wanted {
     item: usize,
+    /// The middle of the ground, at the height of the tallest thing on it.
     at: Vec3,
-    /// The place on the far side of the ground, where the sign stands if it cannot hang here.
-    beyond: Vec3,
     across: f32,
     alpha: f32,
 }
@@ -337,10 +336,9 @@ impl Stage {
             if ground && !chosen && !pointed {
                 let across = size.x.max(size.z) * sight.focal / (center - sight.eye).length().max(1e-4);
                 let need = (1.0 - clear(least, full, letters)) * clear(34.0 * sight.scale, 50.0 * sight.scale, across);
-                let at = if plate.lies == Lies::Rim { board.at(board.wide / 2.0, 0.0) } else { board.middle() };
-                let beyond = Vec3::new(2.0 * center.x - at.x, at.y, 2.0 * center.z - at.z);
+                let at = Vec3::new(center.x, shown.center.y + shown.size.y / 2.0, center.z);
                 if need > 0.02 {
-                    wanted.push(Wanted { item: shown.item, at, beyond, across, alpha: need });
+                    wanted.push(Wanted { item: shown.item, at, across, alpha: need });
                 }
             }
             if alpha <= 0.02 {
@@ -450,10 +448,9 @@ impl Stage {
     }
 
     /// A name one can read for ground whose own is too small: its kind and its name on a board
-    /// that hangs from its shore where that is nearest the eye, faces the eye, and is as large
-    /// on the screen from any distance. It hangs outside the ground it names, so it does not
-    /// cover it, and nothing hides it. The largest ground is served first, and a sign that
-    /// would lie over one already set is left out.
+    /// that hangs over the middle of the ground, above what stands on it, faces the eye, and is
+    /// as large on the screen from any distance. Nothing hides it. The largest ground is served
+    /// first; a sign that would lie over one already set is lifted clear of it, or left out.
     fn signs(
         &self,
         frame: &mut Frame,
@@ -470,23 +467,35 @@ impl Stage {
             let item = self.layout.item(sign.item);
             let (kind, name) = (item.kind.to_uppercase(), script.fitted(&item.label, 22.0));
             let long = line(script, &kind, &name);
-            // It hangs under the near shore; if another sign is there, it stands over the far one.
-            let hung = [(sign.at, true), (sign.beyond, false)].into_iter().find_map(|(at, under)| {
-                let depth = (at - sight.eye).dot(ahead);
-                if depth <= 1e-3 {
-                    return None;
-                }
-                let em = letters * depth / sight.focal;
-                let (wide, tall) = (em * long, em / MOST);
-                let foot = at + sight.up * if under { -(tall + 0.6 * em) } else { 0.6 * em };
-                let board =
-                    Board { corner: foot - sight.right * wide / 2.0, right: sight.right, up: sight.up, wide, tall };
+            // It hangs over the middle of its ground, clear of what stands there; if another
+            // sign is in its place it is lifted clear of that, by no more than a line and a half.
+            let depth = (sign.at - sight.eye).dot(ahead);
+            if depth <= 1e-3 {
+                continue;
+            }
+            let em = letters * depth / sight.focal;
+            let (wide, tall) = (em * long, em / MOST);
+            let place = |lifted: f32| {
+                let foot = sign.at + sight.up * (0.5 * em + lifted * depth / sight.focal);
+                let corner = foot - sight.right * wide / 2.0;
+                let board = Board { corner, right: sight.right, up: sight.up, wide, tall };
                 // Where it lies on the screen, in pixels from the middle, with the margin of its backing.
                 let [x, y] = sight.pixel(board.middle())?;
                 let half = [(long / 2.0 + 0.9) * letters, (0.5 / MOST + 0.3) * letters];
-                let area = [x - half[0], y - half[1], x + half[0], y + half[1]];
-                (!taken.iter().any(|other| overlap(&area, other))).then_some((board, area))
-            });
+                Some((board, [x - half[0], y - half[1], x + half[0], y + half[1]]))
+            };
+            let (mut lifted, mut hung) = (0.0, None);
+            while let Some((board, area)) = place(lifted) {
+                let highest = taken.iter().filter(|other| overlap(&area, other)).map(|other| other[3]).reduce(f32::max);
+                let Some(highest) = highest else {
+                    hung = Some((board, area));
+                    break;
+                };
+                lifted += highest - area[1] + 1.0;
+                if lifted > 1.5 * (area[3] - area[1]) {
+                    break;
+                }
+            }
             let Some((board, area)) = hung else {
                 continue;
             };
@@ -832,7 +841,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sign_hangs_outside_the_ground_it_names_and_is_as_large_from_any_distance() {
+    fn a_sign_hangs_over_the_middle_of_the_ground_it_names_and_is_as_large_from_any_distance() {
         let mut stage = islands();
         stage.update(1.0, Vec3::new(0.0, 500.0, 500.0));
         let (east, reach) = stage.place("east").unwrap();
@@ -843,11 +852,21 @@ mod tests {
             let right = ahead.cross(Vec3::Y).normalize();
             let sight = Sight { eye, right, up: right.cross(ahead), focal: 1000.0, scale: 1.0 };
             let frame = seen(&mut stage, eye, east);
-            let plate = frame.signs.iter().find(|label| label.round >= 0.0 && label.color[0] < 0.02).unwrap();
+            // The two islands lie one behind the other from here; the one looked at is the
+            // further, so its sign is the higher on the screen.
+            let height =
+                |plate: &&diorama_render::Label| sight.pixel(Vec3::from(plate.corner)).map_or(f32::MIN, |at| at[1]);
+            let plates = frame.signs.iter().filter(|label| label.round >= 0.0 && label.color[0] < 0.02);
+            let plate = plates.max_by(|one, other| height(one).total_cmp(&height(other))).unwrap();
             let (low, high) = (Vec3::from(plate.corner), Vec3::from(plate.corner) + Vec3::from(plate.up) * plate.tall);
+            let across = Vec3::from(plate.corner) + Vec3::from(plate.right) * plate.wide;
+            let (left, right) = (sight.pixel(low).unwrap(), sight.pixel(across).unwrap());
             let (low, high) = (sight.pixel(low).unwrap(), sight.pixel(high).unwrap());
-            let shore = sight.pixel(east + Vec3::new(0.0, 0.0, reach * 0.6)).unwrap();
-            assert!(high[1] < shore[1], "the sign hangs below the near shore of its island");
+            let middle = sight.pixel(east).unwrap();
+            assert!(((left[0] + right[0]) / 2.0 - middle[0]).abs() < 2.0, "the sign is centred over its island");
+            assert!(low[1] > middle[1], "over its middle, above what stands on it");
+            let shores = [reach, -reach].map(|out| sight.pixel(east + Vec3::X * out * 0.9).unwrap()[0]);
+            assert!(left[0] > shores[1].min(shores[0]) - 60.0 && right[0] < shores[0].max(shores[1]) + 60.0);
             high[1] - low[1]
         };
         let (near, far) = (tall(16.0), tall(30.0));
@@ -855,13 +874,13 @@ mod tests {
         assert!(near > 20.0, "tall enough to read: {near} pixels");
     }
 
-    /// An island with things on it whose names hang in the air: `hovering` of them one over the
-    /// other above its middle, and `standing` on its ground.
+    /// A floor with things on it whose names hang in the air: `hovering` of them one over the
+    /// other above its middle, and `standing` on it.
     fn hubs(hovering: &[(&str, Status)], standing: usize) -> Stage {
         let mut stage = Stage::new();
-        stage.world.apply(Delta::Kind(
-            Kind::new("island").shape(Shape::Isle).arrange(Arrange::Pack).size(6.0, 0.4, 6.0).open_at(1e-4),
-        ));
+        // They stand in a plain box, not on ground: ground would have a sign, and a sign takes
+        // the place of a name.
+        stage.world.apply(Delta::Kind(Kind::new("island").size(6.0, 0.4, 6.0).open_at(1e-4)));
         stage.world.apply(Delta::Kind(Kind::new("hub").shape(Shape::Hub).size(1.5, 0.55, 1.5)));
         stage.world.apply(Delta::Put(Entity::new("isle", "island")));
         for (plane, (name, status)) in hovering.iter().enumerate() {
@@ -941,19 +960,21 @@ mod tests {
             let eye = middle + Vec3::new(0.0, 1.0, 0.02).normalize() * 30.0;
             (seen(stage, eye, middle), sight(eye, middle))
         };
+        // The floor they hover over is named too, on itself.
+        let floor = "ISLAND".len() + "isle".len();
         let (frame, sight) = from_above(&mut hubs(&[("a", Status::Ok), ("bb", Status::Ok), ("cccc", Status::Ok)], 0));
         let names = backings(&frame, &sight);
         assert_eq!(names.len(), 2, "one where it hangs, one a line higher, and no third");
         assert!(!overlap(&names[0], &names[1]));
         assert_eq!(
-            ink(&frame),
+            ink(&frame) - floor,
             "HUB2".len() + "bb".len() + "HUB3".len() + "cccc".len(),
             "the two nearest the eye are written"
         );
 
         let (frame, _) = from_above(&mut hubs(&[("a", Status::Error), ("bb", Status::Ok), ("cccc", Status::Ok)], 0));
         assert_eq!(
-            ink(&frame),
+            ink(&frame) - floor,
             "HUB1".len() + "a".len() + "HUB3".len() + "cccc".len(),
             "what is unwell comes before the near"
         );
@@ -962,7 +983,7 @@ mod tests {
         stage.hovered = Some("isle/a".to_string());
         let (frame, _) = from_above(&mut stage);
         assert_eq!(
-            ink(&frame),
+            ink(&frame) - floor,
             "HUB1".len() + "a".len() + "HUB3".len() + "cccc".len(),
             "and what is pointed at before all"
         );
