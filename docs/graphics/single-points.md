@@ -7,6 +7,11 @@ be lost with each.
 ![Single points of the estate: a ring of dashes round each](../shots/55-single-points.png)
 ![The orders database chosen: what would be lost with it is ringed and listed](../shots/56-single-point-chosen.png)
 
+Since 2026-12-29, later the same day, the marks are turquoise:
+
+![Single points in turquoise](../shots/59-single-points.png)
+![The orders database chosen, in turquoise](../shots/60-single-point-chosen.png)
+
 Nothing is declared for it. It is worked out from what a world already says: the links, what
 is inside what, and how many there are of each kind of thing.
 
@@ -70,7 +75,10 @@ standby, is for its source to say in `copies`.
 **D93, 2026-12-29. Three colours for three questions.** ([`BUILT`](https://github.com/Eric-Jalal/diorama/blob/b370980d3dc2966e8320432b7f62782226195977/crates/app/src/stage.rs#L110)) Is it well: the
 lamps, green to red. Is it pressed: the heat of the lines, blue to red
 ([traffic.md](traffic.md)). Is it built so that it can break whole: one colour of its own,
-a magenta, for every finding about how a world is put together. The link that strays across
+~~a magenta~~ (**since 2026-12-29, later the same day, a turquoise**: the magenta could not be
+told from a calm line by an eye without the middle cones, see
+[../research/colour-vision.md](../research/colour-vision.md), D98; the two frames above show
+the magenta), for every finding about how a world is put together. The link that strays across
 a boundary is such a finding and takes that colour too; its orange-red was a neighbour of the
 red of a pressed line, and the two said different things.
 

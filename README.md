@@ -37,7 +37,7 @@ a ring marks the thing the pressure gathers at.
 A thing there is only one of, on which others rest, is found from the links and marked with a
 ring of dashes. Choosing it shows what would be lost with it.
 
-![A single point chosen: what would be lost is ringed and listed](docs/shots/56-single-point-chosen.png)
+![A single point chosen: what would be lost is ringed and listed](docs/shots/60-single-point-chosen.png)
 
 ## Run
 
@@ -78,6 +78,8 @@ named; it never uses whichever one happens to be current.
 
 - [docs/architecture.md](docs/architecture.md): how it is built, and the lines of JSON a source speaks.
 - [docs/vision-pro.md](docs/vision-pro.md): what is in place for Apple Vision Pro and what is not.
+- [docs/research/](docs/research/README.md): the questions this is built to answer, what others
+  found, how each answer is tested, and what was measured.
 - [docs/graphics/](docs/graphics/README.md): how it draws: the light, the shapes, the names, the
   networks, the islands, the workloads, the domes, the shapes for what things do and the tokens, each with
   what was decided and when.

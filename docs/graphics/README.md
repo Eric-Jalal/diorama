@@ -64,3 +64,7 @@ the commit they were written against.
   link in [networks.md](networks.md).
 - 2026-12-29: D96 and D97 added to [traffic.md](traffic.md): the simulated cluster has traffic
   that swells and surges, and in it pressure reaches back from where it starts.
+- 2026-12-29: D98 and D99 are in [../research/colour-vision.md](../research/colour-vision.md): the
+  colour of structure is turquoise, and colours that carry meaning are held to a distance by a
+  test. Marked in place: the magenta in [single-points.md](single-points.md) and
+  [networks.md](networks.md).
