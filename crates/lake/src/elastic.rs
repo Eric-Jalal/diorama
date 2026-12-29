@@ -9,7 +9,7 @@ use crate::ask::{Template, brief, encoded};
 use crate::http::{Answer, Call, Wire};
 use crate::{Budget, Counted, Entry, Head, Heads, Lake, MILLI, Nanos, SECOND, Slice, Spent};
 use diorama_model::{PHRASES, THROWN};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 /// How a shipper names things in what it sends to Elasticsearch.
@@ -216,17 +216,21 @@ impl<W: Wire> Elastic<W> {
         fields
     }
 
-    /// One stored line as an entry: its moment, and what it says as a line of JSON that
-    /// holds the message and the calls, which is unwrapped as any wrapped line is.
+    /// One stored line as an entry: its moment, and what it says. What is stored as said is
+    /// what was printed, a line or several that a shipper joined, and is handed on as it is.
+    /// Where the calls of a fault are stored beside it, the two are handed on as an event
+    /// that carries its calls, as a logger that writes JSON would have printed it.
     fn entry(&self, hit: &Value) -> Option<Entry> {
         let at = hit["sort"][0].as_i64()?;
-        let mut said = Map::new();
-        for field in self.fields.said.iter().chain(&self.fields.calls) {
-            if let Some(value) = at_field(&hit["_source"], field) {
-                said.insert(field.clone(), value.clone());
-            }
-        }
-        (!said.is_empty()).then(|| Entry { at, text: Value::Object(said).to_string() })
+        let source = &hit["_source"];
+        let said = self.fields.said.iter().find_map(|field| at_field(source, field).and_then(Value::as_str));
+        let calls = self.fields.calls.iter().find_map(|field| at_field(source, field));
+        let text = match (said, calls) {
+            (said, Some(calls)) => json!({"message": said.unwrap_or(""), "stack_trace": calls}).to_string(),
+            (Some(said), None) => said.to_string(),
+            (None, None) => return None,
+        };
+        Some(Entry { at, text })
     }
 }
 

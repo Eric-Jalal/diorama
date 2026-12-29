@@ -27,7 +27,8 @@ const DEEP: u8 = 3;
 
 /// Gives each line of what was printed, in order. Text that is not a JSON object is given as
 /// its lines; a line the runtime or a shipper wrapped is taken out of its `log`; a structured
-/// event gives its message and then the calls of its fault, as a console would have shown them.
+/// event gives its message, as one line, and then the calls of its fault, as a console would
+/// have shown them.
 pub fn unwrapped(text: &str, each: &mut dyn FnMut(&str)) {
     unwrap(text, DEEP, each);
 }
@@ -51,8 +52,22 @@ fn unwrap(text: &str, deeper: u8, each: &mut dyn FnMut(&str)) {
         }
         let said = SAID.iter().find_map(|key| event.get(*key).and_then(Value::as_str));
         let calls = CALLS.iter().find_map(|key| at(&event, key).and_then(lines_of));
+        // What is said may itself be the line a program printed, carried on by a shipper
+        // that did not look into it: then that line is what is unwrapped.
+        if let (Some(carried), None) = (said.filter(|said| said.trim_start().starts_with('{')), &calls)
+            && serde_json::from_str::<Value>(carried).is_ok_and(|inner| inner.is_object())
+        {
+            return unwrap(carried, deeper - 1, each);
+        }
         if said.is_some() || calls.is_some() {
-            said.into_iter().for_each(|said| plain(said, each));
+            // A message is one line, whatever line ends are written in it. A logger that
+            // writes JSON keeps what it is told on its one line, and what an outsider got it
+            // to say must not become lines of their own: with a line end and a made-up call
+            // in a name or an address, anybody could put a fault on the map. Only what is
+            // carried as calls is read as calls.
+            if let Some(said) = said {
+                each(&said.replace(['\n', '\r'], " "));
+            }
             calls.iter().flatten().for_each(|line| plain(line, each));
             return;
         }

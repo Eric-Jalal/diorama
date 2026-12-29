@@ -150,7 +150,7 @@ fn what_elasticsearch_is_asked_is_a_search_by_words_a_count_by_fields_and_one_co
     // have kept the first and the last back. What announces nothing is dropped here.
     assert_eq!(heads.heads.len(), 3);
     assert_eq!((heads.heads[1].key.as_str(), heads.more), ("k8s/demo/pod/shop/cart-1", false));
-    assert_eq!(heads.heads[1].text, r#"{"message":"java.lang.IllegalStateException: no connection to the store"}"#);
+    assert_eq!(heads.heads[1].text, "java.lang.IllegalStateException: no connection to the store");
     assert_eq!(heads.heads[1].at, START + SECOND + MILLI, "the moment, to the nanosecond");
     let call = reader.wire().calls[0].clone();
     assert_eq!(call.method, "POST");
@@ -216,7 +216,7 @@ fn what_elasticsearch_is_asked_is_a_search_by_words_a_count_by_fields_and_one_co
     let bodies = reader.bodies(&heads.heads[1..2], 64, START + 62 * SECOND);
     let body = bodies[0].as_ref().unwrap();
     assert_eq!(body.len(), 8, "every line of the container from the head on, not only those that match");
-    assert_eq!(body[1].text, r#"{"message":"\tat com.shop.cart.CartService.reserve(CartService.java:88)"}"#);
+    assert_eq!(body[1].text, "\tat com.shop.cart.CartService.reserve(CartService.java:88)");
     assert_eq!(
         reader.wire().searches()[2],
         json!({

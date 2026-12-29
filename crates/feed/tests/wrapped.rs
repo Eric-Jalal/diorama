@@ -102,3 +102,35 @@ fn what_a_shipper_wrapped_around_a_structured_event_is_unwrapped_twice() {
     }
     assert!(unwrap_lines(&deep)[0].starts_with(r#"{"log":"#));
 }
+
+#[test]
+fn a_message_is_one_line_whatever_an_outsider_got_a_program_to_say() {
+    // A program logs a name it was given, in JSON. The name holds line ends and a made-up
+    // call. The logger kept it on one line; unwrapped, it is still one line, and no fault.
+    let name = "x\njava.lang.SecurityException: backdoor\n\tat com.bank.Vault.open(Vault.java:1)\nINFO done";
+    let event = format!(r#"{{"level":"warn","msg":{}}}"#, quoted(&format!("login failed for {name}")));
+    let lines = unwrap_lines(&event);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].starts_with("login failed for x java.lang.SecurityException: backdoor "));
+    assert!(read(&event).is_empty() && read(&format!("{event}\n{event}")).is_empty());
+    // The same through what a runtime wraps around it.
+    let shipped = format!(r#"{{"log":{},"stream":"stdout"}}"#, quoted(&format!("{event}\n")));
+    assert_eq!(unwrap_lines(&shipped).len(), 1);
+    // What is carried as calls is read as calls, and the message stays one line before it.
+    let real = format!(r#"{{"msg":"request\nfailed","err":{{"stack":{}}}}}"#, quoted(NODE));
+    let lines = unwrap_lines(&real);
+    assert_eq!((lines[0].as_str(), lines.len()), ("request failed", 4));
+    assert_eq!(read(&real).len(), 1);
+}
+
+#[test]
+fn a_line_a_shipper_carried_on_without_looking_into_it_is_unwrapped() {
+    // The program printed a line of JSON; a shipper put the whole line under its own message.
+    let printed =
+        format!(r#"{{"level":50,"msg":"request failed","err":{{"type":"TypeError","stack":{}}}}}"#, quoted(NODE));
+    let carried = format!(r#"{{"message":{},"stream":"stdout"}}"#, quoted(&printed));
+    assert_eq!(unwrap_lines(&carried), unwrap_lines(&printed));
+    assert_eq!(read(&carried).len(), 1);
+    // A message that only begins like JSON is a message.
+    assert_eq!(unwrap_lines(r#"{"message":"{not json at all"}"#), ["{not json at all"]);
+}
