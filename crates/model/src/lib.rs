@@ -1,5 +1,6 @@
 mod delta;
 mod entity;
+mod fault;
 mod kind;
 mod reach;
 mod risk;
@@ -8,6 +9,7 @@ mod world;
 
 pub use delta::Delta;
 pub use entity::{Entity, Flow, Key, Relation, Status, Traffic};
+pub use fault::{FAULT, FRAME, Fault, Frame, fault_kinds, faults};
 pub use kind::{Arrange, Copies, FALLBACK, Fit, Kind, Line, Shape};
 pub use reach::{Reach, reach};
 pub use risk::{Single, single_points};

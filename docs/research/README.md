@@ -24,6 +24,7 @@ It breaks down into these, each with where it stands.
 | Q7 | Is it better in a headset than on a screen, and by how much? | not tried: no headset here | [vision-pro](../vision-pro.md) |
 | Q8 | Can everything that is written be read? | since 2026-12-29: every ink on a panel holds four and a half to one and panels are solid; text in the scene and the size of text are not measured | [legibility](legibility.md) |
 | Q9 | Does one layout answer every question? | since 2026-12-29: no, and there are two: the city for what runs where, the country for what is fenced in by what; no trial with people | [views](../graphics/views.md) |
+| Q10 | Can one get from a thing on the map to the line of code that broke in it? | since 2026-12-29: yes on the simulated cluster, from what the program printed, with no agent in it; logs of a real cluster are not read yet | [faults](../graphics/faults.md) |
 
 ## How a study is done
 
@@ -56,6 +57,8 @@ Three ways of testing are in use, and one is missing:
 | [Furnas 1986](https://www.ifs.tuwien.ac.at/~mlanzenberger/teaching/ps/ws06/stuff/p16-furnas.pdf) | a degree of interest for each part: what it matters by itself, less its distance from what is looked at | a folded part keeps its head and its count; the same measure is the one to use when the map itself folds |
 | [Cooper, Harvey and Kennedy](https://www.cs.tufts.edu/comp/150FP/archive/keith-cooper/dom14.pdf), [Homer, Varikuti, Ou and McQueen 2008](https://www.cs.ksu.edu/~xou/publications/vizsec08.pdf) | the nearest place every way passes can be worked out for a whole graph at once; dominators trim attack graphs | the guards of Q5 |
 | [Shneiderman and Aris 2006](https://www.cs.umd.edu/users/ben/papers/Shneiderman2006Network.pdf) | regions that stand for one attribute of the nodes make where a node lies mean something | a view chooses the attribute: belonging in the city, the network in the country |
+| AppDynamics: [flow maps](https://help.splunk.com/en/appdynamics-saas/application-performance-monitoring/26.11.0/business-applications/flow-maps/types-of-flow-maps), [transaction snapshots](https://help.splunk.com/en/appdynamics-saas/application-performance-monitoring/26.3.0/business-transactions/troubleshoot-business-transaction-performance-with-transaction-snapshots/view-transaction-snapshots) | a map of tiers and calls, and a way down from a tier through one transaction to its call graph, methods and errors; by an agent in every process | the way down of Q10 ends at a method and a line too, from what was printed and with no agent |
+| [OCI image annotations](https://raw.githubusercontent.com/opencontainers/image-spec/main/annotations.md) | an image can say where its source is and at which revision it was built | a call of the program's own gets the address of its line |
 | [WCAG 2.2](https://www.w3.org/TR/WCAG22/#contrast-minimum) | a contrast ratio between text and ground, and four and a half to one asked for text | the measure of Q8 |
 | [The USE Method](https://www.brendangregg.com/usemethod.html) | saturation is work that cannot be served and queues | pressure is the far end's, and pulses crowd there |
 | [Netflix Vizceral](https://github.com/Netflix/vizceral), [Kiali](https://v1-41.kiali.io/docs/features/topology) | traffic as moving markers, denser for a higher rate | rate as width and the closeness of pulses |
@@ -70,3 +73,4 @@ Three ways of testing are in use, and one is missing:
 - 2026-12-29: [../graphics/card.md](../graphics/card.md), Q6 in part.
 - 2026-12-29: [legibility.md](legibility.md), Q8.
 - 2026-12-29: [../graphics/views.md](../graphics/views.md), Q9.
+- 2026-12-29: [../graphics/faults.md](../graphics/faults.md), Q10.
