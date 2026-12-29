@@ -67,7 +67,12 @@ fn sound(world: &World, keys: &Keys, by: By) {
 fn the_vocabulary_names_every_kind_once() {
     let mut world = World::new();
     world.apply_all(kinds(By::Node));
-    assert_eq!(world.kinds().count(), 9);
+    assert_eq!(world.kinds().count(), 10);
+    assert_eq!(
+        world.kind(diorama_kube::CALLS).line,
+        diorama_model::Line::Cable,
+        "one service calling another is a cable"
+    );
     assert_eq!(world.kind(SERVICE).plane, 1);
     assert_eq!(world.kind(INGRESS).plane, 2);
     assert!(world.kind(SIDECAR).size[0] < world.kind(CONTAINER).size[0]);
@@ -76,7 +81,7 @@ fn the_vocabulary_names_every_kind_once() {
 
     let mut world = World::new();
     world.apply_all(kinds(By::Workload));
-    assert_eq!(world.kinds().count(), 6 + 5 + 5);
+    assert_eq!(world.kinds().count(), 7 + 5 + 5);
     for rack in WORKLOADS {
         let kind = world.kind(rack);
         assert_eq!(
@@ -255,4 +260,59 @@ fn the_simulated_cluster_says_what_stands_in_for_what() {
     by_node.apply_all(Sim::new("demo", 6, 7).by(By::Node).start());
     assert_eq!(by_node.kind(POD).copies, Copies::Many, "set out by node, a pod is not taken for the only one");
     assert!(single_points(&by_node).iter().all(|single| by_node.get(&single.key).unwrap().kind != POD));
+}
+
+#[test]
+fn what_passes_through_the_simulated_cluster_swells_and_surges_and_presses_where_it_is_tight() {
+    use diorama_model::Relation;
+    let keys = Keys::new("demo");
+    let mut sim = Sim::new("demo", 12, 7);
+    let mut world = World::new();
+    world.apply_all(sim.start());
+    let service = |space: &str, name: &str| keys.service(space, name);
+    let passing = |world: &World, link: &Relation| {
+        let found = world.flows().find(|(other, ..)| *other == link).map(|(_, rate, pressure)| (rate, pressure));
+        found.unwrap_or_else(|| panic!("nothing passes from {} to {}", link.from, link.to))
+    };
+    let into_shop = Relation::new(keys.ingress("shop", "shop"), service("shop", "web"), diorama_kube::ROUTES);
+    let to_database = Relation::new(service("shop", "api"), service("data", "postgres"), diorama_kube::CALLS);
+    let to_ledger = Relation::new(service("pay", "gateway"), service("pay", "ledger"), diorama_kube::CALLS);
+    let (calm_in, _) = passing(&world, &into_shop);
+    let (calm, calm_pressure) = passing(&world, &to_database);
+    assert!(calm_in > 100.0 && calm > 0.0, "traffic comes in for the shop and reaches the database");
+    assert!(calm_pressure < 0.75, "at rest nothing is pressed: {calm_pressure}");
+    assert!(world.flows().all(|(_, _, pressure)| pressure < 0.75), "nowhere");
+    let revision = world.revision();
+
+    // Forty steps on, the surge for the shop is at its height.
+    let mut most = (0.0f32, 0.0f32, 0.0f32);
+    for _ in 0..40 {
+        world.apply_all(sim.step());
+        let (rate, pressure) = passing(&world, &to_database);
+        most = (most.0.max(passing(&world, &into_shop).0), most.1.max(rate), most.2.max(pressure));
+    }
+    assert!(most.0 > 2.0 * calm_in, "what comes in more than doubles: {} from {calm_in}", most.0);
+    assert!(most.2 >= 1.0, "and the database gets more than it can take: {}", most.2);
+    let (_, upstream) = passing(&world, &into_shop);
+    let (_, at_database) = passing(&world, &to_database);
+    assert!(upstream < at_database, "the pressure is hardest where it starts and weaker each step back");
+    assert!(passing(&world, &to_ledger).1 > 0.6, "the ledger calls the same database, and feels it though pay is calm");
+    let to_grafana = Relation::new(keys.ingress("obs", "ops"), service("obs", "grafana"), diorama_kube::ROUTES);
+    assert!(passing(&world, &to_grafana).1 < 0.5, "what shares nothing with the shop stays calm");
+    assert!(world.revision() > revision, "the cluster went on changing meanwhile");
+
+    // What a service hands to its pods is what its workload takes, shared among those that are ready.
+    let web = service("shop", "web");
+    let handed: Vec<f32> = world
+        .flows()
+        .filter(|(link, ..)| link.from == web && link.kind == diorama_kube::ROUTES)
+        .map(|(_, rate, _)| rate)
+        .collect();
+    assert!(handed.len() >= 2 && handed.iter().all(|rate| (rate - handed[0]).abs() < 0.11), "{handed:?}");
+    // Twenty-two steps on the surge for the shop is over, and the one for pay has not begun.
+    for _ in 0..22 {
+        world.apply_all(sim.step());
+    }
+    let after = passing(&world, &to_database).1;
+    assert!(after < 1.0 && after < most.2, "and the surge passes: {after} after {}", most.2);
 }

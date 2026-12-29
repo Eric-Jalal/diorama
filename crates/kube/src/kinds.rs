@@ -18,6 +18,7 @@ pub const SERVICE: &str = "service";
 pub const INGRESS: &str = "ingress";
 pub const ROUTES: &str = "routes";
 pub const RUNS: &str = "runs on";
+pub const CALLS: &str = "calls";
 
 const SPACE: &str = "namespace";
 
@@ -54,6 +55,7 @@ pub fn kinds(by: By) -> Vec<Delta> {
         Kind::new(SERVICE).shape(Shape::Hub).size(1.5, 0.55, 1.5).group_by(SPACE).plane(1).copies(Copies::Many),
         Kind::new(INGRESS).shape(Shape::Gate).size(1.9, 1.7, 0.6).group_by(SPACE).plane(2).copies(Copies::Many),
     ];
+    kinds.push(Kind::new(CALLS).line(Line::Cable).color(0x7FA8D9));
     let cluster = Kind::new(CLUSTER).shape(Shape::Hall).size(12.0, 0.4, 12.0).color(0x39404D).open_at(0.02);
     match by {
         By::Node => kinds.extend([
