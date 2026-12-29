@@ -6,6 +6,28 @@ use diorama_render::{Painter, hex};
 use std::collections::HashSet;
 
 const SHOWN: usize = 12;
+
+/// The ground of every panel. It is solid: text is read over a ground that does not change.
+const GROUND: u32 = 0x161A21;
+/// How much light a row gains while the pointer is over it.
+const HOVER: f32 = 0.03;
+/// The inks a panel is written in, from the strongest to the faintest: a name; what is said;
+/// longer text; the name of a value; and what stands aside, heads and kinds.
+const BRIGHT: u32 = 0xFFFFFF;
+const PLAIN: u32 = 0xECEEF2;
+const SOFT: u32 = 0xB9C0CC;
+const QUIET: u32 = 0x9BA3B0;
+const FAINT: u32 = 0x7F8897;
+/// The inks that say something by their colour: the program's own mark, a source that is
+/// live, coming or failed, a count of the unwell, of findings about how the world is built,
+/// and of what is pressed.
+const OWN: u32 = 0xDDFD02;
+const LIVE: u32 = 0x38D39F;
+const COMING: u32 = 0x4DA3FF;
+const FAILED: u32 = 0xFF4433;
+const UNWELL: u32 = 0xFFB020;
+const FINDING: u32 = 0x5CEBDF;
+const PRESSED: u32 = 0xFF8A1F;
 const FOUND: usize = 8;
 
 enum Row {
@@ -100,8 +122,8 @@ fn pairs(name: &str, value: &str, columns: usize) -> Vec<Row> {
 fn dot(status: Status) -> [f32; 4] {
     match tint(status) {
         Some([red, green, blue]) => [red, green, blue, 1.0],
-        None if status == Status::Ok => ink(0x38D39F, 1.0),
-        None => ink(0x626A78, 1.0),
+        None if status == Status::Ok => ink(LIVE, 1.0),
+        None => ink(FAINT, 1.0),
     }
 }
 
@@ -157,7 +179,7 @@ impl Hud {
         let [wide, tall] = pointer.screen;
 
         let title = self.title(painter, stage, feeds, [margin, margin], pad, step);
-        painter.text(margin, tall - margin - step, note, 0.85, ink(0x626A78, 1.0));
+        painter.text(margin, tall - margin - step, note, 0.85, ink(FAINT, 1.0));
 
         let mut room = wide;
         if let Some(key) = stage.selected.clone() {
@@ -190,11 +212,11 @@ impl Hud {
             self.tally = (stage.world.revision(), count(Status::Error), count(Status::Warn), stage.stray());
         }
         let told = |state: &SourceState| match state {
-            SourceState::Connecting => ("connecting".to_string(), ink(0x4DA3FF, 1.0)),
-            SourceState::Live => ("live".to_string(), ink(0x38D39F, 1.0)),
-            SourceState::Failed { reason } => (fit(reason, 60), ink(0xFF4433, 1.0)),
+            SourceState::Connecting => ("connecting".to_string(), ink(COMING, 1.0)),
+            SourceState::Live => ("live".to_string(), ink(LIVE, 1.0)),
+            SourceState::Failed { reason } => (fit(reason, 60), ink(FAILED, 1.0)),
         };
-        let mut parts: Vec<(String, [f32; 4])> = vec![("diorama".into(), ink(0xDDFD02, 1.0))];
+        let mut parts: Vec<(String, [f32; 4])> = vec![("diorama".into(), ink(OWN, 1.0))];
         let named: usize = feeds.states.iter().map(|(name, _)| name.chars().count() + 12).sum();
         if named > 46 {
             let worst = |state: &&(String, SourceState)| match state.1 {
@@ -204,43 +226,43 @@ impl Hud {
             };
             let (word, color) =
                 feeds.states.iter().min_by_key(worst).map_or(("".into(), [0.0; 4]), |found| told(&found.1));
-            parts.push((format!("   {} sources ", feeds.states.len()), ink(0xECEEF2, 1.0)));
+            parts.push((format!("   {} sources ", feeds.states.len()), ink(PLAIN, 1.0)));
             parts.push((format!("● {word}"), color));
         } else {
             for (name, state) in &feeds.states {
                 let (word, color) = told(state);
-                parts.push((format!("   {name} "), ink(0xECEEF2, 1.0)));
+                parts.push((format!("   {name} "), ink(PLAIN, 1.0)));
                 parts.push((format!("● {word}"), color));
             }
         }
-        parts.push((format!("   {} things", stage.world.len()), ink(0x9BA3B0, 1.0)));
+        parts.push((format!("   {} things", stage.world.len()), ink(QUIET, 1.0)));
         if self.tally.1 > 0 {
-            parts.push((format!("   {} failing", self.tally.1), ink(0xFF4433, 1.0)));
+            parts.push((format!("   {} failing", self.tally.1), ink(FAILED, 1.0)));
         }
         if self.tally.2 > 0 {
-            parts.push((format!("   {} unwell", self.tally.2), ink(0xFFB020, 1.0)));
+            parts.push((format!("   {} unwell", self.tally.2), ink(UNWELL, 1.0)));
         }
         if self.tally.3 > 0 {
             let what = if self.tally.3 == 1 { "stray link" } else { "stray links" };
-            parts.push((format!("   {} {what}", self.tally.3), ink(0x5CEBDF, 1.0)));
+            parts.push((format!("   {} {what}", self.tally.3), ink(FINDING, 1.0)));
         }
         let singles = stage.singles().len();
         if singles > 0 {
             let what = if singles == 1 { "single point" } else { "single points" };
-            parts.push((format!("   {singles} {what}"), ink(0x5CEBDF, 1.0)));
+            parts.push((format!("   {singles} {what}"), ink(FINDING, 1.0)));
         }
         let doors = stage.ways_in().len();
         if doors > 0 {
             let what = if doors == 1 { "way in" } else { "ways in" };
-            parts.push((format!("   {doors} {what}"), ink(0x5CEBDF, 1.0)));
+            parts.push((format!("   {doors} {what}"), ink(FINDING, 1.0)));
         }
         let pressed = stage.pressed();
         if pressed > 0 {
-            parts.push((format!("   {pressed} pressed"), ink(0xFF8A1F, 1.0)));
+            parts.push((format!("   {pressed} pressed"), ink(PRESSED, 1.0)));
         }
         let length: f32 = parts.iter().map(|(text, _)| painter.font.width(text, 1.0)).sum();
         let area = [at[0], at[1], length + 2.0 * pad, step + pad];
-        painter.rect(area, area[3] / 2.0, ink(0x161A21, 0.94));
+        painter.rect(area, area[3] / 2.0, ink(GROUND, 1.0));
         self.panels.push(area);
         let mut x = at[0] + pad;
         for (text, color) in parts {
@@ -257,31 +279,25 @@ impl Hud {
         let width = columns as f32 * painter.font.advance + 2.0 * pad;
         let found = stage.world.search(query, FOUND);
         let area = [((room - width) / 2.0).max(pad), 70.0 * unit, width, pad * 2.0 + step * (1 + found.len()) as f32];
-        painter.rect(area, 14.0 * unit, ink(0x161A21, 0.97));
+        painter.rect(area, 14.0 * unit, ink(GROUND, 1.0));
         self.panels.push(area);
         let (x, mut y) = (area[0] + pad, area[1] + pad);
-        let end = painter.text(x, y, "/ ", 1.0, ink(0xDDFD02, 1.0));
-        let end = painter.text(end, y, query, 1.0, ink(0xECEEF2, 1.0));
-        painter.rect([end + 2.0 * unit, y + step * 0.12, 2.0 * unit, step * 0.76], 0.0, ink(0xDDFD02, 1.0));
+        let end = painter.text(x, y, "/ ", 1.0, ink(OWN, 1.0));
+        let end = painter.text(end, y, query, 1.0, ink(PLAIN, 1.0));
+        painter.rect([end + 2.0 * unit, y + step * 0.12, 2.0 * unit, step * 0.76], 0.0, ink(OWN, 1.0));
         self.first = found.first().map(|entity| entity.key.clone());
         for entity in found {
             y += step;
             let zone = [area[0] + pad / 2.0, y, area[2] - pad, step];
             if inside(zone, pointer.cursor) {
-                painter.rect(zone, 6.0 * unit, ink(0xFFFFFF, 0.07));
+                painter.rect(zone, 6.0 * unit, ink(BRIGHT, HOVER));
             }
             let home = stage.world.parent(&entity.key).map_or(String::new(), |parent| format!(" · {}", parent.label()));
             let aside = fit(&format!("{}{home}", stage.world.title(&entity.kind).to_lowercase()), 22);
             painter.text(x, y, "●", 1.0, dot(entity.status));
-            painter.text(
-                x + 2.0 * painter.font.advance,
-                y,
-                &fit(entity.label(), columns - 27),
-                1.0,
-                ink(0xECEEF2, 1.0),
-            );
+            painter.text(x + 2.0 * painter.font.advance, y, &fit(entity.label(), columns - 27), 1.0, ink(PLAIN, 1.0));
             let right = area[0] + area[2] - pad - painter.font.width(&aside, 1.0);
-            painter.text(right, y, &aside, 1.0, ink(0x626A78, 1.0));
+            painter.text(right, y, &aside, 1.0, ink(FAINT, 1.0));
             self.zones.push((zone, entity.key.clone()));
         }
     }
@@ -388,7 +404,7 @@ impl Hud {
         let advance = painter.font.advance;
         let columns = ((area[2] - 2.0 * pad) / advance) as usize;
         let rows = self.rows(stage, key, columns);
-        painter.rect(area, 16.0 * unit, ink(0x161A21, 0.94));
+        painter.rect(area, 16.0 * unit, ink(GROUND, 1.0));
         self.panels.push(area);
         let view = [area[0], area[1] + pad, area[2], area[3] - 2.0 * pad];
         let height = |row: &Row| match row {
@@ -407,50 +423,44 @@ impl Hud {
                 match row {
                     Row::Gap => {}
                     Row::Kind(text) => {
-                        painter.text(x, y, text, 0.82, ink(0x626A78, 1.0));
+                        painter.text(x, y, text, 0.82, ink(FAINT, 1.0));
                     }
                     Row::Name(text) => {
-                        painter.text(x, y, text, 1.3, ink(0xFFFFFF, 1.0));
+                        painter.text(x, y, text, 1.3, ink(BRIGHT, 1.0));
                     }
                     Row::State(status, text) => {
                         let end = painter.text(x, y, "● ", 1.0, dot(*status));
-                        painter.text(end, y, text, 1.0, ink(0xECEEF2, 1.0));
+                        painter.text(end, y, text, 1.0, ink(PLAIN, 1.0));
                     }
                     Row::Pair(name, value) => {
                         let label = label(columns);
-                        painter.text(x, y, &fit(name, label - 1), 1.0, ink(0x9BA3B0, 1.0));
-                        painter.text(
-                            x + label as f32 * advance,
-                            y,
-                            &fit(value, columns - label),
-                            1.0,
-                            ink(0xECEEF2, 1.0),
-                        );
+                        painter.text(x, y, &fit(name, label - 1), 1.0, ink(QUIET, 1.0));
+                        painter.text(x + label as f32 * advance, y, &fit(value, columns - label), 1.0, ink(PLAIN, 1.0));
                     }
                     Row::Link(text, aside, target, status) => {
                         let zone = [area[0] + pad / 2.0, y, area[2] - pad, step];
                         if inside(zone, pointer.cursor) && inside(view, pointer.cursor) {
-                            painter.rect(zone, 6.0 * unit, ink(0xFFFFFF, 0.07));
+                            painter.rect(zone, 6.0 * unit, ink(BRIGHT, HOVER));
                         }
                         let aside = fit(aside, 12);
                         painter.text(x, y, "●", 1.0, dot(*status));
                         let room = columns.saturating_sub(aside.chars().count() + 4);
-                        painter.text(x + 2.0 * advance, y, &fit(text, room), 1.0, ink(0xECEEF2, 1.0));
+                        painter.text(x + 2.0 * advance, y, &fit(text, room), 1.0, ink(PLAIN, 1.0));
                         let right = area[0] + area[2] - pad - painter.font.width(&aside, 1.0);
-                        painter.text(right, y, &aside, 1.0, ink(0x626A78, 1.0));
+                        painter.text(right, y, &aside, 1.0, ink(FAINT, 1.0));
                         if inside(view, [zone[0], zone[1] + step / 2.0]) {
                             self.zones.push((zone, target.clone()));
                         }
                     }
                     Row::Text(text) => {
-                        painter.text(x, y, text, 1.0, ink(0xB9C0CC, 1.0));
+                        painter.text(x, y, text, 1.0, ink(SOFT, 1.0));
                     }
                     Row::Part(name, title, folded) => {
                         let zone = [area[0] + pad / 2.0, y, area[2] - pad, step];
                         let over = inside(zone, pointer.cursor) && inside(view, pointer.cursor);
                         let mark = if *folded { "+ " } else { "- " };
-                        let end = painter.text(x, y, mark, 0.82, ink(0x9BA3B0, 1.0));
-                        painter.text(end, y, title, 0.82, ink(if over { 0xECEEF2 } else { 0x626A78 }, 1.0));
+                        let end = painter.text(x, y, mark, 0.82, ink(QUIET, 1.0));
+                        painter.text(end, y, title, 0.82, ink(if over { PLAIN } else { FAINT }, 1.0));
                         if inside(view, [zone[0], zone[1] + step / 2.0]) {
                             self.folds.push((zone, Fold::Part(name.clone())));
                         }
@@ -459,9 +469,9 @@ impl Hud {
                         let zone = [area[0] + pad / 2.0, y, area[2] - pad, step];
                         let over = inside(zone, pointer.cursor) && inside(view, pointer.cursor);
                         if over {
-                            painter.rect(zone, 6.0 * unit, ink(0xFFFFFF, 0.07));
+                            painter.rect(zone, 6.0 * unit, ink(BRIGHT, HOVER));
                         }
-                        painter.text(x, y, text, 1.0, ink(if over { 0xECEEF2 } else { 0x9BA3B0 }, 1.0));
+                        painter.text(x, y, text, 1.0, ink(if over { PLAIN } else { QUIET }, 1.0));
                         if inside(view, [zone[0], zone[1] + step / 2.0]) {
                             self.folds.push((zone, Fold::List(name.clone())));
                         }
@@ -586,5 +596,31 @@ mod tests {
             said(&named, &stage, "all").contains(&"+ ATTRIBUTES".to_string()),
             "a part folds by its name in any case"
         );
+    }
+
+    #[test]
+    fn every_ink_can_be_read_on_a_panel() {
+        use crate::vision::contrast;
+        let ground = hex(GROUND);
+        let inks = [BRIGHT, PLAIN, SOFT, QUIET, FAINT, OWN, LIVE, COMING, FAILED, UNWELL, FINDING, PRESSED];
+        for ink in inks {
+            let ratio = contrast(hex(ink), ground);
+            assert!(ratio >= 4.5, "{ink:06X} on a panel is {ratio:.2} to one");
+        }
+        let faintest = inks.map(|ink| contrast(hex(ink), ground)).into_iter().fold(f32::MAX, f32::min);
+        assert!((faintest - contrast(hex(FAINT), ground)).abs() < 1e-3, "the faint ink is the faintest");
+        // Under the pointer a row is lighter; what is written there still holds three to one.
+        let hovered = ground.map(|part| part * (1.0 - HOVER) + HOVER);
+        for ink in inks {
+            let ratio = contrast(hex(ink), hovered);
+            assert!(ratio >= 3.0, "{ink:06X} on a row under the pointer is {ratio:.2} to one");
+        }
+        // What was measured before: the faint ink that was, and a panel white shows through.
+        let was = contrast(hex(0x626A78), ground);
+        assert!((3.1..3.3).contains(&was), "the faint ink that was: {was:.2}");
+        let through = ground.map(|part| part * 0.94 + 0.06);
+        let leaked = contrast(hex(0x626A78), through);
+        assert!((1.5..1.7).contains(&leaked), "and with white showing through the panel: {leaked:.2}");
+        assert!(contrast(hex(FAILED), through) < 3.0, "where red fell under three to one");
     }
 }

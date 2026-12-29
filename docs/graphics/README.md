@@ -76,3 +76,6 @@ the commit they were written against.
   under its head, and a long list unfolds to its whole length and back.
 - 2026-12-29: D109 added to [reach.md](reach.md): a thing that holds reached things is as near
   to outside as the nearest of them.
+- 2026-12-29: D110 to D112 are in [../research/legibility.md](../research/legibility.md): panels
+  are solid, every ink on them holds four and a half to one, and a row under the pointer
+  gains less light. Marked in place: the limit in [card.md](card.md).

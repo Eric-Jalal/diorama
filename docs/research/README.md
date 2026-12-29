@@ -22,6 +22,7 @@ It breaks down into these, each with where it stands.
 | Q5 | Can one see what can be reached from outside, and by which way? | ~~not begun~~ since 2026-12-29: steps from outside, ways in and the way to a thing, from links alone; no flaws, ports or permissions | [reach](../graphics/reach.md) |
 | Q6 | Does every level of zoom read, and can what is shown unfold and fold? | names, signs and opening by distance are in; ~~lists do not unfold yet~~ since 2026-12-29: every part of the card folds and long lists unfold; the map itself is not folded by hand yet | [names](../graphics/names.md), [islands](../graphics/islands.md), [card](../graphics/card.md) |
 | Q7 | Is it better in a headset than on a screen, and by how much? | not tried: no headset here | [vision-pro](../vision-pro.md) |
+| Q8 | Can everything that is written be read? | since 2026-12-29: every ink on a panel holds four and a half to one and panels are solid; text in the scene and the size of text are not measured | [legibility](legibility.md) |
 
 ## How a study is done
 
@@ -52,6 +53,7 @@ Three ways of testing are in use, and one is missing:
 | [Shneiderman 1996](https://www.cs.umd.edu/users/ben/papers/Shneiderman1997next.pdf) | overview first, zoom and filter, then details on demand | things open by distance; names give way to signs; the panel is the detail |
 | [Nielsen 2006](https://www.nngroup.com/articles/progressive-disclosure/) | show what matters most first, put the rest one plain step away | the parts of the card fold under heads that stay |
 | [Furnas 1986](https://www.ifs.tuwien.ac.at/~mlanzenberger/teaching/ps/ws06/stuff/p16-furnas.pdf) | a degree of interest for each part: what it matters by itself, less its distance from what is looked at | a folded part keeps its head and its count; the same measure is the one to use when the map itself folds |
+| [WCAG 2.2](https://www.w3.org/TR/WCAG22/#contrast-minimum) | a contrast ratio between text and ground, and four and a half to one asked for text | the measure of Q8 |
 | [The USE Method](https://www.brendangregg.com/usemethod.html) | saturation is work that cannot be served and queues | pressure is the far end's, and pulses crowd there |
 | [Netflix Vizceral](https://github.com/Netflix/vizceral), [Kiali](https://v1-41.kiali.io/docs/features/topology) | traffic as moving markers, denser for a higher rate | rate as width and the closeness of pulses |
 | Network weathermaps ([one](https://grafana.com/grafana/plugins/tamirsuliman-weathermap-panel/)) | a link's colour as its use on one fixed scale | pressure as colour on a scale that never changes |
@@ -63,3 +65,4 @@ Three ways of testing are in use, and one is missing:
 - 2026-12-29: [colour-vision.md](colour-vision.md), Q4.
 - 2026-12-29: [../graphics/reach.md](../graphics/reach.md), Q5.
 - 2026-12-29: [../graphics/card.md](../graphics/card.md), Q6 in part.
+- 2026-12-29: [legibility.md](legibility.md), Q8.
