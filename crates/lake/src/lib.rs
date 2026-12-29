@@ -5,6 +5,7 @@
 //! what comes over the wire.
 
 mod ask;
+mod cloudwatch;
 mod elastic;
 mod http;
 mod loki;
@@ -13,6 +14,7 @@ mod narrow;
 mod sigv4;
 
 pub use ask::Template;
+pub use cloudwatch::{CloudWatch, pattern as cloudwatch_pattern};
 pub use elastic::{Elastic, Fields};
 pub use http::{Answer, Call, Http, Wire, refused};
 pub use loki::{Loki, pattern as loki_pattern, within as loki_within};
@@ -117,4 +119,39 @@ pub trait Lake {
     fn budget(&self) -> Budget;
 
     fn spent(&self) -> Spent;
+
+    /// How long to leave between rounds: a store that allows few calls is asked less often.
+    fn every(&self) -> Nanos {
+        2 * SECOND
+    }
+}
+
+impl<L: Lake + ?Sized> Lake for Box<L> {
+    fn name(&self) -> String {
+        (**self).name()
+    }
+
+    fn count(&mut self, slice: Slice, step: Nanos) -> Result<Option<Counted>, String> {
+        (**self).count(slice, step)
+    }
+
+    fn heads(&mut self, slice: Slice, most: usize, newest: bool) -> Result<Heads, String> {
+        (**self).heads(slice, most, newest)
+    }
+
+    fn bodies(&mut self, of: &[Head], most: usize, until: Nanos) -> Vec<Result<Vec<Entry>, String>> {
+        (**self).bodies(of, most, until)
+    }
+
+    fn budget(&self) -> Budget {
+        (**self).budget()
+    }
+
+    fn spent(&self) -> Spent {
+        (**self).spent()
+    }
+
+    fn every(&self) -> Nanos {
+        (**self).every()
+    }
 }
