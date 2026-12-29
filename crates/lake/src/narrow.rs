@@ -100,7 +100,7 @@ const SIGNS: usize = 256;
 /// How many heads of one stream are remembered as dealt with, and how many heads wait at
 /// most for a later round.
 const HANDLED: usize = 4096;
-const BACKLOG: usize = 512;
+const BACKLOG: usize = 4096;
 /// How far beyond the end of the stretch that was asked for a body is read.
 const BEYOND: Nanos = 2 * SECOND;
 /// How many lines after a head are asked for first, and how many if those end in the middle
@@ -572,7 +572,9 @@ impl<L: Lake> Narrow<L> {
                     }
                 }
             }
-            if left == 0 || failed.is_some() {
+            // With no asking left, one more pass still sorts what waited: what the last
+            // readings taught is counted now, and only what is still unknown waits on.
+            if failed.is_some() {
                 break;
             }
         }

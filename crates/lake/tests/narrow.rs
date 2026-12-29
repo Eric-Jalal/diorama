@@ -491,50 +491,54 @@ fn flood() -> Vec<(Nanos, String)> {
 #[test]
 #[ignore = "measures how much of a lake comes over, for the document"]
 fn how_much_of_a_lake_comes_over() {
-    let mut dice = Dice(2026);
-    let mut lake = Memory::new().with(Budget { heads: 100_000, bodies: 10_000, lines: 300 });
-    let (mut held_bytes, mut end) = (0u64, START);
-    let began = std::time::Instant::now();
-    for pod in 0..200 {
-        // Two hundred pods; one in ten throws now and then, one floods.
-        let every = if pod == 7 {
-            12
-        } else if pod % 10 == 3 {
-            4000
-        } else {
-            usize::MAX
-        };
-        let lines = log(&mut dice, 10_000, &[JAVA, OTHER, PYTHON, RAISED, GO, NODE], every);
-        held_bytes += lines.iter().map(|line| line.len() as u64 + 1).sum::<u64>();
-        end = end.max(print(&mut lake, &mut dice, &format!("s{pod}"), &format!("pod/{pod}"), &lines, START));
-    }
-    let made = began.elapsed();
-    let held = lake.held();
-    let mut narrow = Narrow::new(lake, Window::Between(START, end + SECOND)).lagging(0);
-    let began = std::time::Instant::now();
-    let mut rounds = 0;
-    loop {
-        narrow.round(end + 2 * SECOND).unwrap();
-        rounds += 1;
-        if narrow.settled() {
-            break;
+    for broad in [false, true] {
+        let mut dice = Dice(2026);
+        let budget = Budget { heads: 1000, bodies: 24, lines: 300 };
+        let mut lake = if broad { Memory::new().broad().with(budget) } else { Memory::new().with(budget) };
+        let (mut held_bytes, mut end) = (0u64, START);
+        let mut whole = Vec::new();
+        for pod in 0..200 {
+            // Two hundred pods; one in ten throws now and then, one floods.
+            let every = match pod {
+                7 => 12,
+                pod if pod % 10 == 3 => 4000,
+                _ => usize::MAX,
+            };
+            let lines = log(&mut dice, 10_000, &[JAVA, OTHER, PYTHON, RAISED, GO, NODE], every);
+            held_bytes += lines.iter().map(|line| line.len() as u64 + 1).sum::<u64>();
+            end = end.max(print(&mut lake, &mut dice, &format!("s{pod}"), &format!("pod/{pod}"), &lines, START));
+            whole.push(told(faults(&lines.join("\n"))));
         }
+        let held = lake.held();
+        let mut narrow = Narrow::new(lake, Window::Between(START, end + SECOND)).lagging(0);
+        let began = std::time::Instant::now();
+        let mut rounds = 0;
+        loop {
+            narrow.round(end + 2 * SECOND).unwrap();
+            rounds += 1;
+            if narrow.settled() {
+                break;
+            }
+        }
+        let took = began.elapsed();
+        let same = (0..200).all(|pod| told(narrow.faults(&format!("pod/{pod}"))) == whole[pod]);
+        let (seen, lake) = (narrow.seen(), narrow.lake());
+        let spent = lake.spent();
+        println!("a store asked {}:", if broad { "for words only" } else { "narrowly" });
+        println!("  held: {held} entries, {held_bytes} bytes, in 200 streams");
+        println!(
+            "  came over: {} entries, {} bytes, in {} askings and {rounds} rounds",
+            lake.handed, spent.received, spent.asked
+        );
+        println!(
+            "  that is 1 entry in {:.0} and 1 byte in {:.0}",
+            held as f64 / lake.handed as f64,
+            held_bytes as f64 / spent.received as f64
+        );
+        println!("  the store looked through {} bytes to answer", spent.looked);
+        println!("  {seen:?}");
+        println!("  the same faults as reading all of it: {same}; took {took:?}, the store's own looking included");
     }
-    let took = began.elapsed();
-    let (seen, lake) = (narrow.seen(), narrow.lake());
-    let spent = lake.spent();
-    println!("held: {held} entries, {held_bytes} bytes, in 200 streams (made in {made:?})");
-    println!(
-        "came over: {} entries, {} bytes, in {} askings and {rounds} rounds",
-        lake.handed, spent.received, spent.asked
-    );
-    println!(
-        "that is 1 entry in {:.0} and 1 byte in {:.0}",
-        held as f64 / lake.handed as f64,
-        held_bytes as f64 / spent.received as f64
-    );
-    println!("seen: {seen:?}");
-    println!("narrowing took {took:?}, the store's own looking through included");
 }
 
 #[test]
@@ -576,4 +580,30 @@ fn a_traceback_seen_again_is_known_by_the_line_it_ends_with() {
         assert!(seen.signed >= 1400, "{seen:?}");
         assert!(lake.bodies < 80, "the lines after a head were read {} times", lake.bodies);
     }
+}
+
+#[test]
+fn heads_that_wait_for_one_of_their_kind_to_be_read_are_counted_when_it_is() {
+    // Sixty pods, three faults in each, each fault many times: far more kinds than one round
+    // may read on from. No head may be given up for that.
+    let mut dice = Dice(41);
+    let mut lake = Memory::new().with(Budget { heads: 100_000, bodies: 5, lines: 300 });
+    let mut whole = Vec::new();
+    let mut end = START;
+    for pod in 0..60 {
+        let lines = log(&mut dice, 1500, &[JAVA, OTHER, NODE], 20);
+        end = end.max(print(&mut lake, &mut dice, &format!("s{pod}"), &format!("pod/{pod}"), &lines, START));
+        whole.push(told(faults(&lines.join("\n"))));
+    }
+    let mut narrow = Narrow::new(lake, Window::Between(START, end + SECOND)).lagging(0);
+    let first = narrow.round(end + 2 * SECOND).unwrap();
+    assert!(first.failed.is_none() && !narrow.settled());
+    assert_eq!(narrow.lake().bodies, 5, "one round reads on from five heads");
+    let seen = narrow.seen();
+    assert!(seen.signed > 50 && seen.unread == 0, "what those five taught is counted at once: {seen:?}");
+    settle(&mut narrow, end + 2 * SECOND);
+    for (pod, all) in whole.iter().enumerate() {
+        assert_eq!(&told(narrow.faults(&format!("pod/{pod}"))), all, "pod {pod}");
+    }
+    assert_eq!(narrow.seen().unread, 0);
 }
