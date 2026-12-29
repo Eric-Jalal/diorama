@@ -7,6 +7,7 @@
 mod ask;
 mod cloudwatch;
 mod elastic;
+mod follow;
 mod http;
 mod loki;
 mod memory;
@@ -16,6 +17,7 @@ mod sigv4;
 pub use ask::Template;
 pub use cloudwatch::{CloudWatch, pattern as cloudwatch_pattern};
 pub use elastic::{Elastic, Fields};
+pub use follow::Follow;
 pub use http::{Answer, Call, Http, Wire, refused};
 pub use loki::{Loki, pattern as loki_pattern, within as loki_within};
 pub use memory::Memory;
