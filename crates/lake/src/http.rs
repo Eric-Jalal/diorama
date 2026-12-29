@@ -155,7 +155,7 @@ async fn one(
     };
     match tokio::time::timeout(patience, asked).await {
         Ok(answer) => answer,
-        Err(_) => Err(format!("no answer in {} s", patience.as_secs())),
+        Err(_) => Err(format!("no answer in {} s", patience.as_secs_f32())),
     }
 }
 

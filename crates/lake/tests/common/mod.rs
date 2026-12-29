@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 pub mod loki;
+pub mod served;
 
 use diorama_lake::{Lake, Nanos, Narrow, SECOND};
 use diorama_model::{Delta, Fault};
