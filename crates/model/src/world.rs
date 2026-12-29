@@ -1,4 +1,4 @@
-use crate::{Check, Delta, Entity, FALLBACK, Flow, Key, Kind, Relation, Standing, Traffic};
+use crate::{Check, Delta, Entity, FALLBACK, FAULT, FRAME, Flow, Key, Kind, Relation, Standing, Traffic};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
@@ -16,6 +16,9 @@ pub struct World {
     /// The things of which only a number changed since they were last asked for.
     touched: BTreeSet<Key>,
     pulse: u64,
+    /// The faults, and the calls of faults, that came for a thing that is not in the world, by
+    /// the thing each waits for. See `World::waiting`.
+    waiting: BTreeMap<Key, BTreeMap<Key, Entity>>,
 }
 
 /// The attributes that something is reckoned by, whatever kind a thing is: how many copies of
@@ -119,6 +122,13 @@ impl World {
     }
 
     /// What is known of a link, the lowest rung first.
+    /// How many faults wait for a thing that is not in the world. A fault is of something: one
+    /// that is read out of the logs of a thing that is gone, or that was never here, has no
+    /// place to stand, and is kept until the thing comes.
+    pub fn waiting(&self) -> usize {
+        self.waiting.values().flat_map(BTreeMap::values).filter(|held| held.kind == FAULT).count()
+    }
+
     pub fn checks(&self, relation: &Relation) -> &[Check] {
         self.proofs.get(relation).map_or(&[], Vec::as_slice)
     }
@@ -259,6 +269,15 @@ impl World {
 
     /// Takes a thing in. Says whether anything changed, and whether the shape of the world did.
     fn put(&mut self, mut entity: Entity) -> (bool, bool) {
+        // A fault is of something, and a call is of a fault. Where that is not in the world,
+        // as a pod that is gone while its logs are still read, they wait for it: they are no
+        // part of the world, and take their place if it comes.
+        let leans = entity.kind == FAULT || entity.kind == FRAME;
+        let absent = |holder: &Key| leans && !self.entities.contains_key(holder);
+        if let Some(holder) = entity.parent.clone().filter(absent) {
+            self.waiting.entry(holder).or_default().insert(entity.key.clone(), entity);
+            return (false, false);
+        }
         if entity.parent.as_deref().is_some_and(|parent| self.reaches(parent, &entity.key)) {
             entity.parent = None;
         }
@@ -286,7 +305,11 @@ impl World {
         if let Some(parent) = &entity.parent {
             self.children.entry(parent.clone()).or_default().insert(entity.key.clone());
         }
-        self.entities.insert(entity.key.clone(), entity);
+        let key = entity.key.clone();
+        self.entities.insert(key.clone(), entity);
+        for waited in self.waiting.remove(&key).into_iter().flat_map(BTreeMap::into_values) {
+            self.put(waited);
+        }
         (true, shaped)
     }
 
@@ -302,6 +325,12 @@ impl World {
     }
 
     fn remove(&mut self, key: &str) -> bool {
+        // What waited for it waits no longer; and it may itself be one that waits.
+        self.waiting.remove(key);
+        self.waiting.retain(|_, held| {
+            held.remove(key);
+            !held.is_empty()
+        });
         let Some(entity) = self.entities.remove(key) else {
             return false;
         };
@@ -310,6 +339,7 @@ impl World {
         }
         let mut pending: Vec<Key> = self.children.remove(key).into_iter().flatten().collect();
         while let Some(child) = pending.pop() {
+            self.waiting.remove(&child);
             self.entities.remove(&child);
             pending.extend(self.children.remove(&child).into_iter().flatten());
         }
@@ -332,6 +362,10 @@ impl World {
             .take_while(|(key, _)| key.starts_with(prefix))
             .map(|(key, _)| key.clone())
             .collect();
+        self.waiting.retain(|_, held| {
+            held.retain(|key, _| !key.starts_with(prefix));
+            !held.is_empty()
+        });
         let before = self.relations.len();
         self.relations.retain(|relation| !(relation.from.starts_with(prefix) && relation.to.starts_with(prefix)));
         let mut changed = before != self.relations.len();

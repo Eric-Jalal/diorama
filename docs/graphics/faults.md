@@ -100,10 +100,93 @@ the same code a real log would go through ([`TRACES`](https://github.com/Eric-Ja
 - Only the simulated cluster shows faults. The reader of real clusters does not fetch logs
   yet. Reading a pod's log is a read and needs no more than permission to read it, so the
   way is open, but it is not built and so not tried.
-- Four ways of printing a fault. Not .NET's, Rust's, Ruby's or PHP's, and not a stack that
-  a logging library has wrapped into one line of JSON.
+- ~~Four ways of printing a fault. Not .NET's, Rust's, Ruby's or PHP's, and not a stack that
+  a logging library has wrapped into one line of JSON.~~ Obsolete since 2026-12-29 in its last
+  part: a stack that a logger wrapped into a line of JSON is read (D140, below). Still four
+  ways of printing a fault, and not .NET's, Rust's, Ruby's or PHP's.
 - The address of a line is given, the code at it is not fetched. Only what the program
   itself printed is shown as code.
 - The same fault in every pod of a rack is listed once for each pod. That all of them throw
   it, and so that the code is at fault and not one pod, has to be read off the list.
 - The stack is small. One reads it on the card; in the scene it marks the place.
+
+## Added 2026-12-29: lines that come wrapped, the words that announce, and a fault that waits
+
+Three things were found to be missing as soon as the logs were to come from a store of logs
+and not from a file one wrote oneself. They are told here because they belong to the reader
+of faults; what is asked of a store has a study of its own in the research folder.
+
+**D139, 2026-12-29. A fault waits for the thing it is of.**
+([`leans`](https://github.com/Eric-Jalal/diorama/blob/fba5f11d74b2ac6fd0f58eceec9446ae5d5fa1a8/crates/model/src/world.rs#L275),
+[`World::waiting`](https://github.com/Eric-Jalal/diorama/blob/fba5f11d74b2ac6fd0f58eceec9446ae5d5fa1a8/crates/model/src/world.rs#L128))
+A store of logs keeps what a pod printed long after the pod is gone, and holds the logs of
+pods that were never in the world that is shown. Until now a fault whose holder was not
+there stood alone at the top of the world, as anything does that has no parent: a stray
+stack beside the clusters. A fault is of something. So a fault, or a call of one, whose
+holder is not in the world is kept aside and is no part of the world: it is not counted,
+not laid out, not found by a search. If the holder comes, it takes its place under it. The
+title says how many wait ("3 faults of what is not here"), so that a key that was written
+wrong is not silence. Only faults and their calls wait: a cluster that is to stand in a
+network that never comes still stands at the top, as before.
+
+**D140, 2026-12-29. A line that comes wrapped is unwrapped before it is read.**
+([`unwrapped`](https://github.com/Eric-Jalal/diorama/blob/fba5f11d74b2ac6fd0f58eceec9446ae5d5fa1a8/crates/feed/src/wrapped.rs#L31))
+The reader reads lines as a console shows them. Logs seldom arrive so. Three wrappings were
+looked up in the documentation of the things that do the wrapping, each claim read twice:
+the runtime's (Docker's `json-file` writes each printed line as `{"log": …, "stream": …,
+"time": …}`), a shipper's (Fluent Bit sends that on with what it knows of the pod beside
+it), and the program's own (a logger that writes JSON prints one line for an event and
+carries the calls as one text in it). What was found, by the name the calls are under:
+
+| Who writes it | The message | The calls of a fault |
+| --- | --- | --- |
+| logstash-logback-encoder (Java) | `message` | `stack_trace`, one text; a list of lines if asked |
+| ECS logging | `message` | `error.stack_trace`, one text; the name as one key or as objects in objects |
+| OpenTelemetry | `body` | `exception.stacktrace`, one text |
+| pino, bunyan (Node) | `msg` | `err.stack`, one text; `stack` at the top where an error is logged alone |
+| zap (Go) | `msg` | `stacktrace` |
+| structlog (Python) | (its own key) | `exception`, the traceback as the console prints it |
+| Serilog (.NET) | `@m` or `@mt` | `@x` |
+
+So a JSON object is unwrapped in this order: what is under `log`, if that is a text, is one
+printed line and is unwrapped again (three deep at most: the shipper's around the
+runtime's around the program's); else the message is given and then the calls, line by
+line. Anything else is given as it is. Text that is no JSON costs one look at its first
+letter. Not read: calls that a logger writes as a list of objects (Log4j's JSON template by
+default, zerolog, structlog's `dict_tracebacks`); they are left as the line they came in.
+The reader of files of logs (`--logs`, `--log`) unwraps every line it reads.
+
+**D141, 2026-12-29. The words that announce a fault are written down once, beside the reader.**
+([`ANNOUNCED`](https://github.com/Eric-Jalal/diorama/blob/fba5f11d74b2ac6fd0f58eceec9446ae5d5fa1a8/crates/model/src/fault.rs#L125),
+[`announces`](https://github.com/Eric-Jalal/diorama/blob/fba5f11d74b2ac6fd0f58eceec9446ae5d5fa1a8/crates/model/src/fault.rs#L134),
+[`sign`](https://github.com/Eric-Jalal/diorama/blob/fba5f11d74b2ac6fd0f58eceec9446ae5d5fa1a8/crates/model/src/fault.rs#L145))
+To ask a store for only the lines that matter one must be able to say which those are
+without reading the others. For the four ways of printing a fault that are read, a fault is
+announced by a line at the margin that holds one of four things: `Exception` or `Error`
+(the names Java and Node give what they throw, by convention), `Traceback (most recent call
+last):` (Python, always), `panic: ` (Go, always). A line set in from the margin announces
+nothing, whatever it holds: it is a call or a line of code. Neither does a line that says
+what a fault was caused by. What is missed is said plainly: something thrown in Java or
+Node under a name with neither `Exception` nor `Error` in it. The test that ties the words
+to the reader: in each sample, the fault is read whole from one of the lines that announce.
+
+With it, a reading may begin anywhere. A store is asked for the lines from a moment on, and
+that moment may lie in the middle of a fault. Read from the line that says `Caused by:` the
+reader used to make a fault named `by` of the calls under it. Now what a fault was caused
+by, or wrapped by where the cause is printed first, announces nothing
+([`CONTINUES`](https://github.com/Eric-Jalal/diorama/blob/fba5f11d74b2ac6fd0f58eceec9446ae5d5fa1a8/crates/model/src/fault.rs#L129)); from every line of every sample the
+reader gives the whole fault or none, by test.
+
+### Tests added
+
+- In `crates/model/tests/fault.rs`: from any line of each sample the whole fault or none is
+  read; the fault is read from a line that announces, and three lines at most of a sample
+  hold one of the words; a call, a line of code and a cause announce nothing; lines that
+  say the same of different moments have one sign; a reader says when it is between
+  faults; a fault waits for its holder, is counted once while it waits, takes its place
+  with its calls when the holder comes, and does not come if it was taken back or cleared;
+  what a fault was wrapped by is no fault of its own.
+- In `crates/feed/tests/wrapped.rs`: text that is not wrapped; the runtime's wrapping, line
+  by line into a fault; logstash-logback, ECS both ways, pino, structlog, OpenTelemetry and
+  a list of lines; a shipper's wrapping around a structured event; wrapping deeper than
+  anything wraps.

@@ -98,3 +98,8 @@ the commit they were written against.
   a line at a time, faults are counted and told at a pace, and a number that changes is not
   a change of the world's shape, so nothing is laid out again for it. Marked in place: the
   whole-log reading in [faults.md](faults.md).
+- 2026-12-29: D139 to D141 added to [faults.md](faults.md): a fault waits for the thing it is of
+  and is no part of the world until it comes; a log line that comes wrapped in JSON, by the
+  runtime, a shipper or the program's own logger, is unwrapped before it is read; the words
+  that announce a fault are written down beside the reader, and a reading may begin in the
+  middle of a fault. Marked in place: the limit that a stack wrapped into JSON is not read.

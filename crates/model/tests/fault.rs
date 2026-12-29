@@ -1,4 +1,6 @@
-use diorama_model::{Delta, FAULT, FRAME, Fault, Status, World, fault_kinds, faults};
+use diorama_model::{
+    ANNOUNCED, Delta, FAULT, FRAME, Fault, Reader, Status, World, announces, fault_kinds, faults, sign,
+};
 
 const JAVA: &str = r#"12:00:01 INFO  c.s.cart.CartController - add item=991
 12:00:02 ERROR c.s.cart.CartController - request failed
@@ -163,4 +165,115 @@ fn a_fault_is_a_stack_in_the_world_with_the_call_that_threw_on_top() {
     assert_eq!((threw.status, look.status, look.label()), (Status::Error, Status::Warn, "main.(*Gateway).route"));
     world.apply(Delta::Remove { key: "pod/fault".into() });
     assert!(world.get("pod/fault/f03").is_none(), "a fault that is gone takes its calls with it");
+}
+
+/// The lines of a log from one of them on, as one text.
+fn from(log: &str, line: usize) -> String {
+    log.lines().skip(line).collect::<Vec<_>>().join("\n")
+}
+
+#[test]
+fn a_reading_that_begins_in_the_middle_of_a_fault_makes_nothing_of_what_is_left_of_it() {
+    for log in [JAVA, PYTHON, GO, NODE] {
+        let whole = faults(log);
+        for line in 0..log.lines().count() {
+            let found = faults(&from(log, line));
+            assert!(
+                found.is_empty() || found == whole,
+                "from line {line} of\n{log}\nthe whole fault or none is read, not {found:?}"
+            );
+        }
+    }
+    // What a fault was caused by is not a fault of its own, even with calls under it.
+    let cause = from(JAVA, 7);
+    assert!(cause.starts_with("Caused by: ") && faults(&cause).is_empty());
+}
+
+#[test]
+fn the_line_that_announces_a_fault_holds_one_of_the_words_and_the_fault_is_read_from_it() {
+    for log in [JAVA, PYTHON, GO, NODE] {
+        let whole = faults(log);
+        let heads: Vec<usize> = log.lines().enumerate().filter(|(_, line)| announces(line)).map(|(at, _)| at).collect();
+        assert!(!heads.is_empty(), "no line announces in\n{log}");
+        let first = heads.iter().find(|&&at| faults(&from(log, at)) == whole);
+        assert!(first.is_some(), "the fault is read from none of the lines that announce, in\n{log}");
+        // Asked for those words alone, a store gives lines that are few beside the log.
+        let held = log.lines().filter(|line| ANNOUNCED.iter().any(|word| line.contains(word))).count();
+        assert!(held <= 3, "{held} lines of\n{log}");
+    }
+    assert!(announces("java.lang.IllegalStateException: no connection to the store"));
+    assert!(announces("Traceback (most recent call last):") && announces("panic: runtime error: index out of range"));
+    assert!(announces("TypeError: Cannot read properties of undefined (reading 'id')"));
+    assert!(!announces("\tat com.shop.cart.ErrorHandler.handle(ErrorHandler.java:12)"), "a call announces nothing");
+    assert!(!announces("    raise ValueError(\"no such account\")"), "nor does a line of code");
+    assert!(!announces("Caused by: java.sql.SQLTransientConnectionException: pool timed out"));
+    assert!(!announces("12:00:01 ERROR request failed") && !announces("GET /healthz 200") && !announces(""));
+}
+
+#[test]
+fn lines_that_say_the_same_of_different_moments_have_one_sign() {
+    let one = "2026-12-29T12:00:02.118Z java.lang.IllegalStateException: no stock for item 5521 in store 7";
+    let other = "2026-12-29T12:07:45.901Z java.lang.IllegalStateException: no stock for item 18 in store 12";
+    assert_eq!(sign(one), sign(other));
+    assert_ne!(sign(one), sign("2026-12-29T12:00:02.118Z java.lang.IllegalArgumentException: no stock for item 5521"));
+    assert_ne!(sign("TypeError: a is not a function"), sign("TypeError: b is not a function"));
+}
+
+#[test]
+fn a_reader_says_when_it_is_between_faults() {
+    let mut reader = Reader::default();
+    assert!(reader.idle());
+    let mut lines = NODE.lines();
+    reader.feed(lines.next().unwrap());
+    reader.feed(lines.next().unwrap());
+    assert!(reader.idle(), "a line that may announce is not yet a fault");
+    reader.feed(lines.next().unwrap());
+    assert!(!reader.idle(), "its first call is");
+    assert!(reader.finish().is_some() && reader.idle());
+}
+
+#[test]
+fn a_fault_waits_for_the_thing_it_is_of_and_is_no_part_of_the_world_until_it_comes() {
+    let fault: Fault = faults(JAVA).remove(0);
+    let mut world = World::new();
+    world.apply_all(fault_kinds().map(Delta::Kind));
+    // The logs of a pod that is gone are still read: its fault has nowhere to stand.
+    assert!(!world.apply_all(fault.deltas("pod", "fault", None)), "the world did not change");
+    assert_eq!((world.len(), world.waiting()), (0, 1));
+    assert!(world.get("pod/fault").is_none() && world.roots().next().is_none());
+    // Counted again while it waits, it is still one fault, with the newer count.
+    let mut again = fault.clone();
+    again.times = 7;
+    world.apply_all(again.deltas("pod", "fault", None));
+    assert_eq!(world.waiting(), 1);
+    // The thing comes: the fault and its calls take their place under it.
+    world.apply(Delta::Put(diorama_model::Entity::new("pod", "thing")));
+    assert_eq!((world.len(), world.waiting()), (6, 0));
+    assert_eq!(world.get("pod/fault").unwrap().attrs["times"], "7");
+    assert_eq!(world.children("pod/fault").count(), 4);
+    // A fault that waits and is taken back does not come with the thing.
+    let mut other = World::new();
+    other.apply_all(fault.deltas("pod", "fault", None));
+    other.apply(Delta::remove("pod/fault"));
+    assert_eq!(other.waiting(), 0);
+    other.apply(Delta::Put(diorama_model::Entity::new("pod", "thing")));
+    assert_eq!(other.len(), 1, "neither the fault nor its calls");
+    // Nor does one that was cleared away with everything of its source.
+    let mut cleared = World::new();
+    cleared.apply_all(fault.deltas("k8s/a/pod", "fault", None));
+    cleared.apply(Delta::clear("k8s/a/"));
+    assert_eq!(cleared.waiting(), 0);
+}
+
+#[test]
+fn what_a_fault_was_wrapped_by_is_no_fault_of_its_own() {
+    // Printed with the cause first, a Java exception names what wrapped it after the calls.
+    let log = "java.sql.SQLTransientConnectionException: pool timed out\n\
+               \tat com.zaxxer.hikari.pool.HikariPool.getConnection(HikariPool.java:197)\n\
+               Wrapped by: java.lang.IllegalStateException: no connection to the store\n\
+               \tat com.shop.cart.CartService.reserve(CartService.java:88)\n\
+               done\n";
+    let found = faults(log);
+    assert_eq!(found.iter().map(Fault::name).collect::<Vec<_>>(), ["SQLTransientConnectionException"]);
+    assert!(!announces("Wrapped by: java.lang.IllegalStateException: no connection to the store"));
 }

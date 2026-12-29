@@ -1,0 +1,104 @@
+use diorama_feed::{Sieve, unwrap_lines, unwrapped};
+use diorama_model::{Fault, faults};
+
+const JAVA: &str = "java.lang.IllegalStateException: no connection to the store\n\tat com.example.app.OrderService.reserve(OrderService.java:88)\n\tat com.example.app.OrderController.add(OrderController.java:41)";
+const NODE: &str = "TypeError: Cannot read properties of undefined (reading 'id')\n    at getUser (/app/src/users.js:14:22)\n    at /app/src/server.js:40:5";
+const PYTHON: &str = "Traceback (most recent call last):\n  File \"/app/service/api.py\", line 52, in post_entry\n    balance = accounts[entry.account]\nKeyError: 'acc-991'";
+
+/// What is read out of a wrapped line: the faults in what it unwraps to.
+fn read(wrapped: &str) -> Vec<Fault> {
+    faults(&unwrap_lines(wrapped).join("\n"))
+}
+
+/// A JSON text of a text.
+fn quoted(text: &str) -> String {
+    serde_json::to_string(text).unwrap()
+}
+
+#[test]
+fn text_that_is_not_wrapped_is_given_as_its_lines() {
+    assert_eq!(unwrap_lines("one line"), ["one line"]);
+    assert_eq!(unwrap_lines("a\nb\r\nc\n"), ["a", "b", "c"], "an entry of several lines, joined by a shipper");
+    assert_eq!(unwrap_lines(""), [""], "an empty line is a line: it ends some faults");
+    assert_eq!(unwrap_lines("{0x6f1a20, 0x9c2a10}"), ["{0x6f1a20, 0x9c2a10}"], "braces alone are not JSON");
+    assert_eq!(unwrap_lines(r#"{"took":12,"status":200}"#), [r#"{"took":12,"status":200}"#], "nothing said in it");
+    assert_eq!(unwrap_lines("[1, 2]"), ["[1, 2]"]);
+}
+
+#[test]
+fn a_line_the_runtime_wrapped_is_taken_out_of_it() {
+    // The json-file driver of Docker: one printed line under `log`, with its line end.
+    let wrapped =
+        r#"{"log":"java.lang.IllegalStateException: boom\n","stream":"stderr","time":"2026-12-29T12:00:02.118Z"}"#;
+    assert_eq!(unwrap_lines(wrapped), ["java.lang.IllegalStateException: boom"]);
+    assert_eq!(unwrap_lines(r#"{"log":"\n","stream":"stdout"}"#), [""], "a blank line stays one");
+    // Line by line, as it is written to the file, a fault is read out of such lines.
+    let mut sieve = Sieve::default();
+    for line in JAVA.lines().chain(["done"]) {
+        let wrapped =
+            format!(r#"{{"log":{},"stream":"stderr","time":"2026-12-29T12:00:02Z"}}"#, quoted(&format!("{line}\n")));
+        unwrapped(&wrapped, &mut |line| sieve.take("pod/a", line));
+    }
+    assert_eq!(sieve.kept(), (1, 1));
+}
+
+#[test]
+fn a_structured_event_gives_its_message_and_then_the_calls_of_its_fault() {
+    // logstash-logback-encoder: the calls are one text under stack_trace.
+    let logstash = format!(
+        r#"{{"@timestamp":"2026-12-29T12:00:02.118Z","@version":"1","message":"request failed","logger_name":"c.e.app.OrderController","thread_name":"http-nio-8080-exec-7","level":"ERROR","level_value":40000,"stack_trace":{}}}"#,
+        quoted(JAVA)
+    );
+    let lines = unwrap_lines(&logstash);
+    assert_eq!((lines[0].as_str(), lines.len()), ("request failed", 4));
+    let found = read(&logstash);
+    assert_eq!((found.len(), found[0].name(), found[0].frames.len()), (1, "IllegalStateException", 2));
+
+    // ECS, with its names written as objects in objects, and as keys with dots.
+    let nested = format!(
+        r#"{{"@timestamp":"2026-12-29T12:00:02.118Z","log":{{"level":"ERROR","logger":"c.e.app.OrderController"}},"message":"request failed","error":{{"type":"java.lang.IllegalStateException","message":"no connection to the store","stack_trace":{}}}}}"#,
+        quoted(JAVA)
+    );
+    let dotted = format!(r#"{{"log.level":"ERROR","message":"request failed","error.stack_trace":{}}}"#, quoted(JAVA));
+    assert_eq!(read(&nested), found, "`log` that is an object wraps nothing");
+    assert_eq!(read(&dotted), found);
+
+    // pino and bunyan: an object under err, its calls under stack.
+    let pino = format!(
+        r#"{{"level":50,"time":1798545602118,"pid":1,"hostname":"api-1","msg":"request failed","err":{{"type":"TypeError","message":"Cannot read properties of undefined (reading 'id')","stack":{}}}}}"#,
+        quoted(NODE)
+    );
+    assert_eq!(read(&pino).iter().map(Fault::name).collect::<Vec<_>>(), ["TypeError"]);
+
+    // structlog: the traceback as the console prints it, under exception.
+    let structlog = format!(r#"{{"event":"request failed","level":"error","exception":{}}}"#, quoted(PYTHON));
+    let found = read(&structlog);
+    assert_eq!((found[0].name(), found[0].message.as_str()), ("KeyError", "'acc-991'"));
+
+    // OpenTelemetry's names, and the calls as a list of lines.
+    let otel =
+        format!(r#"{{"body":"request failed","exception.type":"KeyError","exception.stacktrace":{}}}"#, quoted(PYTHON));
+    assert_eq!(read(&otel).len(), 1);
+    let listed: Vec<String> = JAVA.lines().map(quoted).collect();
+    let array = format!(r#"{{"message":"request failed","stack_trace":[{}]}}"#, listed.join(","));
+    assert_eq!(read(&array)[0].frames.len(), 2);
+}
+
+#[test]
+fn what_a_shipper_wrapped_around_a_structured_event_is_unwrapped_twice() {
+    // A container's JSON line, as Fluent Bit sends it on with what it knows of the pod.
+    let event = format!(r#"{{"level":50,"msg":"request failed","err":{{"stack":{}}}}}"#, quoted(NODE));
+    let shipped = format!(
+        r#"{{"log":{},"stream":"stdout","kubernetes":{{"pod_name":"api-1","namespace_name":"shop","container_name":"api"}}}}"#,
+        quoted(&format!("{event}\n"))
+    );
+    let lines = unwrap_lines(&shipped);
+    assert_eq!((lines[0].as_str(), lines[1].as_str()), ("request failed", NODE.lines().next().unwrap()));
+    assert_eq!(read(&shipped).len(), 1);
+    // Wrapped deeper than anything wraps, the text is given as it is and nothing loops.
+    let mut deep = quoted("at the bottom");
+    for _ in 0..6 {
+        deep = format!(r#"{{"log":{}}}"#, quoted(&deep));
+    }
+    assert!(unwrap_lines(&deep)[0].starts_with(r#"{"log":"#));
+}

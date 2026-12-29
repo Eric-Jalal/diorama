@@ -1,0 +1,90 @@
+//! A line as the program printed it, out of what it came wrapped in. A container runtime and
+//! a shipper of logs wrap each printed line in JSON; a program that logs in JSON prints one
+//! line for an event and carries the calls a fault broke in as one text in it. The reader of
+//! faults reads lines as a console shows them, so what is wrapped is unwrapped first.
+
+use serde_json::{Map, Value};
+
+/// The keys a structured log line says its message under, in the order they are tried.
+const SAID: [&str; 7] = ["message", "msg", "@m", "@mt", "Message", "short_message", "body"];
+/// The keys it carries the calls of a fault under, as text or as a list of lines. A name with
+/// a dot in it may be one key, or a key within an object.
+const CALLS: [&str; 10] = [
+    "stack_trace",
+    "error.stack_trace",
+    "exception.stacktrace",
+    "err.stack",
+    "error.stack",
+    "stack",
+    "stacktrace",
+    "exception",
+    "exc_info",
+    "@x",
+];
+/// How deep one wrapping may lie in another: the shipper's around the runtime's around the
+/// program's own.
+const DEEP: u8 = 3;
+
+/// Gives each line of what was printed, in order. Text that is not a JSON object is given as
+/// its lines; a line the runtime or a shipper wrapped is taken out of its `log`; a structured
+/// event gives its message and then the calls of its fault, as a console would have shown them.
+pub fn unwrapped(text: &str, each: &mut dyn FnMut(&str)) {
+    unwrap(text, DEEP, each);
+}
+
+/// The same as a list, where the lines are few.
+pub fn unwrap_lines(text: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    unwrapped(text, &mut |line| lines.push(line.to_string()));
+    lines
+}
+
+fn unwrap(text: &str, deeper: u8, each: &mut dyn FnMut(&str)) {
+    let inner = text.trim_start();
+    if deeper > 0
+        && inner.starts_with('{')
+        && let Ok(Value::Object(event)) = serde_json::from_str::<Value>(inner)
+    {
+        // What the runtime or a shipper wrapped is one printed line under `log`.
+        if let Some(Value::String(printed)) = event.get("log") {
+            return unwrap(printed, deeper - 1, each);
+        }
+        let said = SAID.iter().find_map(|key| event.get(*key).and_then(Value::as_str));
+        let calls = CALLS.iter().find_map(|key| at(&event, key).and_then(lines_of));
+        if said.is_some() || calls.is_some() {
+            said.into_iter().for_each(|said| plain(said, each));
+            calls.iter().flatten().for_each(|line| plain(line, each));
+            return;
+        }
+    }
+    plain(text, each);
+}
+
+/// Text as its lines. An empty text is one empty line: a blank line ends some faults.
+fn plain(text: &str, each: &mut dyn FnMut(&str)) {
+    if text.is_empty() {
+        return each("");
+    }
+    text.lines().for_each(each);
+}
+
+/// The value under a name: under the name as it is written, or key by key where it has dots.
+fn at<'a>(event: &'a Map<String, Value>, name: &str) -> Option<&'a Value> {
+    if let Some(found) = event.get(name) {
+        return Some(found);
+    }
+    let (first, rest) = name.split_once('.')?;
+    at(event.get(first)?.as_object()?, rest)
+}
+
+/// Calls as lines: one text with its line ends, or a list with a line in each.
+fn lines_of(value: &Value) -> Option<Vec<&str>> {
+    match value {
+        Value::String(text) if !text.trim().is_empty() => Some(vec![text.as_str()]),
+        Value::Array(lines) => {
+            let lines: Vec<&str> = lines.iter().filter_map(Value::as_str).collect();
+            (!lines.is_empty()).then_some(lines)
+        }
+        _ => None,
+    }
+}

@@ -118,6 +118,41 @@ fn thrown(line: &str) -> (String, String) {
     (kind.to_string(), message.trim().to_string())
 }
 
+/// The words one of which a line holds when it announces a fault, as the reader reads them:
+/// the names Java and Node give what they throw, what Python prints over a traceback, and what
+/// Go prints of a panic. A store of logs is asked for the lines that hold one of these, and for
+/// no others. What is thrown under a name with neither of the first two in it is not found so.
+pub const ANNOUNCED: [&str; 4] = ["Exception", "Error", "Traceback (most recent call last):", "panic: "];
+
+/// What a line begins with when it goes on with a fault that was announced before it: what
+/// the fault was caused by, or, where the cause is printed first, what it was wrapped by.
+const CONTINUES: [&str; 2] = ["Caused by: ", "Wrapped by: "];
+
+/// Whether a line may announce a fault: it holds one of the words, stands at the margin, and
+/// is not the cause of a fault announced before it. A line set in from the margin is a call
+/// or a line of code within a fault, whatever it holds.
+pub fn announces(line: &str) -> bool {
+    let first = line.as_bytes().first().copied().unwrap_or(b' ');
+    first != b' '
+        && first != b'\t'
+        && !CONTINUES.iter().any(|word| line.starts_with(word))
+        && ANNOUNCED.iter().any(|word| line.contains(word))
+}
+
+/// A number that is the same for lines that say the same of different moments and different
+/// things: the line without its words that hold a digit. Two lines that announce the same
+/// fault with another time, another id or another count before or in them have one sign.
+pub fn sign(line: &str) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for word in line.split_whitespace().take(Reader::SIGNED) {
+        match word.bytes().any(|letter| letter.is_ascii_digit()) {
+            true => '#'.hash(&mut hasher),
+            false => word.hash(&mut hasher),
+        }
+    }
+    hasher.finish()
+}
+
 /// Reads the faults out of what a program printed, in the order they were first printed. One
 /// that is printed again, thrown as the same thing at the same place, is counted and not
 /// listed twice.
@@ -164,6 +199,13 @@ impl Reader {
     /// fault: a stream that prints without end must not be kept without end.
     const KEPT: usize = 512;
     const CALLS: usize = 256;
+    /// How many words of a line make its sign.
+    const SIGNED: usize = 24;
+
+    /// Whether it is between faults, with none half read.
+    pub fn idle(&self) -> bool {
+        matches!(self.reading, Reading::Plain)
+    }
 
     /// Takes the next line. Gives a fault when this line shows that one has ended.
     pub fn feed(&mut self, line: &str) -> Option<Fault> {
@@ -255,8 +297,12 @@ impl Reader {
     fn plain(&mut self, line: &str) -> Option<Fault> {
         let first = line.as_bytes().first().copied().unwrap_or(b'\n');
         if first == b' ' || first == b'\t' {
-            // Set in from the margin: a call under a line that announced what was thrown.
-            if let Some(call) = called(line).filter(|_| !self.before.trim().is_empty()) {
+            // Set in from the margin: a call under a line that announced what was thrown. A
+            // line that says what a fault was caused by announced nothing: the reading began
+            // in the middle of that fault, and what is left of it is no fault of its own.
+            let announced =
+                !self.before.trim().is_empty() && !CONTINUES.iter().any(|word| self.before.starts_with(word));
+            if let Some(call) = called(line).filter(|_| announced) {
                 let (kind, message) = thrown(&self.before);
                 self.before.clear();
                 self.reading = Reading::Thrown { kind, message, frames: vec![call], cause: None };
