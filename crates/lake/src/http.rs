@@ -90,6 +90,11 @@ pub fn refused(call: &Call) -> Option<String> {
         return Some("the address of the store cannot be read".to_string());
     };
     let host = address.host().unwrap_or("");
+    // Who asks is said apart, by a variable that is named: a name and a password in the
+    // address would lie on the command line for every program of the machine to read.
+    if address.authority().is_some_and(|authority| authority.as_str().contains('@')) {
+        return Some("the address names who asks: that is said apart, not in the address".to_string());
+    }
     match address.scheme_str() {
         Some("https") => None,
         Some("http") => {

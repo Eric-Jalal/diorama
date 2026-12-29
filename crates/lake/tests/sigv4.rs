@@ -100,6 +100,11 @@ fn a_secret_is_not_sent_in_the_clear_to_another_machine() {
     let signed = [("authorization".to_string(), "AWS4-HMAC-SHA256 …".to_string())];
     assert!(refused(&Call::post("http://logs.example.com/".into(), "{}".into()).with(&signed)).is_some());
     assert!(refused(&Call::get("ftp://loki.example.com/".into())).is_some());
+    let named = refused(&Call::get("https://reader:secret@loki.example.com/ready".into())).unwrap();
+    assert!(named.contains("said apart") && !named.contains("secret"), "{named}");
+    // A machine that only calls itself this one is another machine.
+    assert!(refused(&Call::get("http://localhost.example.com/ready".into()).with(&proof)).is_some());
+    assert!(refused(&Call::get("http://127.0.0.1.example.com/ready".into()).with(&proof)).is_some());
     assert!(refused(&Call::get("loki.example.com".into())).is_some());
 }
 
