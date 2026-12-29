@@ -93,6 +93,57 @@ choosing it draws that way. It is still not counted as reached, and is not a way
 a link leads to it. On the simulated cluster: the cluster is one step from outside, through
 an ingress; a rack is as near as its nearest pod.
 
+## Guards
+
+2026-12-29. The second step of the same question: of all the ways in to a thing, is there
+one thing they all pass?
+
+![The orders database chosen: a double ring round the cluster, one of its two guards, and both listed on the card](../shots/66-guards.png)
+
+Steps and the shortest way say how near outside comes. They do not say where to stand to
+keep it out. If every way in to a store passes one thing, that thing is where one control
+cuts them all; if no such thing exists, there is no one place to defend it from.
+
+In a graph with one start, a place every way to another place passes is called its
+dominator, and the nearest one to each place can be worked out for the whole graph at once
+([Cooper, Harvey and Kennedy](https://www.cs.tufts.edu/comp/150FP/archive/keith-cooper/dom14.pdf)).
+Dominators have been used on attack graphs before, to trim away steps that add nothing
+([Homer, Varikuti, Ou and McQueen 2008](https://www.cs.ksu.edu/~xou/publications/vizsec08.pdf)).
+Here they are shown as what they are: the things that stand guard.
+
+**D113, 2026-12-29. What every way in passes guards a thing.**
+([`nearest`](https://github.com/Eric-Jalal/diorama/blob/02e568a87d00d4635ac6c67178606341e3fae6ca/crates/model/src/reach.rs#L174), [`Reach::guards`](https://github.com/Eric-Jalal/diorama/blob/02e568a87d00d4635ac6c67178606341e3fae6ca/crates/model/src/reach.rs#L48),
+[`Reach::behind`](https://github.com/Eric-Jalal/diorama/blob/02e568a87d00d4635ac6c67178606341e3fae6ca/crates/model/src/reach.rs#L60)) One start is put before all that is outside
+(or before the gates, in a world with no outside), every step that can be taken is a step
+of the graph, and each thing reached gets the nearest thing every way to it passes. All
+ways count, not the shortest: a longer way round a guard means it is no guard. What is
+outside guards nothing; a gate does.
+
+**D114, 2026-12-29. The guards of the chosen thing have a double ring.**
+([`outside`](https://github.com/Eric-Jalal/diorama/blob/02e568a87d00d4635ac6c67178606341e3fae6ca/crates/app/src/stage.rs#L1060)) Thin, in the colour of
+structure, outside the rings of a single point and a way in; round ground, just off its
+rim. Guards are not marked while nothing is chosen: every thing behind a balancer has the
+balancer as a guard, so the mark would be on almost everything that faces outward, and a
+fourth standing ring is one more than can be told apart at a glance.
+
+**D115, 2026-12-29. The card says what guards a thing and what it guards.**
+([the card](https://github.com/Eric-Jalal/diorama/blob/02e568a87d00d4635ac6c67178606341e3fae6ca/crates/app/src/hud.rs#L372)) "GUARDED BY" lists the guards, the outermost first.
+Of a store or a secret with none, it says so: "no one thing stands on every way in".
+"GUARDS" lists the stores and secrets that can be reached only through the thing: what a
+control placed there would be protecting.
+
+On the estate there are two stores. The orders database is three steps in and has two
+guards, the balancer and then the cluster; each of them guards that store alone. The dev
+database is one step in and nothing guards it.
+
+Limits of the guards:
+
+- A guard is where a control would cut every way. Whether a control is there is not known:
+  no ports, policies or permissions are read.
+- No guard is not always a fault: two balancers before one service share nothing, by
+  design. Sets of things that together cut every way are not worked out.
+- There is no standing mark, no count in the title and no key that walks the guards.
+
 ## Tests
 
 - In `crates/model/tests/reach.rs`: a thing is as many steps from outside as things one must
@@ -103,6 +154,15 @@ an ingress; a rack is as near as its nearest pod.
 - In `crates/app/src/stage.rs`: each way in has a ring of dots that do not move; the store
   comes first; choosing a thing three steps in draws three steps, running inward, from
   outside to the thing.
+- Since 2026-12-29, for the guards. In `crates/model/tests/reach.rs`: one way in gives a chain
+  of guards, the outermost first, and a member is behind its group; a second way in leaves
+  only what both share; a longer way round a guard means it is none; a link straight from
+  outside leaves a store with no guard; a gate is a guard; a loop does not make a later thing
+  the guard of an earlier one. In `crates/app/src/stage.rs`: a double ring round each guard
+  of the chosen thing, none while nothing is chosen, none for a store with no guard. In
+  `crates/app/src/hud.rs`: the card of a store lists its guards, of a guard what it guards,
+  of an unguarded store that nothing guards it. In `crates/app/src/app.rs`: the two stores of
+  the estate, as told above.
 - In `crates/app/src/app.rs`: the simulated cluster's ways in are its three ingresses, `x`
   goes to the first, and a pod is reached through an ingress; since 2026-12-29 also: its rack is as
   near as its nearest pod, and the cluster as near as its ingresses.
@@ -114,8 +174,9 @@ an ingress; a rack is as near as its nearest pod.
   thing one step from whatever acts as it, and no more.
 - A link is taken in its direction only. An answer that travels back along a call, or a
   thing that can be told to call out, is not followed.
-- Only the shortest way is kept. Which thing stands on every way to a store, where one guard
-  would cut them all, is not worked out yet.
+- ~~Only the shortest way is kept. Which thing stands on every way to a store, where one guard
+  would cut them all, is not worked out yet.~~ Obsolete since 2026-12-29: worked out (D113).
+  The way that is drawn is still the shortest one.
 - Nothing says which steps are harder than others, so three easy steps and three hard ones
   look alike.
 - It is worked out again at every revision of the world.
