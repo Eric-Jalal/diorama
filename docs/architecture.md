@@ -4,8 +4,9 @@ Written 2026-12-16.
 
 ## The idea
 
-A cluster is described, not drawn. A **source** says what exists and how it changes, in six
-kinds of small change. The engine keeps the resulting **world**, gives every thing in it a place
+A cluster is described, not drawn. A **source** says what exists and how it changes, in ~~six~~
+seven kinds of small change (since 2026-12-29 the seventh, `flow`, says what passes along a
+link: [graphics/traffic.md](graphics/traffic.md)). The engine keeps the resulting **world**, gives every thing in it a place
 in space, decides how much to draw from where the eye is, and draws it. No part of the engine
 below the sources knows what a pod is.
 
@@ -94,6 +95,7 @@ One JSON object a line. These are the same lines `--dump` prints and `--file` an
 {"op":"link","from":"edge/bastion","to":"dc/rack1/h7","kind":"tunnels"}
 {"op":"unlink","from":"edge/bastion","to":"dc/rack1/h7","kind":"tunnels"}
 {"op":"clear","prefix":"dc/"}
+{"op":"flow","from":"edge/bastion","to":"dc/rack1/h7","kind":"tunnels","rate":12,"pressure":0.4}
 ```
 
 Only `op` and `key` (and `kind` for a `put`) are required. A program may also send events and
