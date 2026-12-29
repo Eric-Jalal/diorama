@@ -337,3 +337,47 @@ fn what_passes_through_the_simulated_cluster_swells_and_surges_and_presses_where
     let after = passing(&world, &to_database).1;
     assert!(after < 1.0 && after < most.2, "and the surge passes: {after} after {}", most.2);
 }
+
+#[test]
+fn every_call_is_checked_by_reading_and_breaks_where_a_caller_says_it_was_refused() {
+    use diorama_model::{Relation, Rung, Standing};
+    let mut sim = Sim::new("demo", 6, 7);
+    let mut world = World::new();
+    world.apply_all(sim.start());
+    let calls: Vec<Relation> = world.relations().filter(|link| link.kind == diorama_kube::CALLS).cloned().collect();
+    assert!(calls.len() >= 8, "the calls of the simulated shop: {}", calls.len());
+    for call in &calls {
+        assert_eq!(world.standing(call), Standing::Holds(Rung::Seen), "at rest {} holds to the last rung", call.from);
+        let checks = world.checks(call);
+        let rungs: Vec<Rung> = checks.iter().map(|check| check.rung).collect();
+        assert_eq!(rungs, [Rung::Declared, Rung::Resolves, Rung::Served, Rung::Seen]);
+        assert!(
+            checks[0].by.starts_with("ConfigMap ") && checks[0].says.contains(".svc.cluster.local:"),
+            "{:?}",
+            checks[0]
+        );
+    }
+    let mut broke = None;
+    for step in 0..600 {
+        world.apply_all(sim.step());
+        if let Some((link, check)) = world.broken().next() {
+            broke = Some((step, link.clone(), check.clone()));
+            break;
+        }
+    }
+    let (step, link, check) = broke.expect("in six hundred steps of trouble some call breaks");
+    println!("BROKE at step {step}: {} -> {} : {:?}", link.from, link.to, check);
+    match check.rung {
+        Rung::Seen => {
+            assert!(check.by.starts_with("log of ") && check.says.to_lowercase().contains("refused"), "{check:?}")
+        }
+        Rung::Served => assert!(check.says.starts_with("no endpoint is ready"), "{check:?}"),
+        rung => panic!("the simulated cluster does not break a call at {rung:?}"),
+    }
+    assert!(matches!(world.standing(&link), Standing::Broken(_)));
+    let mended = (0..600).any(|_| {
+        world.apply_all(sim.step());
+        world.standing(&link) == Standing::Holds(Rung::Seen)
+    });
+    assert!(mended, "and when the trouble passes it holds again");
+}

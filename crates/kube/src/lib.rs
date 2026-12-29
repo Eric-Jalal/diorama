@@ -5,6 +5,7 @@ mod kinds;
 #[cfg(feature = "client")]
 pub mod objects;
 mod sim;
+pub mod verify;
 
 #[cfg(feature = "client")]
 pub use client::{Cluster, Options, Seen, State, Thing};

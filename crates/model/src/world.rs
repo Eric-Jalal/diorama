@@ -1,4 +1,4 @@
-use crate::{Delta, Entity, FALLBACK, Flow, Key, Kind, Relation, Traffic};
+use crate::{Check, Delta, Entity, FALLBACK, Flow, Key, Kind, Relation, Standing, Traffic};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
@@ -8,6 +8,8 @@ pub struct World {
     children: BTreeMap<Key, BTreeSet<Key>>,
     relations: BTreeSet<Relation>,
     traffic: BTreeMap<Relation, Traffic>,
+    /// What is known of each link that was checked: one check for a rung, the lowest first.
+    proofs: BTreeMap<Relation, Vec<Check>>,
     revision: u64,
     pulse: u64,
 }
@@ -43,6 +45,7 @@ impl World {
             Delta::Link(relation) => self.relations.insert(relation),
             Delta::Unlink(relation) => self.relations.remove(&relation),
             Delta::Flow(flow) => return self.flow(flow),
+            Delta::Check(check) => return self.check(check),
             Delta::Clear { prefix } => self.clear(&prefix),
         };
         if changed {
@@ -52,9 +55,55 @@ impl World {
             let before = self.traffic.len();
             let relations = &self.relations;
             self.traffic.retain(|relation, _| relations.contains(relation));
+            self.proofs.retain(|relation, _| relations.contains(relation));
             self.pulse += (before != self.traffic.len()) as u64;
         }
         changed
+    }
+
+    /// Takes in one thing known of a link. A later check of a rung takes the place of the one
+    /// before; one that says what is known already changes nothing; one that fails takes away
+    /// what was known of the rungs above it.
+    fn check(&mut self, check: Check) -> bool {
+        let relation = check.relation();
+        let linked = self.relations.insert(relation.clone());
+        let known = self.proofs.entry(relation).or_default();
+        // A rung that fails voids what was known above it: that stood on it.
+        let before = known.len();
+        if !check.ok {
+            known.retain(|other| other.rung <= check.rung);
+        }
+        let voided = known.len() != before;
+        let changed = voided
+            | match known.iter_mut().find(|other| other.rung == check.rung) {
+                Some(other) if *other == check => false,
+                Some(other) => {
+                    *other = check;
+                    true
+                }
+                None => {
+                    known.push(check);
+                    known.sort_by_key(|check| check.rung);
+                    true
+                }
+            };
+        self.revision += (linked || changed) as u64;
+        linked || changed
+    }
+
+    /// What is known of a link, the lowest rung first.
+    pub fn checks(&self, relation: &Relation) -> &[Check] {
+        self.proofs.get(relation).map_or(&[], Vec::as_slice)
+    }
+
+    /// How a link stands, from all that is known of it.
+    pub fn standing(&self, relation: &Relation) -> Standing {
+        Standing::of(self.checks(relation))
+    }
+
+    /// The links a check fails on, each with the lowest check that fails.
+    pub fn broken(&self) -> impl Iterator<Item = (&Relation, &Check)> {
+        self.proofs.iter().filter_map(|(relation, checks)| Some((relation, checks.iter().find(|check| !check.ok)?)))
     }
 
     fn flow(&mut self, flow: Flow) -> bool {
@@ -166,6 +215,9 @@ impl World {
         deltas.extend(moved.map(|(relation, traffic)| {
             Delta::Flow(Flow { pressure: traffic.pressure, ..Flow::new(relation, traffic.rate) })
         }));
+        // What is known of a link is told again where it is not known the same way here.
+        let known = |check: &&Check| !self.checks(&check.relation()).contains(check);
+        deltas.extend(wanted.proofs.values().flatten().filter(known).cloned().map(Delta::Check));
         deltas
     }
 

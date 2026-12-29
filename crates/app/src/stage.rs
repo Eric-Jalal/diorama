@@ -130,6 +130,8 @@ pub const PRESSED: f32 = 0.75;
 /// How strongly a wall is drawn: no other line is drawn at just this strength, so a wall can be
 /// told from every other line.
 const WALL: f32 = 0.91;
+/// How strongly a broken link is drawn: its own strength, as a wall has, so it can be told.
+const SEVERED: f32 = 0.93;
 
 /// The colour of a link by how hard it is pressed, as light: calm up to half, yellow at three
 /// quarters, orange at nine tenths, red at all it can take; and brighter the hotter, so that
@@ -855,7 +857,43 @@ impl Stage {
         self.alone(frame, sight);
         self.outside(frame, sight);
         self.walls(frame, sight);
+        // The links a check fails on, as they are drawn: between the things that are shown.
+        let shown = |key: &Key| self.layout.find(key).map(|item| self.scene.shown(&self.layout, item));
+        let severed: HashSet<(usize, usize, usize)> = self
+            .world
+            .broken()
+            .filter_map(|(link, _)| Some((shown(&link.from)?, shown(&link.to)?, self.layout.wire_of(&link.kind)?)))
+            .collect();
         for edge in &self.scene.edges {
+            // A link that is broken is drawn as broken whatever else it is: red, in dashes that
+            // do not move, with a cross where it does not arrive.
+            if severed.contains(&(edge.from, edge.to, edge.wire)) && self.edges != Edges::Hidden {
+                if let Some((start, end)) = self.ends(edge.from, edge.to) {
+                    let color = faded(hex(FAILING).map(|part| part * 2.6), SEVERED);
+                    let dash = 0.02 * ((start.0 + end.0) / 2.0).distance(sight.eye);
+                    Stage::cable(
+                        frame,
+                        start,
+                        end,
+                        Line { color, width: 3.0 * sight.scale, dash, ..Default::default() },
+                    );
+                    let reach = 0.012 * end.0.distance(sight.eye);
+                    for turn in [1.0, -1.0] {
+                        let arm = (sight.right + sight.up * turn) * reach;
+                        let (from, to) = ((end.0 - arm).into(), (end.0 + arm).into());
+                        let stroke = Line {
+                            start: from,
+                            end: to,
+                            to: 2.0 * arm.length(),
+                            color,
+                            width: 3.4 * sight.scale,
+                            ..Default::default()
+                        };
+                        frame.lines.push(stroke);
+                    }
+                }
+                continue;
+            }
             let chosen = [edge.from, edge.to]
                 .iter()
                 .any(|&end| self.within(end, &self.selected) || self.within(end, &self.hovered));
@@ -1867,5 +1905,43 @@ mod tests {
         assert!(near("a") > 40 && near("b") > 40, "a pipe joins two networks as equals: both are walled");
         let (stage, quiet) = joined(How::Cable, View::Country);
         assert!(walled(&stage, &quiet, "b").is_empty(), "a cable is no connection between networks");
+    }
+
+    #[test]
+    fn a_link_a_check_fails_on_is_drawn_broken_with_a_cross_where_it_does_not_arrive() {
+        use diorama_model::{Check, Line as How, Relation, Rung};
+        let mut stage = Stage::new();
+        stage.world.apply_all([
+            Delta::Kind(
+                Kind::new("island").shape(Shape::Isle).arrange(Arrange::Pack).size(6.0, 0.4, 6.0).open_at(1e-4),
+            ),
+            Delta::Kind(Kind::new("host").size(1.2, 1.0, 1.2)),
+            Delta::Kind(Kind::new("calls").line(How::Cable)),
+        ]);
+        stage.world.apply(Delta::Put(Entity::new("in", "island")));
+        for key in ["in/a", "in/b"] {
+            stage.world.apply(Delta::Put(Entity::new(key, "host").inside("in")));
+        }
+        let link = Relation::new("in/a", "in/b", "calls");
+        stage.world.apply(Delta::Check(Check::new(&link, Rung::Declared, true)));
+        stage.update(1.0, Vec3::new(0.0, 500.0, 500.0));
+        let (middle, reach) = stage.place("in").unwrap();
+        let eye = middle + Vec3::new(0.0, 0.7, 0.7) * reach * 4.0;
+        let severed = |frame: &Frame| frame.lines.iter().filter(|line| (line.color[3] - SEVERED).abs() < 1e-4).count();
+        assert_eq!(severed(&seen(&mut stage, eye, middle)), 0, "a link that holds is drawn as it always was");
+
+        stage.world.apply(Delta::Check(Check::new(&link, Rung::Seen, false).says("connection refused")));
+        let frame = seen(&mut stage, eye, middle);
+        let broken: Vec<&Line> = frame.lines.iter().filter(|line| (line.color[3] - SEVERED).abs() < 1e-4).collect();
+        assert!(broken.len() > 4, "the link in dashes, and a cross: {}", broken.len());
+        assert!(broken.iter().all(|piece| piece.speed == 0.0), "nothing moves along it");
+        let far = stage.place("in/b").unwrap().0;
+        let strokes = broken.iter().filter(|piece| piece.dash == 0.0).count();
+        assert_eq!(strokes, 2, "the two strokes of the cross are not dashed");
+        let cross =
+            broken.iter().filter(|piece| piece.dash == 0.0).all(|piece| Vec3::from(piece.start).distance(far) < 2.0);
+        assert!(cross, "and it stands at the end the link does not arrive at");
+        stage.edges = Edges::Hidden;
+        assert_eq!(severed(&seen(&mut stage, eye, middle)), 0, "with links hidden a broken one is hidden too");
     }
 }

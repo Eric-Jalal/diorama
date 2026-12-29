@@ -1,8 +1,11 @@
+use crate::verify::{self, Service};
 use crate::{
     By, CALLS, CLUSTER, CONTAINER, DAEMONSET, DEPLOYMENT, INGRESS, INIT, Keys, MACHINES, NAMESPACE, NODE, PENDING, POD,
     ROUTES, RUNS, SERVICE, SIDECAR, STATEFULSET, kinds,
 };
-use diorama_model::{Delta, Detail, Entity, Flow, Key, Port, Relation, Request, Source, SourceState, Status};
+use diorama_model::{
+    Check, Delta, Detail, Entity, Flow, Key, Port, Relation, Request, Rung, Source, SourceState, Status,
+};
 use std::collections::BTreeMap;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
@@ -84,7 +87,7 @@ java.lang.IllegalStateException: no connection to the store\n\
 \tat com.example.app.OrderController.add(OrderController.java:41)\n\
 \tat java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:103)\n\
 \tat org.springframework.web.servlet.FrameworkServlet.service(FrameworkServlet.java:885)\n\
-Caused by: java.net.ConnectException: Connection refused: postgres.data.svc.cluster.local:5432\n\
+Caused by: java.net.ConnectException: Connection refused: {UPSTREAM}\n\
 \tat java.base/sun.nio.ch.Net.pollConnect(Native Method)\n\
 \t... 14 more\n",
     ),
@@ -120,6 +123,27 @@ main.main()\n\
 "#,
     ),
 ];
+
+/// The address a workload is reached at from inside the cluster, as configuration writes it.
+fn address(workload: &Workload) -> String {
+    let scheme = match workload.port {
+        5432 => "postgres",
+        6379 => "redis",
+        _ => "http",
+    };
+    format!("{scheme}://{}.{}.svc.cluster.local:{}", workload.name, workload.space, workload.port)
+}
+
+/// What a container of a workload printed when it broke. Where the fault is a refused
+/// connection, it is the connection to the first thing the workload calls.
+fn printed(index: usize) -> String {
+    let called = CALLED.iter().find(|call| call.0 == WORKLOADS[index].name).map(|call| call.1);
+    let upstream = called.and_then(|name| WORKLOADS.iter().find(|workload| workload.name == name));
+    let place = upstream.map_or("localhost:5432".to_string(), |workload| {
+        address(workload).split_once("://").map_or(String::new(), |(_, place)| place.to_string())
+    });
+    TRACES[index % TRACES.len()].1.replace("{UPSTREAM}", &place)
+}
 
 const ZONES: [&str; 3] = ["europe-north1-a", "europe-north1-b", "europe-north1-c"];
 
@@ -366,6 +390,7 @@ impl Sim {
             }
         }
         out.extend(self.flows());
+        out.extend(self.checks());
         out
     }
 
@@ -398,6 +423,56 @@ impl Sim {
     /// a service hands what its workload takes to the pods that are ready. The pressure on a
     /// link is what arrives at its far end against what that can take, or, if it is more, most
     /// of the pressure the far end itself is under from what it calls.
+    /// What reading shows of every call the cluster makes, as the reader of a real cluster
+    /// would find it: the caller's configuration declares the address, the name leads to a
+    /// service with that port, endpoints behind it are ready or not, and a caller that is
+    /// crashing has printed that the connection was refused, or has not.
+    pub fn checks(&self) -> Vec<Delta> {
+        let spaces = |space: &str| WORKLOADS.iter().any(|workload| workload.space == space);
+        let mut out = Vec::new();
+        for &(caller, called, _) in CALLED {
+            let (Some((from, calls)), Some((to, serves))) = (self.serving(caller), self.serving(called)) else {
+                continue;
+            };
+            let (source, target) = (&WORKLOADS[from], &WORKLOADS[to]);
+            let link = Relation::new(calls, serves, CALLS);
+            let (key, value) = (format!("{}_URL", called.to_uppercase()), address(target));
+            let Some(aim) = verify::declared(&[(key.as_str(), value.as_str())]).into_iter().next() else {
+                continue;
+            };
+            let Some((space, name)) = verify::service(&aim.host, source.space, spaces) else {
+                continue;
+            };
+            let behind = self.pods.values().filter(|pod| pod.workload == to);
+            let (total, ready) =
+                behind.fold((0, 0), |(total, ready), pod| (total + 1, ready + (pod.status == Status::Ok) as usize));
+            let found = Service { ports: vec![target.port], ready, total };
+            let written = format!("ConfigMap {}/{}-config", source.space, source.name);
+            let checks = verify::checked(&link, &aim, &written, (&space, &name), Some(&found));
+            let climbed = checks.iter().all(|check| check.ok);
+            out.extend(checks.into_iter().map(Delta::Check));
+            if !climbed {
+                continue;
+            }
+            // The last rung: what the callers printed. A caller that is crashing and names this
+            // place as refused says the connection does not happen, whatever else holds.
+            let says_so = |line: &(String, Option<u16>, String)| {
+                verify::service(&line.0, source.space, spaces)
+                    .is_some_and(|named| named == (space.clone(), name.clone()))
+            };
+            let crashing = self.pods.values().find(|pod| pod.workload == from && pod.status == Status::Error);
+            let refused =
+                crashing.and_then(|pod| Some((pod, verify::refused(&printed(from)).into_iter().find(says_so)?)));
+            out.push(Delta::Check(match refused {
+                Some((pod, (_, _, line))) => {
+                    Check::new(&link, Rung::Seen, false).by(format!("log of {}", pod.name)).says(line)
+                }
+                None => Check::new(&link, Rung::Seen, true).by("what passes along it").says("requests are answered"),
+            }));
+        }
+        out
+    }
+
     pub fn flows(&self) -> Vec<Delta> {
         let size = (self.nodes.len() / 2).max(1) as f32;
         let ready =
@@ -491,6 +566,7 @@ impl Sim {
             _ => {}
         }
         out.extend(self.flows());
+        out.extend(self.checks());
         out
     }
 
@@ -525,7 +601,7 @@ impl Sim {
             log += &format!("12:{:02}:{:02} {container} {text}\n", moment / 60 % 60, moment % 60);
         }
         if owner.status == Status::Error {
-            log += TRACES[owner.workload % TRACES.len()].1;
+            log += &printed(owner.workload);
         }
         Some(Detail::default().text("Log", log))
     }
@@ -639,14 +715,14 @@ impl Sim {
         // A pod that keeps crashing shows what its container printed: the fault, as a stack.
         match pod.status {
             Status::Error => {
-                let (tree, printed) = TRACES[pod.workload % TRACES.len()];
+                let (tree, _) = TRACES[pod.workload % TRACES.len()];
                 let source = format!(
                     "https://git.example.com/{}/{}/blob/{:07x}/{tree}",
                     workload.space,
                     workload.name,
                     0x3f2a91c + pod.workload
                 );
-                for fault in diorama_model::faults(printed) {
+                for fault in diorama_model::faults(&printed(pod.workload)) {
                     let mut deltas = fault.deltas(key, "fault", Some(&source));
                     if let Some(Delta::Put(thing)) = deltas.first_mut() {
                         thing.attrs.insert("container".into(), workload.containers[0].to_string());

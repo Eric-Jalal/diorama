@@ -1,4 +1,4 @@
-use crate::{Entity, Flow, Key, Kind, Relation};
+use crate::{Check, Entity, Flow, Key, Kind, Relation};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -13,6 +13,9 @@ pub enum Delta {
     Unlink(Relation),
     /// What passes along a link now. It makes the link if there is none.
     Flow(Flow),
+    /// One thing known of a link: whether a rung of the ladder it is checked on holds, and
+    /// how that is known. It makes the link if there is none.
+    Check(Check),
     Clear {
         prefix: String,
     },
