@@ -33,7 +33,7 @@ impl Lod {
             }
             let apparent = item.radius() / item.distance(eye).max(1e-3);
             let bar = if self.open.contains(&item.key) { item.open_at * HOLD } else { item.open_at };
-            if apparent > bar || pinned.contains(&item.key) {
+            if apparent > bar || pinned.contains(&item.key) || item.bare {
                 open.insert(item.key.clone());
                 pending.extend(&item.children);
             }

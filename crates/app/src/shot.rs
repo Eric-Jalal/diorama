@@ -1,4 +1,5 @@
 use crate::app::App;
+use diorama_layout::View;
 use diorama_model::Source;
 use diorama_render::{Gpu, Offscreen, Renderer};
 use std::path::{Path, PathBuf};
@@ -16,6 +17,8 @@ pub struct Shot {
     pub search: Option<String>,
     /// The parts of the card to draw folded, by the name on their head.
     pub fold: Vec<String>,
+    /// The view to draw the world in.
+    pub view: View,
     pub turn: Option<f32>,
     pub tilt: Option<f32>,
     pub zoom: f32,
@@ -35,6 +38,7 @@ impl Shot {
             at: None,
             search: None,
             fold: Vec::new(),
+            view: View::default(),
             turn: None,
             tilt: None,
             zoom: 1.0,
@@ -49,6 +53,7 @@ pub fn shoot(sources: Vec<Box<dyn Source>>, shot: &Shot) -> Result<(), String> {
     let mut app = App::new(renderer.font().clone(), renderer.script().clone(), sources);
     app.screen = shot.size.map(|side| side as f32);
     app.scale = shot.scale;
+    app.stage.look(shot.view);
     if !app.feeds.wait(&mut app.stage.world, Duration::from_secs(20)) {
         return Err("no source described a world within twenty seconds".into());
     }

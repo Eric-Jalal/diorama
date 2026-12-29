@@ -1,4 +1,5 @@
 use crate::app::{App, Press};
+use diorama_layout::View;
 use diorama_model::Source;
 use diorama_render::wgpu;
 use diorama_render::{Gpu, Renderer};
@@ -31,19 +32,20 @@ struct Live {
 
 struct Shell {
     sources: Option<Vec<Box<dyn Source>>>,
+    view: View,
     live: Option<Live>,
     failed: Option<String>,
 }
 
-pub fn run(sources: Vec<Box<dyn Source>>) -> Result<(), String> {
+pub fn run(sources: Vec<Box<dyn Source>>, view: View) -> Result<(), String> {
     let events = EventLoop::new().map_err(|error| error.to_string())?;
-    let mut shell = Shell { sources: Some(sources), live: None, failed: None };
+    let mut shell = Shell { sources: Some(sources), view, live: None, failed: None };
     events.run_app(&mut shell).map_err(|error| error.to_string())?;
     shell.failed.map_or(Ok(()), Err)
 }
 
 impl Live {
-    fn open(events: &ActiveEventLoop, sources: Vec<Box<dyn Source>>) -> Result<Live, String> {
+    fn open(events: &ActiveEventLoop, sources: Vec<Box<dyn Source>>, view: View) -> Result<Live, String> {
         let look = Window::default_attributes().with_title("Diorama").with_inner_size(LogicalSize::new(1440.0, 900.0));
         let window = Arc::new(events.create_window(look).map_err(|error| error.to_string())?);
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
@@ -62,6 +64,7 @@ impl Live {
         let mut app = App::new(renderer.font().clone(), renderer.script().clone(), sources);
         app.screen = [config.width as f32, config.height as f32];
         app.scale = scale;
+        app.stage.look(view);
         Ok(Live {
             window,
             surface,
@@ -180,7 +183,7 @@ impl Live {
 impl ApplicationHandler for Shell {
     fn resumed(&mut self, events: &ActiveEventLoop) {
         if let Some(sources) = self.sources.take() {
-            match Live::open(events, sources) {
+            match Live::open(events, sources, self.view) {
                 Ok(live) => self.live = Some(live),
                 Err(error) => {
                     self.failed = Some(error);

@@ -217,6 +217,7 @@ impl Hud {
             SourceState::Failed { reason } => (fit(reason, 60), ink(FAILED, 1.0)),
         };
         let mut parts: Vec<(String, [f32; 4])> = vec![("diorama".into(), ink(OWN, 1.0))];
+        parts.push((format!(" {}", stage.view().name()), ink(QUIET, 1.0)));
         let named: usize = feeds.states.iter().map(|(name, _)| name.chars().count() + 12).sum();
         if named > 46 {
             let worst = |state: &&(String, SourceState)| match state.1 {

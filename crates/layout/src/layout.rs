@@ -1,3 +1,4 @@
+use crate::View;
 use crate::color::{hue, tone};
 use diorama_model::{Arrange, Entity, Fit, Key, Kind, Line, Shape, Status, World};
 use glam::{Vec2, Vec3};
@@ -39,6 +40,8 @@ pub struct Item {
     pub tall: f32,
     /// The piece of ground that marks off the network this stands in, if any: itself, if it is one.
     pub zone: Option<usize>,
+    /// Open ground: it holds its things together and is not drawn, never shut and not pointed at.
+    pub bare: bool,
     offset: Vec3,
     /// The part of its floor things hover over, and how far behind its middle that part's middle is.
     inner: Vec2,
@@ -89,6 +92,7 @@ impl Item {
 #[derive(Default)]
 pub struct Layout {
     revision: u64,
+    view: View,
     items: Vec<Item>,
     index: HashMap<Key, usize>,
     roots: Vec<usize>,
@@ -123,8 +127,14 @@ enum Room {
 }
 
 impl Layout {
+    /// Lays a world out as a city.
     pub fn build(world: &World) -> Layout {
-        let mut layout = Layout { revision: world.revision(), ..Default::default() };
+        Layout::build_as(world, View::City)
+    }
+
+    /// Lays a world out in a view.
+    pub fn build_as(world: &World, view: View) -> Layout {
+        let mut layout = Layout { revision: world.revision(), view, ..Default::default() };
         let mut roots: Vec<&Entity> = world.roots().collect();
         sort(world, &mut roots);
         layout.roots = roots.iter().map(|root| layout.measure(world, root, None, 0)).collect();
@@ -167,6 +177,11 @@ impl Layout {
 
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// The view it was laid out in.
+    pub fn view(&self) -> View {
+        self.view
     }
 
     pub fn len(&self) -> usize {
@@ -222,6 +237,7 @@ impl Layout {
     fn measure(&mut self, world: &World, entity: &Entity, parent: Option<usize>, depth: u8) -> usize {
         let kind = world.kind(&entity.kind);
         let index = self.items.len();
+        let (shape, bare) = (self.view.shape(kind.shape), self.view.open(kind.shape));
         self.items.push(Item {
             key: entity.key.clone(),
             label: entity.label().to_string(),
@@ -231,7 +247,7 @@ impl Layout {
             depth,
             plane: kind.plane,
             order: kind.order,
-            shape: kind.shape,
+            shape,
             arrange: kind.arrange,
             unit: kind.unit(),
             color: color(kind, entity),
@@ -245,6 +261,7 @@ impl Layout {
             floor: 0.0,
             tall: kind.size[1].max(0.01),
             zone: if kind.shape.bounds() { Some(index) } else { parent.and_then(|parent| self.items[parent].zone) },
+            bare,
             offset: Vec3::ZERO,
             inner: Vec2::ZERO,
             shift: 0.0,
@@ -252,7 +269,7 @@ impl Layout {
         });
         self.index.insert(entity.key.clone(), index);
         // Ground under a shell has its shell even when nothing stands on it.
-        if let Some(fit) = kind.shape.fit().filter(|fit| fit.roof > 0.0) {
+        if let Some(fit) = shape.fit().filter(|fit| fit.roof > 0.0) {
             let item = &mut self.items[index];
             let mark = item.size.x.min(item.size.z) / 2.0 * (1.0 - fit.shore);
             item.size.y = fit.floor * kind.unit() + fit.roof * mark;
@@ -268,8 +285,10 @@ impl Layout {
         sort(world, &mut children);
         let kids: Vec<usize> =
             children.iter().map(|child| self.measure(world, child, Some(index), depth + 1)).collect();
-        let room = match kind.shape.fit() {
-            Some(fit) if kind.shape.ground() => Room::Round(fit, kind.unit()),
+        let room = match shape.fit() {
+            // Open ground has no floor of its own: what is on it stands on the ground under it.
+            Some(fit) if bare => Room::Round(Fit { floor: 0.0, ..fit }, kind.unit()),
+            Some(fit) if shape.ground() => Room::Round(fit, kind.unit()),
             Some(fit) => Room::Fitted(fit, kind.unit()),
             None => Room::Plain,
         };
@@ -407,7 +426,16 @@ impl Layout {
         if kids.is_empty() {
             return (Vec2::ZERO, 0.0);
         }
-        let rounds: Vec<f32> = kids.iter().map(|&kid| self.items[kid].footing() + gap / 2.0).collect();
+        // In a view where things stand apart, each keeps a circle larger than its own. Ground
+        // does not: the room is for what stands on it, and room given at every level would be
+        // multiplied into emptiness. Open ground keeps a little, so that its groups can be told.
+        let apart = |item: &Item| match (item.bare, item.shape.ground()) {
+            (true, _) => 1.0 + (self.view.apart() - 1.0) / 3.0,
+            (false, true) => 1.0,
+            (false, false) => self.view.apart(),
+        };
+        let rounds: Vec<f32> =
+            kids.iter().map(|&kid| self.items[kid].footing() * apart(&self.items[kid]) + gap / 2.0).collect();
         let places = if rounds.len() > CROWD { rings(&rounds) } else { tightened(packed(&rounds), &rounds) };
         let (middle, reach) = enclosing(&places, &rounds);
         for (&kid, place) in kids.iter().zip(&places) {

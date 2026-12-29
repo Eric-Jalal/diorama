@@ -1,4 +1,4 @@
-use diorama_layout::{Item, Layout, Lod, Scene};
+use diorama_layout::{Item, Layout, Lod, Scene, View};
 use diorama_model::{Arrange, Delta, Entity, Kind, Line, Relation, Shape, Status, World};
 use glam::Vec3;
 use std::collections::HashSet;
@@ -764,4 +764,111 @@ fn networks_of_different_orders_stand_side_by_side_with_their_fronts_in_line() {
     let subnet = of("net/prod/private");
     let shore = subnet.radius() - hosts.iter().map(|host| across(host, subnet) + host.footing()).fold(0.0, f32::max);
     assert!(shore > subnet.radius() * Shape::SHORE, "there is a shore all round for the network's name: {shore}");
+}
+
+/// A network with a cluster's floor in it, and on the floor two islands of four racks each.
+fn estate() -> World {
+    let mut world = World::new();
+    world.apply_all([
+        Delta::Kind(Kind::new("network").shape(Shape::Dome).arrange(Arrange::Pack).size(20.0, 0.5, 20.0)),
+        Delta::Kind(Kind::new("floor").shape(Shape::Hall).arrange(Arrange::Pack).size(12.0, 0.4, 12.0)),
+        Delta::Kind(Kind::new("island").shape(Shape::Isle).arrange(Arrange::Pack).size(6.0, 0.4, 6.0)),
+        Delta::Kind(Kind::new("rack").size(1.2, 2.0, 1.2)),
+    ]);
+    put(&mut world, Entity::new("net", "network"));
+    put(&mut world, Entity::new("net/c", "floor").inside("net"));
+    for island in ["a", "b"] {
+        let key = format!("net/c/{island}");
+        put(&mut world, Entity::new(&key, "island").inside("net/c"));
+        for rack in 0..4 {
+            put(&mut world, Entity::new(format!("{key}/r{rack}"), "rack").inside(&key));
+        }
+    }
+    world
+}
+
+/// How far each rack stands from the rack nearest it, and whether that one is on its own island.
+fn neighbours(layout: &Layout) -> Vec<(f32, bool)> {
+    let racks: Vec<&Item> = layout.items().iter().filter(|item| item.key.contains("/r")).collect();
+    let island = |item: &Item| item.key.rsplit_once('/').map(|(island, _)| island.to_string());
+    let nearest = |rack: &&Item| {
+        let others = racks.iter().filter(|other| other.key != rack.key);
+        let far = |other: &&Item| other.center.distance(rack.center);
+        let other = others.min_by(|one, other| far(one).total_cmp(&far(other))).unwrap();
+        (far(other), island(other) == island(rack))
+    };
+    racks.iter().map(nearest).collect()
+}
+
+#[test]
+fn a_city_is_the_layout_there_was() {
+    let world = estate();
+    let (plain, city) = (Layout::build(&world), Layout::build_as(&world, View::City));
+    assert_eq!((plain.view(), city.view()), (View::City, View::City));
+    for (one, other) in plain.items().iter().zip(city.items()) {
+        assert_eq!((one.center, one.size, one.shape), (other.center, other.size, other.shape), "{}", one.key);
+    }
+    assert!(city.items().iter().all(|item| !item.bare), "in a city every piece of ground is drawn");
+    assert_eq!(city.get("net/c").unwrap().shape, Shape::Hall);
+    assert_eq!(View::named("country"), Some(View::Country));
+    assert_eq!((View::named("town"), View::City.next(), View::Country.next()), (None, View::Country, View::City));
+}
+
+#[test]
+fn in_the_country_only_a_network_encloses_and_things_stand_apart() {
+    let world = estate();
+    let (city, country) = (Layout::build(&world), Layout::build_as(&world, View::Country));
+    assert_eq!(country.view(), View::Country);
+    let bare: Vec<&str> = country.items().iter().filter(|item| item.bare).map(|item| item.key.as_str()).collect();
+    assert_eq!(bare, ["net/c/a", "net/c/b"], "an island fences nothing in: it is open ground");
+    assert_eq!(country.get("net/c").unwrap().shape, Shape::Dome, "a cluster's floor is a network of its own: a sphere");
+    assert_eq!(country.get("net").unwrap().shape, Shape::Dome);
+    let zone = |layout: &Layout, key: &str| layout.get(key).unwrap().zone.map(|zone| layout.item(zone).key.clone());
+    assert_eq!(zone(&country, "net/c/a/r0"), zone(&city, "net/c/a/r0"), "what network a thing stands in is the same");
+
+    let (near, wide) = (neighbours(&city), neighbours(&country));
+    let least = |all: &[(f32, bool)]| all.iter().map(|(far, _)| *far).fold(f32::MAX, f32::min);
+    assert!(least(&wide) > 1.4 * least(&near), "things stand apart: {} against {}", least(&wide), least(&near));
+    assert!(wide.iter().all(|(_, own)| *own), "and each is still nearest to one of its own island");
+    let across = |layout: &Layout| layout.get("net").unwrap().size.x;
+    assert!(across(&country) > across(&city), "so the whole is wider");
+    for rack in country.items().iter().filter(|item| item.key.contains("/r")) {
+        let floor = country.get("net/c").unwrap();
+        let foot = rack.center.y - rack.size.y / 2.0;
+        assert!(
+            (foot - (floor.center.y - floor.size.y / 2.0 + floor.floor)).abs() < 1e-3,
+            "{} stands on the floor",
+            rack.key
+        );
+    }
+}
+
+#[test]
+fn open_ground_is_never_shut_and_a_ray_passes_through_it() {
+    let world = estate();
+    let pinned: HashSet<String> = ["net", "net/c"].into_iter().map(String::from).collect();
+    let far = Vec3::new(0.0, 4000.0, 4000.0);
+    for (view, open) in [(View::City, false), (View::Country, true)] {
+        let layout = Layout::build_as(&world, view);
+        let mut lod = Lod::new();
+        lod.update(&layout, far, &pinned);
+        assert_eq!(lod.is_open("net/c/a"), open, "{view:?}: an island from far off");
+        // Straight down onto the island, clear of its racks.
+        let lod = everything_open(&layout);
+        let scene = Scene::build(&layout, &lod);
+        let island = layout.get("net/c/a").unwrap();
+        let racks: Vec<&Item> = layout.items().iter().filter(|item| item.key.starts_with("net/c/a/")).collect();
+        let clear = (0..360)
+            .map(|turn| (turn as f32).to_radians())
+            .map(|turn| island.center + Vec3::new(turn.cos(), 0.0, turn.sin()) * island.radius() * 0.5)
+            .find(|at| {
+                racks.iter().all(|rack| {
+                    Vec3::new(at.x - rack.center.x, 0.0, at.z - rack.center.z).length() > rack.footing() * 1.2
+                })
+            })
+            .expect("there is clear ground on the island");
+        let hit = scene.pick(Vec3::new(clear.x, 500.0, clear.z), Vec3::NEG_Y).expect("the ray meets ground");
+        let met = layout.item(hit.item).key.as_str();
+        assert_eq!(met, if open { "net/c" } else { "net/c/a" }, "{view:?}: what a ray onto the island meets");
+    }
 }

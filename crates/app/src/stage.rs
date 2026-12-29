@@ -1,5 +1,5 @@
 use crate::lettering::{Inks, letter, line, most, room};
-use diorama_layout::{Item, Layout, Lod, Scene};
+use diorama_layout::{Item, Layout, Lod, Scene, View};
 use diorama_model::{Arrange, Key, Line as Drawn, Reach, Shape, Single, Status, World, reach, single_points};
 use diorama_render::{Board, Frame, Lies, Line, Painter, Script, Solid, hex, hung, linear, plate};
 
@@ -10,7 +10,7 @@ pub const UNWELL: u32 = 0xFFB020;
 pub const FAILING: u32 = 0xFF4433;
 /// The colour of what is chosen.
 pub const CHOSEN: u32 = 0xDDFD02;
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 use std::collections::{HashMap, HashSet};
 
 /// The fewest and the most straight pieces a cable is drawn in, and the sharpest turn, in
@@ -101,6 +101,8 @@ pub struct Stage {
     singles: Vec<Single>,
     /// What can be reached from outside in that world, and in how many steps.
     reach: Reach,
+    /// The view the world is to be laid out in.
+    view: View,
 }
 
 /// What passes along one drawn line: the links it stands for have their rates added and the
@@ -125,6 +127,9 @@ pub const HEAT: [(f32, u32, f32); 4] =
 
 /// From this pressure up a link counts as pressed: where its colour has left calm for good.
 pub const PRESSED: f32 = 0.75;
+/// How strongly a wall is drawn: no other line is drawn at just this strength, so a wall can be
+/// told from every other line.
+const WALL: f32 = 0.91;
 
 /// The colour of a link by how hard it is pressed, as light: calm up to half, yellow at three
 /// quarters, orange at nine tenths, red at all it can take; and brighter the hotter, so that
@@ -210,13 +215,34 @@ impl Stage {
             pulsed: 0,
             singles: Vec::new(),
             reach: Reach::default(),
+            view: View::default(),
         }
+    }
+
+    /// The view the world is laid out in, or is about to be.
+    pub fn view(&self) -> View {
+        self.view
+    }
+
+    /// Asks for the world to be laid out in another view. It is the same world: every thing
+    /// moves from where it stood to where it stands now.
+    pub fn look(&mut self, view: View) {
+        if view != self.view {
+            self.view = view;
+            self.stale = 1.0;
+        }
+    }
+
+    /// Whether the world stands as the view that was asked for has it.
+    pub fn settled(&self) -> bool {
+        self.layout.view() == self.view
     }
 
     pub fn update(&mut self, dt: f32, eye: Vec3) {
         self.stale += dt;
-        if self.layout.revision() != self.world.revision() && self.stale > 0.08 {
-            self.layout = Layout::build(&self.world);
+        let behind = self.layout.revision() != self.world.revision() || self.layout.view() != self.view;
+        if behind && self.stale > 0.08 {
+            self.layout = Layout::build_as(&self.world, self.view);
             self.singles = single_points(&self.world);
             self.reach = reach(&self.world);
             self.stale = 0.0;
@@ -469,6 +495,10 @@ impl Stage {
             let item = self.layout.item(shown.item);
             let (center, size, unit) = Stage::drawn(item, shown);
             let (glow, pulse, stain) = self.lamp(item, shown.open);
+            // Open ground is not drawn: what stands on it is.
+            if item.bare {
+                continue;
+            }
             let (chosen, pointed) = self.marked(item);
             let rim = if chosen { 1.0 } else { pointed as u8 as f32 * 0.35 };
             let pale = if item.status == Status::Done && !shown.open { 0.45 } else { 1.0 };
@@ -497,6 +527,17 @@ impl Stage {
         for shown in &self.shown {
             let item = self.layout.item(shown.item);
             let (center, size, unit) = Stage::drawn(item, shown);
+            // Open ground has nothing to write on: a sign over its middle names it, once it is
+            // large enough on the screen to be worth naming.
+            if item.bare {
+                let across = size.x.max(size.z) * sight.focal / (center - sight.eye).length().max(1e-4);
+                let need = ((across - 34.0 * sight.scale) / (16.0 * sight.scale)).clamp(0.0, 1.0);
+                let at = Vec3::new(center.x, shown.center.y + shown.size.y / 2.0, center.z);
+                if need > 0.02 && !self.marked(item).0 {
+                    wanted.push(Wanted { item: shown.item, at, across, alpha: need });
+                }
+                continue;
+            }
             let plate = plate(item.shape, shown.open);
             let floats = matches!(plate.lies, Lies::Board | Lies::Beyond);
             let mut board = plate.board(center, size, unit, sight.eye, sight.right, sight.up);
@@ -813,6 +854,7 @@ impl Stage {
         self.traffic(frame, sight);
         self.alone(frame, sight);
         self.outside(frame, sight);
+        self.walls(frame, sight);
         for edge in &self.scene.edges {
             let chosen = [edge.from, edge.to]
                 .iter()
@@ -1098,6 +1140,120 @@ impl Stage {
     }
 
     /// A ring that lies flat about a place, drawn as a line.
+    /// The outermost network a thing stands in that another thing does not stand in: the one
+    /// a line from the other has to get into.
+    fn fence(&self, of: usize, other: usize) -> Option<usize> {
+        let holds = |ground: usize| {
+            let mut at = Some(other);
+            while let Some(item) = at {
+                if item == ground {
+                    return true;
+                }
+                at = self.layout.item(item).parent;
+            }
+            false
+        };
+        let mut found = None;
+        let mut at = self.layout.item(of).zone;
+        while let Some(zone) = at.filter(|&zone| !holds(zone)) {
+            found = Some(zone);
+            at = self.layout.item(zone).parent.and_then(|parent| self.layout.item(parent).zone);
+        }
+        found
+    }
+
+    /// In the country a connection between networks is a wall with a gate in it. Where a
+    /// tunnel or a pipe crosses into a network, a stretch of that network's rim is walled in
+    /// the colour of the connection, and the line passes through the gate. A tunnel walls the
+    /// network it leads into; a pipe joins two networks as equals and walls both. Lines that
+    /// cross at one place share one wall.
+    fn walls(&self, frame: &mut Frame, sight: &Sight) {
+        if self.layout.view() != View::Country || self.edges == Edges::Hidden {
+            return;
+        }
+        let mut built: HashSet<(usize, i32)> = HashSet::new();
+        for edge in &self.scene.edges {
+            let wire = self.layout.wire(edge.wire);
+            let sides: &[(usize, usize)] = match wire.line {
+                Drawn::Tunnel => &[(edge.to, edge.from)],
+                Drawn::Pipe => &[(edge.to, edge.from), (edge.from, edge.to)],
+                _ => continue,
+            };
+            let Some((start, end)) = self.ends(edge.from, edge.to) else {
+                continue;
+            };
+            for &(inside, outside) in sides {
+                let Some(ground) = self.fence(inside, outside) else {
+                    continue;
+                };
+                let Some(shown) = self.scene.index(ground).and_then(|slot| self.shown.get(slot)) else {
+                    continue;
+                };
+                let (item, (center, size)) = (self.layout.item(ground), self.seen(shown));
+                let shore = item.shape.fit().map_or(0.0, |fit| fit.shore);
+                let reach = size.x.max(size.z) / 2.0 * (1.0 - shore);
+                let (near, far) = if inside == edge.to { (end.0, start.0) } else { (start.0, end.0) };
+                // Where the straight way from the far end to the near one first meets the rim.
+                let flat = |point: Vec3| Vec2::new(point.x - center.x, point.z - center.z);
+                let (from, along) = (flat(far), flat(near) - flat(far));
+                let (a, b, c) = (along.length_squared(), 2.0 * from.dot(along), from.length_squared() - reach * reach);
+                let root = b * b - 4.0 * a * c;
+                let met = (a > 1e-6 && root >= 0.0)
+                    .then(|| (-b - root.sqrt()) / (2.0 * a))
+                    .filter(|part| (0.0..=1.0).contains(part));
+                let at =
+                    met.map_or(if flat(near).length() > 1e-3 { flat(near) } else { from }, |part| from + along * part);
+                let turn = at.y.atan2(at.x);
+                if !built.insert((ground, (turn / 0.25).round() as i32)) {
+                    continue;
+                }
+                let own = wire.color.map_or(hex(0x9FB0CC), linear);
+                let base = Vec3::new(center.x, center.y - size.y / 2.0 + item.floor + 0.04, center.z);
+                Stage::wall(frame, base, reach, turn, faded(own.map(|part| part * 1.5), WALL), sight.scale);
+            }
+        }
+    }
+
+    /// A stretch of wall along a circle, with a gate in its middle: three rails and posts
+    /// between them on each side, two taller posts at the gate and a lintel across it.
+    fn wall(frame: &mut Frame, base: Vec3, reach: f32, turn: f32, color: [f32; 4], scale: f32) {
+        let tall = (0.11 * reach).clamp(1.4, 7.0);
+        let half = (9.0 * tall / reach).min(0.6);
+        let gate = half * 0.16;
+        let at = |turn: f32, up: f32| base + Vec3::new(turn.cos(), 0.0, turn.sin()) * reach + Vec3::Y * up;
+        let mut line = |start: Vec3, end: Vec3, width: f32| {
+            let to = start.distance(end);
+            frame.lines.push(Line {
+                start: start.into(),
+                end: end.into(),
+                to,
+                color,
+                width: width * scale,
+                ..Default::default()
+            });
+        };
+        let pieces = ((half - gate) / 0.035).ceil().max(1.0) as usize;
+        let posts = ((half - gate) * reach / (tall / 2.0)).round().max(1.0) as usize;
+        for side in [-1.0, 1.0] {
+            let along = |part: f32| turn + side * (gate + (half - gate) * part);
+            for up in [0.0, tall / 2.0, tall] {
+                for piece in 0..pieces {
+                    let (one, other) = (piece as f32 / pieces as f32, (piece + 1) as f32 / pieces as f32);
+                    line(at(along(one), up), at(along(other), up), 2.2);
+                }
+            }
+            for post in 1..=posts {
+                let turn = along(post as f32 / posts as f32);
+                line(at(turn, 0.0), at(turn, tall), 1.3);
+            }
+            line(at(along(0.0), 0.0), at(along(0.0), tall * 1.4), 2.6);
+        }
+        for piece in 0..4 {
+            let across = |piece: usize| turn - gate + 2.0 * gate * piece as f32 / 4.0;
+            line(at(across(piece), tall * 1.4), at(across(piece + 1), tall * 1.4), 2.6);
+        }
+    }
+
     fn ring(frame: &mut Frame, middle: Vec3, reach: f32, style: Line) {
         const PIECES: usize = 48;
         let at = |step: usize| {
@@ -1648,5 +1804,68 @@ mod tests {
         assert!(built(&frame, 0.88).is_empty(), "and none while nothing is chosen");
         stage.selected = Some("in/open".to_string());
         assert!(built(&seen(&mut stage, eye, middle), 0.88).is_empty(), "a store with no guard has no such ring");
+    }
+
+    /// Two networks side by side with a host in each, and one link of a kind drawn this way
+    /// from the first host to the second.
+    fn joined(line: diorama_model::Line, view: View) -> (Stage, Frame) {
+        use diorama_model::Relation;
+        let mut stage = Stage::new();
+        stage.world.apply_all([
+            Delta::Kind(
+                Kind::new("network").shape(Shape::Dome).arrange(Arrange::Pack).size(12.0, 0.5, 12.0).open_at(1e-4),
+            ),
+            Delta::Kind(Kind::new("host").size(1.2, 1.0, 1.2)),
+            Delta::Kind(Kind::new("joins").line(line).color(0x59E699)),
+        ]);
+        for key in ["a", "b"] {
+            stage.world.apply(Delta::Put(Entity::new(key, "network")));
+            stage.world.apply(Delta::Put(Entity::new(format!("{key}/h"), "host").inside(key)));
+        }
+        stage.world.apply(Delta::Link(Relation::new("a/h", "b/h", "joins")));
+        stage.look(view);
+        stage.update(1.0, Vec3::new(0.0, 500.0, 500.0));
+        let (low, high) = (stage.place("a").unwrap().0, stage.place("b").unwrap().0);
+        let middle = (low + high) / 2.0;
+        let frame = seen(&mut stage, middle + Vec3::new(0.0, 0.7, 0.7) * 60.0, middle);
+        (stage, frame)
+    }
+
+    /// The pieces of wall in a frame, and how far each stands from the middle of a thing.
+    fn walled(stage: &Stage, frame: &Frame, key: &str) -> Vec<f32> {
+        let middle = stage.place(key).unwrap().0;
+        let flat = |at: [f32; 3]| Vec3::new(at[0] - middle.x, 0.0, at[2] - middle.z).length();
+        frame.lines.iter().filter(|line| (line.color[3] - WALL).abs() < 1e-4).map(|line| flat(line.start)).collect()
+    }
+
+    #[test]
+    fn in_the_country_a_tunnel_is_a_wall_with_a_gate_round_the_network_it_leads_into() {
+        use diorama_model::Line as How;
+        let (stage, frame) = joined(How::Tunnel, View::Country);
+        let rim = stage.layout.get("b").unwrap();
+        let reach = rim.radius() * (1.0 - rim.shape.fit().unwrap().shore);
+        let pieces = walled(&stage, &frame, "b");
+        assert!(pieces.len() > 40, "a wall is rails, posts and a gate: {}", pieces.len());
+        assert!(pieces.iter().all(|far| (far - reach).abs() < 0.02 * reach), "all of it on the rim of the network");
+        // It stands on the side the tunnel comes from, and no further round than a third of the rim.
+        let (here, there) = (stage.place("b").unwrap().0, stage.place("a").unwrap().0);
+        let toward = (there - here).normalize();
+        let wall = frame.lines.iter().filter(|line| (line.color[3] - WALL).abs() < 1e-4);
+        let faces = |line: &Line| (Vec3::from(line.start) - here).normalize().dot(toward);
+        assert!(wall.clone().all(|line| faces(line) > 0.5), "on the side the tunnel comes from");
+        let tallest = wall.map(|line| line.end[1].max(line.start[1])).fold(0.0, f32::max);
+        assert!(tallest > 1.3 * (0.11 * reach).clamp(1.4, 7.0), "and its gate stands taller than the wall");
+
+        let (city, plain) = joined(How::Tunnel, View::City);
+        assert!(walled(&city, &plain, "b").is_empty(), "in the city a tunnel is a tunnel and nothing more");
+        let (stage, both) = joined(How::Pipe, View::Country);
+        let near = |key: &str| {
+            let rim = stage.layout.get(key).unwrap();
+            let reach = rim.radius() * (1.0 - rim.shape.fit().unwrap().shore);
+            walled(&stage, &both, key).iter().filter(|far| (**far - reach).abs() < 0.02 * reach).count()
+        };
+        assert!(near("a") > 40 && near("b") > 40, "a pipe joins two networks as equals: both are walled");
+        let (stage, quiet) = joined(How::Cable, View::Country);
+        assert!(walled(&stage, &quiet, "b").is_empty(), "a cable is no connection between networks");
     }
 }
