@@ -20,7 +20,7 @@ It breaks down into these, each with where it stands.
 | Q3 | Can one see what fails alone, and what it takes with it? | worked out from links; every link is taken to be needed | [single points](../graphics/single-points.md) |
 | Q4 | Do the colours that carry meaning hold for every kind of colour vision? | measured; one colour changed, seven weak pairs known | [colour-vision.md](colour-vision.md) |
 | Q5 | Can one see what can be reached from outside, and by which way? | ~~not begun~~ since 2026-12-29: steps from outside, ways in and the way to a thing, from links alone; no flaws, ports or permissions | [reach](../graphics/reach.md) |
-| Q6 | Does every level of zoom read, and can what is shown unfold and fold? | names, signs and opening by distance are in; lists do not unfold yet | [names](../graphics/names.md), [islands](../graphics/islands.md) |
+| Q6 | Does every level of zoom read, and can what is shown unfold and fold? | names, signs and opening by distance are in; ~~lists do not unfold yet~~ since 2026-12-29: every part of the card folds and long lists unfold; the map itself is not folded by hand yet | [names](../graphics/names.md), [islands](../graphics/islands.md), [card](../graphics/card.md) |
 | Q7 | Is it better in a headset than on a screen, and by how much? | not tried: no headset here | [vision-pro](../vision-pro.md) |
 
 ## How a study is done
@@ -50,6 +50,8 @@ Three ways of testing are in use, and one is missing:
 | [Ware and Franck 1996](https://scholars.unh.edu/ccom/939) | the size of a graph people can read in three dimensions grows about three times with head-coupled stereo, 2.2 times with motion alone and 1.6 with stereo alone | the map turns under the hand already; a headset is the next step and should be measured against that |
 | [Irani and Ware 2003](https://hci.cs.umanitoba.ca/publications/details/diagramming-information-structures-using-3d-perceptual-primitives) | parts of diagrams made of plain shaded solids are found faster and with about half the errors | tokens: one plain solid, a colour, a sign |
 | [Shneiderman 1996](https://www.cs.umd.edu/users/ben/papers/Shneiderman1997next.pdf) | overview first, zoom and filter, then details on demand | things open by distance; names give way to signs; the panel is the detail |
+| [Nielsen 2006](https://www.nngroup.com/articles/progressive-disclosure/) | show what matters most first, put the rest one plain step away | the parts of the card fold under heads that stay |
+| [Furnas 1986](https://www.ifs.tuwien.ac.at/~mlanzenberger/teaching/ps/ws06/stuff/p16-furnas.pdf) | a degree of interest for each part: what it matters by itself, less its distance from what is looked at | a folded part keeps its head and its count; the same measure is the one to use when the map itself folds |
 | [The USE Method](https://www.brendangregg.com/usemethod.html) | saturation is work that cannot be served and queues | pressure is the far end's, and pulses crowd there |
 | [Netflix Vizceral](https://github.com/Netflix/vizceral), [Kiali](https://v1-41.kiali.io/docs/features/topology) | traffic as moving markers, denser for a higher rate | rate as width and the closeness of pulses |
 | Network weathermaps ([one](https://grafana.com/grafana/plugins/tamirsuliman-weathermap-panel/)) | a link's colour as its use on one fixed scale | pressure as colour on a scale that never changes |
@@ -60,3 +62,4 @@ Three ways of testing are in use, and one is missing:
 
 - 2026-12-29: [colour-vision.md](colour-vision.md), Q4.
 - 2026-12-29: [../graphics/reach.md](../graphics/reach.md), Q5.
+- 2026-12-29: [../graphics/card.md](../graphics/card.md), Q6 in part.

@@ -70,6 +70,7 @@ named; it never uses whichever one happens to be current.
 | right-drag, shift-drag, two-finger scroll, arrows | pan |
 | wheel, pinch, cmd + scroll, `+` `-` | zoom toward the cursor |
 | click | select, and fetch its details |
+| click a head in the card | fold that part of the card, or unfold it; the last row of a long list unfolds the rest |
 | double-click, Enter | dive in |
 | Esc | back out one level |
 | `/` | search |
