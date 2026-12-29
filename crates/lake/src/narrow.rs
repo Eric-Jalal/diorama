@@ -462,10 +462,10 @@ impl<L: Lake> Narrow<L> {
             }
             // More lay in it than may be brought over at once: what is left is read back in
             // later rounds, from the moment of the last head that came, that moment included.
-            if let Some(edge) =
-                heads.heads.iter().map(|head| head.at).reduce(if newest { Nanos::min } else { Nanos::max })
+            if let Some((oldest, latest)) = heads.between
                 && heads.more
             {
+                let edge = if newest { oldest } else { latest };
                 let gap =
                     if newest { Slice { from: slice.from, to: edge + 1 } } else { Slice { from: edge, to: slice.to } };
                 self.gaps.push(gap);
@@ -486,7 +486,7 @@ impl<L: Lake> Narrow<L> {
         {
             match self.lake.heads(gap, budget.heads - brought, true) {
                 Ok(heads) => {
-                    let oldest = heads.heads.iter().map(|head| head.at).min();
+                    let oldest = heads.between.map(|(oldest, _)| oldest);
                     // What is still left lies before the oldest that came; where that is no
                     // further back than before, a moment holds more than can be asked for,
                     // and the rest of that moment is given up.

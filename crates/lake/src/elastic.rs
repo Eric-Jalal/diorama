@@ -344,7 +344,9 @@ impl<W: Wire> Lake for Elastic<W> {
             heads.push(Head { stream, key, at: entry.at, text: entry.text });
         }
         heads.sort_by_key(|head| head.at);
-        Ok(Heads { heads, more: hits.len() >= most })
+        let moments = || hits.iter().filter_map(|hit| hit["sort"][0].as_i64());
+        let between = moments().min().zip(moments().max());
+        Ok(Heads { heads, more: hits.len() >= most, between })
     }
 
     fn bodies(&mut self, of: &[Head], most: usize, until: Nanos) -> Vec<Result<Vec<Entry>, String>> {

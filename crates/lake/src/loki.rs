@@ -335,16 +335,20 @@ impl<W: Wire> Lake for Loki<W> {
         ];
         let call = self.call("/loki/api/v1/query_range", &with);
         let data = self.ask(vec![call]).pop().unwrap_or_else(|| Err("loki was not asked".into()))?;
+        let given = entries(&data)?;
+        // Whether there is more, and from where, is told by what Loki gave, not by what of
+        // it is of a thing.
+        let more = given.len() >= most;
+        let between = given.first().zip(given.last()).map(|(oldest, newest)| (oldest.0, newest.0));
         let mut heads = Vec::new();
-        for (at, text, labels) in entries(&data)? {
+        for (at, text, labels) in given {
             // A line whose labels do not make a key is of nothing that is shown.
             let Some(key) = self.of(labels) else {
                 continue;
             };
             heads.push(Head { stream: labels.to_string(), key, at, text });
         }
-        let more = heads.len() >= most;
-        Ok(Heads { heads, more })
+        Ok(Heads { heads, more, between })
     }
 
     fn bodies(&mut self, of: &[Head], most: usize, until: Nanos) -> Vec<Result<Vec<Entry>, String>> {

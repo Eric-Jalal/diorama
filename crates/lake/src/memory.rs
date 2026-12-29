@@ -160,7 +160,8 @@ impl Lake for Memory {
         }
         self.answer(found.iter().map(|head| head.text.len()).sum(), false)?;
         self.handed += found.len() as u64;
-        Ok(Heads { heads: found, more })
+        let between = found.first().zip(found.last()).map(|(oldest, newest)| (oldest.at, newest.at));
+        Ok(Heads { heads: found, more, between })
     }
 
     fn bodies(&mut self, of: &[Head], most: usize, until: Nanos) -> Vec<Result<Vec<Entry>, String>> {

@@ -61,6 +61,10 @@ pub struct Head {
 pub struct Heads {
     pub heads: Vec<Head>,
     pub more: bool,
+    /// The moments of the oldest and the newest entry the store gave, whether or not they
+    /// were of a thing: where there is more, it lies beyond one of these. A store may give a
+    /// whole page of lines that are of nothing that is shown; the asking has to go on past it.
+    pub between: Option<(Nanos, Nanos)>,
 }
 
 /// What a store counted: for a thing and a step of time, how many entries hold one of the

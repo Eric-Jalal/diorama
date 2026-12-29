@@ -271,3 +271,32 @@ fn what_loki_refuses_is_said_and_what_it_cannot_count_is_counted_here() {
             .starts_with("loki answered 400: max entries limit per query exceeded")
     );
 }
+
+#[test]
+fn a_page_of_lines_that_are_of_nothing_shown_does_not_end_the_reading_back() {
+    let mut loki = FakeLoki::default();
+    // An old fault of a pod, and after it a great many lines that announce and have no pod
+    // to their name: a node's own log in the same store. They fill whole pages.
+    for (place, line) in JAVA.lines().chain(["INFO carried on"]).enumerate() {
+        loki.print(
+            &[("namespace", "shop"), ("pod", "cart-1"), ("container", "app")],
+            &[],
+            START + SECOND + place as Nanos * MILLI,
+            line,
+        );
+    }
+    for line in 0..400 {
+        let at = START + 60 * SECOND + line * 100 * MILLI;
+        loki.print(&[("namespace", "kube-system"), ("unit", "kubelet")], &[], at, "kubelet: Error: failed to sync pod");
+    }
+    let budget = Budget { heads: 50, ..Budget::default() };
+    let mut narrow = Narrow::new(reader(loki).with(budget), Window::Between(START, START + 300 * SECOND)).lagging(0);
+    let first = narrow.round(START + 600 * SECOND).unwrap();
+    assert!(
+        narrow.faults("k8s/demo/pod/shop/cart-1").is_empty() && !narrow.settled(),
+        "the newest fifty are of no pod"
+    );
+    assert!(first.tally.unwrap().note.contains("reading back from"));
+    settle(&mut narrow, START + 600 * SECOND);
+    assert_eq!(narrow.faults("k8s/demo/pod/shop/cart-1").len(), 1, "the reading went on past them to the fault");
+}

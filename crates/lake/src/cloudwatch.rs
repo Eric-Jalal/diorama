@@ -184,8 +184,10 @@ impl<W: Wire> Lake for CloudWatch<W> {
         let mut heads: Vec<Head> = Vec::new();
         let mut token: Option<String> = None;
         let mut more = false;
+        // What CloudWatch gave, of a thing or not: how many events, and between which moments.
+        let (mut given, mut between): (usize, Option<(Nanos, Nanos)>) = (0, None);
         for page in 0..Self::PAGES {
-            let limit = (most - heads.len()).clamp(1, 10_000);
+            let limit = most.saturating_sub(given).clamp(1, 10_000);
             let mut body = self.grouped(json!({
                 "startTime": from,
                 "endTime": to,
@@ -203,6 +205,10 @@ impl<W: Wire> Lake for CloudWatch<W> {
                 let (Some(at), Some(message), Some(stream)) = (at, message, stream) else {
                     continue;
                 };
+                given += 1;
+                let moment = at * MILLI;
+                between =
+                    Some(between.map_or((moment, moment), |(oldest, newest)| (oldest.min(moment), newest.max(moment))));
                 if let Some(key) = self.of(message, stream) {
                     heads.push(Head { stream: stream.to_string(), key, at: at * MILLI, text: message.to_string() });
                 }
@@ -212,13 +218,13 @@ impl<W: Wire> Lake for CloudWatch<W> {
             if token.is_none() {
                 break;
             }
-            more = heads.len() >= most || page + 1 == Self::PAGES;
+            more = given >= most || page + 1 == Self::PAGES;
             if more {
                 break;
             }
         }
         heads.sort_by_key(|head| head.at);
-        Ok(Heads { heads, more })
+        Ok(Heads { heads, more, between })
     }
 
     fn bodies(&mut self, of: &[Head], most: usize, until: Nanos) -> Vec<Result<Vec<Entry>, String>> {
