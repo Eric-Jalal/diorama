@@ -248,7 +248,7 @@ fn a_fixed_world_is_said_once_and_the_estate_is_such_a_world() {
         match heard.recv_timeout(std::time::Duration::from_secs(5)).unwrap() {
             Event::Deltas { deltas } => drop(world.apply_all(deltas)),
             Event::State { state, .. } => live = state == SourceState::Live,
-            Event::Detail { .. } => {}
+            Event::Detail { .. } | Event::Tally { .. } => {}
         }
     }
     assert_eq!(world.kind("vpc").shape, diorama_model::Shape::Dome, "a network is ground under a shell");

@@ -906,7 +906,7 @@ impl Source for Sim {
                         port.detail(&key, detail);
                     }
                 }
-                Ok(Request::Open { .. }) => {}
+                Ok(Request::Open { .. } | Request::Window { .. }) => {}
                 Err(RecvTimeoutError::Timeout) => {
                     next = Instant::now() + self.period;
                     if !port.send(self.step()) {
