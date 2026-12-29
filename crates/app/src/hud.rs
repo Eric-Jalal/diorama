@@ -340,9 +340,14 @@ impl Hud {
             .collect();
         part(&mut rows, "LINKS", Some(linked.len()), linked, true);
         if let Some((steps, way)) = stage.reached(key) {
-            let before = way.len().saturating_sub(1);
-            let steps_in: Vec<Row> =
-                way.iter().take(before).filter_map(|on| stage.world.get(on)).map(|on| link(on, "→ ")).collect();
+            // Every step but the thing itself: for a thing that is reached through what it
+            // holds, that is the whole way, down to the one it holds.
+            let steps_in: Vec<Row> = way
+                .iter()
+                .filter(|on| on.as_str() != key)
+                .filter_map(|on| stage.world.get(on))
+                .map(|on| link(on, "→ "))
+                .collect();
             part(&mut rows, "FROM OUTSIDE", Some(steps as usize), steps_in, false);
         }
         if let Some(single) = stage.single(key) {
