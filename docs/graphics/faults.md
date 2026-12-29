@@ -162,9 +162,11 @@ The reader of files of logs (`--logs`, `--log`) unwraps every line it reads.
 [`sign`](https://github.com/Eric-Jalal/diorama/blob/fba5f11d74b2ac6fd0f58eceec9446ae5d5fa1a8/crates/model/src/fault.rs#L145))
 To ask a store for only the lines that matter one must be able to say which those are
 without reading the others. For the four ways of printing a fault that are read, a fault is
-announced by a line at the margin that holds one of four things: `Exception` or `Error`
+announced by a line at the margin that ~~holds one of four things: `Exception` or `Error`
 (the names Java and Node give what they throw, by convention), `Traceback (most recent call
-last):` (Python, always), `panic: ` (Go, always). A line set in from the margin announces
+last):` (Python, always), `panic: ` (Go, always).~~ Obsolete since 2026-12-30: holding the
+word is too wide, a sentence holds it too. A name announces where it is followed as a
+thrown name is printed; see D143 in [the study of narrowing](../research/narrow.md). A line set in from the margin announces
 nothing, whatever it holds: it is a call or a line of code. Neither does a line that says
 what a fault was caused by. What is missed is said plainly: something thrown in Java or
 Node under a name with neither `Exception` nor `Error` in it. The test that ties the words

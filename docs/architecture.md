@@ -118,6 +118,16 @@ in   {"ask":"detail","key":"dc/rack1/h7"}
 in   {"ask":"open","key":"dc/rack1/h7"}
 ```
 
+Since 2026-12-30 a source that knows when things happened may say how much there was of
+something through a stretch of time, and may be asked for another stretch. Moments are
+milliseconds since 1970. A source that knows nothing of time ignores the question. See
+[research/narrow.md](research/narrow.md).
+
+```
+out  {"event":"tally","source":"logs","tally":{"what":"lines that may announce a fault","from":1798545600000,"step":15000,"steps":3,"of":[["dc/rack1/h7",[0,4,1]]],"follows":true,"whole":true,"note":""}}
+in   {"ask":"window","from":1798545600000,"to":null}
+```
+
 `examples/docker/feed.py` is a complete source in about a hundred lines.
 
 ## The layout

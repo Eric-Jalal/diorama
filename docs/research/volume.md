@@ -111,12 +111,17 @@ changed count was a revision and each revision a new layout, at most once in 80 
 
 ## The limits
 
-- Nothing is pushed down to a store. The cheapest line is one that is never read, and the
+- ~~Nothing is pushed down to a store. The cheapest line is one that is never read, and the
   only way in is a file: there is no reader of a log store that would ask it for the lines
-  that matter. That is the step that makes a lake small, and it is not built.
-- Nothing is kept by time. A count is a count since reading began: no window, no "in the
+  that matter. That is the step that makes a lake small, and it is not built.~~ Obsolete
+  since 2026-12-30: what a store is asked, and how little of it comes over, is in
+  [narrow.md](narrow.md) (D142 to D151). The readers of the stores themselves follow it.
+- ~~Nothing is kept by time. A count is a count since reading began: no window, no "in the
   last five minutes", no going back. A tree over time would answer such questions in the
-  logarithm of the span; there is none.
+  logarithm of the span; there is none.~~ Obsolete since 2026-12-30 for what is read from a
+  store: it is read by a stretch of time, a count is the count within it, and a count
+  through time is told (D149, D150 in [narrow.md](narrow.md)). Still so for a file of logs,
+  whose lines are not taken to say when.
 - Only faults are read out of these lines. The refused connections that break a link
   ([proof](../graphics/proof.md)) are read from the simulated cluster's logs, not from a file.
 - A stack that a logging library wrapped into one line of JSON is not understood.

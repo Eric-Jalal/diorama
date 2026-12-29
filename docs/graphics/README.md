@@ -103,3 +103,8 @@ the commit they were written against.
   runtime, a shipper or the program's own logger, is unwrapped before it is read; the words
   that announce a fault are written down beside the reader, and a reading may begin in the
   middle of a fault. Marked in place: the limit that a stack wrapped into JSON is not read.
+- 2026-12-30: D142 to D151 are in [../research/narrow.md](../research/narrow.md): a store of logs is
+  asked three things (a count, the lines that announce, what follows one), a line that was
+  heard before is counted by its sign and not read, what is shown is a stretch of time, and
+  a count through time is something a source can say. Marked in place: what D141 took to
+  announce a fault, in [faults.md](faults.md).
