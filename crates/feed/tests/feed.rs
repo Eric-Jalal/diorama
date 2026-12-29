@@ -156,7 +156,7 @@ fn the_lines_the_documents_show_are_lines_the_engine_reads() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let guide = std::fs::read_to_string(root.join("docs/architecture.md")).unwrap();
     let changes: Vec<&str> = guide.lines().filter(|line| line.starts_with(r#"{"op":"#)).collect();
-    assert_eq!(changes.len(), 6, "one example for each kind of change");
+    assert_eq!(changes.len(), 7, "one example for each kind of change");
     let mut world = World::new();
     for line in changes {
         let Line::Delta(delta) = read(line) else { panic!("the guide shows a line that is not a change: {line}") };
@@ -166,6 +166,13 @@ fn the_lines_the_documents_show_are_lines_the_engine_reads() {
     assert_eq!(asks.len(), 2);
     for ask in asks {
         serde_json::from_str::<Request>(ask).unwrap_or_else(|error| panic!("{ask}: {error}"));
+    }
+
+    let traffic = std::fs::read_to_string(root.join("docs/graphics/traffic.md")).unwrap();
+    let flows: Vec<&str> = traffic.lines().filter(|line| line.starts_with(r#"{"op":"#)).collect();
+    assert_eq!(flows.len(), 3, "what passes is shown on three links");
+    for line in flows {
+        assert!(matches!(read(line), Line::Delta(diorama_model::Delta::Flow(_))), "not a flow: {line}");
     }
 
     let shapes = std::fs::read_to_string(root.join("docs/graphics/shapes.md")).unwrap();
