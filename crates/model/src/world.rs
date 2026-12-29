@@ -11,8 +11,16 @@ pub struct World {
     /// What is known of each link that was checked: one check for a rung, the lowest first.
     proofs: BTreeMap<Relation, Vec<Check>>,
     revision: u64,
+    /// Counts the changes that alter what there is or how it stands. See `World::shape`.
+    shape: u64,
+    /// The things of which only a number changed since they were last asked for.
+    touched: BTreeSet<Key>,
     pulse: u64,
 }
+
+/// The attributes that something is reckoned by, whatever kind a thing is: how many copies of
+/// it there are, and whether its ground trusts anybody.
+const RECKONED: [&str; 2] = ["copies", "trust"];
 
 impl World {
     pub fn new() -> Self {
@@ -21,6 +29,21 @@ impl World {
 
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Counts the changes that alter what there is or how it stands: a thing that comes, goes,
+    /// moves, or changes its kind, its name or its status; an attribute that things are set
+    /// out or reckoned by; a link that comes or goes; a kind. A changed load, or any other
+    /// attribute, is a revision and not one of these: it is a number, and a number moves
+    /// nothing. What was laid out and worked out for one shape holds until the next.
+    pub fn shape(&self) -> u64 {
+        self.shape
+    }
+
+    /// The things of which only a number changed since this was last asked: their keys, once
+    /// each. Whoever shows numbers brings just these up to date.
+    pub fn touched(&mut self) -> Vec<Key> {
+        std::mem::take(&mut self.touched).into_iter().collect()
     }
 
     /// Counts the changes to what passes along links. Such a change moves nothing, so it does
@@ -38,18 +61,21 @@ impl World {
     }
 
     pub fn apply(&mut self, delta: Delta) -> bool {
-        let changed = match delta {
-            Delta::Kind(kind) => self.define(kind),
+        // Whether anything changed, and whether it changed the shape of the world.
+        let both = |changed: bool| (changed, changed);
+        let (changed, shaped) = match delta {
+            Delta::Kind(kind) => both(self.define(kind)),
             Delta::Put(entity) => self.put(entity),
-            Delta::Remove { key } => self.remove(&key),
-            Delta::Link(relation) => self.relations.insert(relation),
-            Delta::Unlink(relation) => self.relations.remove(&relation),
+            Delta::Remove { key } => both(self.remove(&key)),
+            Delta::Link(relation) => both(self.relations.insert(relation)),
+            Delta::Unlink(relation) => both(self.relations.remove(&relation)),
             Delta::Flow(flow) => return self.flow(flow),
             Delta::Check(check) => return self.check(check),
-            Delta::Clear { prefix } => self.clear(&prefix),
+            Delta::Clear { prefix } => both(self.clear(&prefix)),
         };
         if changed {
             self.revision += 1;
+            self.shape += shaped as u64;
             // What passes along a link is kept as long as the link is, as a link is kept though
             // an end of it is not there yet: another source may bring it.
             let before = self.traffic.len();
@@ -88,6 +114,7 @@ impl World {
                 }
             };
         self.revision += (linked || changed) as u64;
+        self.shape += linked as u64;
         linked || changed
     }
 
@@ -111,6 +138,7 @@ impl World {
         let traffic = Traffic { rate: flow.rate.max(0.0), pressure: flow.pressure.map(|pressure| pressure.max(0.0)) };
         let linked = self.relations.insert(relation.clone());
         self.revision += linked as u64;
+        self.shape += linked as u64;
         let moved = self.traffic.insert(relation, traffic) != Some(traffic);
         self.pulse += moved as u64;
         linked || moved
@@ -229,13 +257,27 @@ impl World {
         true
     }
 
-    fn put(&mut self, mut entity: Entity) -> bool {
+    /// Takes a thing in. Says whether anything changed, and whether the shape of the world did.
+    fn put(&mut self, mut entity: Entity) -> (bool, bool) {
         if entity.parent.as_deref().is_some_and(|parent| self.reaches(parent, &entity.key)) {
             entity.parent = None;
         }
         let old = self.entities.get(&entity.key);
         if old == Some(&entity) {
-            return false;
+            return (false, false);
+        }
+        let shaped = match old {
+            None => true,
+            Some(old) => {
+                let differs = |name: &str| old.attrs.get(name) != entity.attrs.get(name);
+                let grouped = self.kinds.get(&entity.kind).and_then(|kind| kind.group_by.as_deref());
+                let stands = (&old.parent, &old.kind, old.status, &old.name)
+                    != (&entity.parent, &entity.kind, entity.status, &entity.name);
+                stands || grouped.is_some_and(differs) || RECKONED.iter().any(|name| differs(name))
+            }
+        };
+        if !shaped {
+            self.touched.insert(entity.key.clone());
         }
         let left = old.and_then(|old| old.parent.clone()).filter(|parent| Some(parent) != entity.parent.as_ref());
         if let Some(parent) = left {
@@ -245,7 +287,7 @@ impl World {
             self.children.entry(parent.clone()).or_default().insert(entity.key.clone());
         }
         self.entities.insert(entity.key.clone(), entity);
-        true
+        (true, shaped)
     }
 
     fn reaches(&self, from: &str, target: &str) -> bool {

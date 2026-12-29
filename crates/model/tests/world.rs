@@ -250,3 +250,44 @@ fn one_world_is_led_toward_another_with_what_passes_too() {
     wanted.apply(Delta::Flow(Flow::new(&link, 55.0).pressed(0.9)));
     assert_eq!(world.toward(&wanted), [Delta::Flow(Flow::new(&link, 55.0).pressed(0.9))], "only what moved is said");
 }
+
+#[test]
+fn a_number_is_a_revision_and_not_a_change_of_shape() {
+    use diorama_model::{Check, Rung};
+    let mut world = World::new();
+    world.apply(Delta::Kind(Kind::new("pod").group_by("namespace")));
+    world.apply(Delta::Put(Entity::new("rack", "thing")));
+    let pod = Entity::new("rack/pod", "pod").inside("rack").attr("namespace", "shop").attr("restarts", "0");
+    world.apply(Delta::Put(pod.clone()));
+    let (shape, revision) = (world.shape(), world.revision());
+    assert!(world.touched().is_empty(), "a thing that is new is a change of shape, not a number");
+
+    // A load, a count: revisions, and the shape holds.
+    assert!(world.apply(Delta::Put(pod.clone().load(0.7))));
+    assert!(world.apply(Delta::Put(pod.clone().load(0.7).attr("restarts", "3"))));
+    assert_eq!((world.shape(), world.revision()), (shape, revision + 2));
+    assert_eq!(world.touched(), ["rack/pod".to_string()], "the thing is named once, however often it changed");
+    assert!(world.touched().is_empty(), "and not again until it changes again");
+
+    // What a thing stands by: each of these is a change of shape.
+    let steps: [(&str, Entity); 5] = [
+        ("its status", pod.clone().status(Status::Error)),
+        ("its name", pod.clone().named("other")),
+        ("the attribute its kind is grouped by", pod.clone().attr("namespace", "pay")),
+        ("how many copies of it there are", pod.clone().attr("copies", "3")),
+        ("where it stands", Entity::new("rack/pod", "pod").attr("namespace", "shop")),
+    ];
+    for (what, changed) in steps {
+        let before = world.shape();
+        world.apply(Delta::Put(changed));
+        assert_eq!(world.shape(), before + 1, "{what} changes the shape");
+    }
+    let before = world.shape();
+    world.apply(Delta::Put(Entity::new("db", "thing")));
+    let link = Relation::new("rack/pod", "db", "calls");
+    world.apply(Delta::Check(Check::new(&link, Rung::Declared, true)));
+    assert_eq!(world.shape(), before + 2, "a new thing, and a check that makes a link");
+    world.apply(Delta::Check(Check::new(&link, Rung::Served, false)));
+    world.apply(Delta::Flow(diorama_model::Flow::new(&link, 12.0)));
+    assert_eq!(world.shape(), before + 2, "what is known of a link and what passes along it move nothing");
+}

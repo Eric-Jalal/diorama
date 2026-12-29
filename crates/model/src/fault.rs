@@ -3,6 +3,8 @@
 //! Python's, Go's and Node's.
 
 use crate::{Arrange, Delta, Entity, Kind, Status};
+use std::collections::{BTreeSet, HashMap};
+use std::hash::{Hash, Hasher};
 
 /// The kind of a fault as a thing in a world, and of a call in its stack.
 pub const FAULT: &str = "fault";
@@ -120,99 +122,232 @@ fn thrown(line: &str) -> (String, String) {
 /// that is printed again, thrown as the same thing at the same place, is counted and not
 /// listed twice.
 pub fn faults(log: &str) -> Vec<Fault> {
-    let lines: Vec<&str> = log.lines().collect();
-    let mut found: Vec<Fault> = Vec::new();
-    let mut at = 0;
-    while at < lines.len() {
-        let read = python(&lines, at).or_else(|| go(&lines, at)).or_else(|| java(&lines, at));
-        match read {
-            Some((fault, next)) => {
-                let same =
-                    |known: &&mut Fault| known.kind == fault.kind && known.frames.first() == fault.frames.first();
-                match found.iter_mut().find(same) {
-                    Some(known) => known.times += 1,
-                    None => found.push(fault),
-                }
-                at = next;
-            }
-            None => at += 1,
+    let (mut reader, mut ledger) = (Reader::default(), Ledger::new(usize::MAX));
+    for line in log.lines() {
+        if let Some(fault) = reader.feed(line) {
+            ledger.count(fault);
         }
     }
-    found
+    if let Some(fault) = reader.finish() {
+        ledger.count(fault);
+    }
+    ledger.kept
 }
 
-/// A Python traceback: the calls from the first to the one that threw, each with its line of
-/// code under it, and then what was thrown.
-fn python(lines: &[&str], start: usize) -> Option<(Fault, usize)> {
-    if lines[start].trim() != "Traceback (most recent call last):" {
-        return None;
+/// Where a reader is in what it reads.
+#[derive(Default)]
+enum Reading {
+    /// Between faults.
+    #[default]
+    Plain,
+    /// In a Python traceback: its calls so far, the first one first.
+    Python(Vec<Frame>),
+    /// After a Go panic was announced, waiting for the goroutine that was running.
+    Panicked(String, u8),
+    /// In the calls of a Go panic: a function waits for the line that says where it is.
+    Go(String, Vec<Frame>, Option<String>),
+    /// In a Java or a Node exception.
+    Thrown { kind: String, message: String, frames: Vec<Frame>, cause: Option<String> },
+}
+
+/// Reads faults out of a stream of lines, one line at a time. It keeps the line before and the
+/// fault it is in the middle of, and nothing else: however long the stream, it needs no more.
+#[derive(Default)]
+pub struct Reader {
+    reading: Reading,
+    /// The line before this one, where a fault may have been announced.
+    before: String,
+}
+
+impl Reader {
+    /// How much of a line is kept for the next one to look back at, and how many calls of one
+    /// fault: a stream that prints without end must not be kept without end.
+    const KEPT: usize = 512;
+    const CALLS: usize = 256;
+
+    /// Takes the next line. Gives a fault when this line shows that one has ended.
+    pub fn feed(&mut self, line: &str) -> Option<Fault> {
+        match std::mem::take(&mut self.reading) {
+            Reading::Plain => self.plain(line),
+            Reading::Python(mut frames) => {
+                if line.starts_with(' ') {
+                    let text = line.trim();
+                    match text.strip_prefix("File \"").and_then(|rest| rest.split_once("\", line ")) {
+                        Some((file, rest)) if frames.len() < Reader::CALLS => {
+                            let (number, function) = rest.split_once(", in ").unwrap_or((rest, ""));
+                            frames.push(frame(function, file, number.trim().parse().unwrap_or(0)));
+                        }
+                        Some(_) => {}
+                        None => {
+                            if let Some(last) = frames.last_mut().filter(|last| last.code.is_none()) {
+                                last.code = Some(text.to_string());
+                            }
+                        }
+                    }
+                    self.reading = Reading::Python(frames);
+                    return None;
+                }
+                // The first line at the margin says what was thrown, if there were calls.
+                if frames.is_empty() {
+                    return self.plain(line);
+                }
+                let (kind, message) = thrown(line);
+                frames.reverse();
+                Some(Fault { kind, message, frames, cause: None, times: 1 })
+            }
+            Reading::Panicked(message, waited) => {
+                if line.starts_with("goroutine ") {
+                    self.reading = Reading::Go(message, Vec::new(), None);
+                    None
+                } else if waited >= 6 {
+                    self.plain(line)
+                } else {
+                    self.reading = Reading::Panicked(message, waited + 1);
+                    None
+                }
+            }
+            Reading::Go(message, mut frames, function) => match function {
+                Some(function) if line.starts_with('\t') => {
+                    if frames.len() < Reader::CALLS {
+                        let name = function.rfind('(').map_or(function.as_str(), |open| &function[..open]);
+                        let (file, number) = place(line.split_whitespace().next().unwrap_or(""));
+                        frames.push(frame(name, file, number));
+                    }
+                    self.reading = Reading::Go(message, frames, None);
+                    None
+                }
+                // A line that was taken for a function and is not followed by its place was no
+                // call: the panic ended before it. It and this line are read as plain lines.
+                Some(function) => {
+                    let ended = Reader::panic(message, frames);
+                    let first = self.feed(&function);
+                    let second = self.feed(line);
+                    ended.or(first).or(second)
+                }
+                None if line.trim().is_empty() => Reader::panic(message, frames),
+                None => {
+                    self.reading = Reading::Go(message, frames, Some(line.trim().to_string()));
+                    None
+                }
+            },
+            Reading::Thrown { kind, message, mut frames, mut cause } => {
+                let text = line.trim();
+                if let Some(root) = text.strip_prefix("Caused by: ") {
+                    cause = Some(root.to_string());
+                } else if let Some(next) = called(line) {
+                    // The calls under what caused it are the same ones seen from further in.
+                    if cause.is_none() && frames.len() < Reader::CALLS {
+                        frames.push(next);
+                    }
+                } else if !(text.starts_with("... ") && text.ends_with(" more")) {
+                    // Anything else ends it, and may itself announce the next.
+                    self.plain(line);
+                    return Some(Fault { kind, message, frames, cause, times: 1 });
+                }
+                self.reading = Reading::Thrown { kind, message, frames, cause };
+                None
+            }
+        }
     }
-    let mut frames: Vec<Frame> = Vec::new();
-    let mut at = start + 1;
-    while at < lines.len() && lines[at].starts_with(' ') {
-        let line = lines[at].trim();
-        match line.strip_prefix("File \"").and_then(|rest| rest.split_once("\", line ")) {
-            Some((file, rest)) => {
-                let (number, function) = rest.split_once(", in ").unwrap_or((rest, ""));
-                frames.push(frame(function, file, number.trim().parse().unwrap_or(0)));
+
+    /// A line between faults: it begins one, or it is kept for the next line to look back at.
+    /// Nearly every line of a log comes here and is done with after a few comparisons.
+    fn plain(&mut self, line: &str) -> Option<Fault> {
+        let first = line.as_bytes().first().copied().unwrap_or(b'\n');
+        if first == b' ' || first == b'\t' {
+            // Set in from the margin: a call under a line that announced what was thrown.
+            if let Some(call) = called(line).filter(|_| !self.before.trim().is_empty()) {
+                let (kind, message) = thrown(&self.before);
+                self.before.clear();
+                self.reading = Reading::Thrown { kind, message, frames: vec![call], cause: None };
+            }
+            return None;
+        }
+        if first == b'T' && line.trim() == "Traceback (most recent call last):" {
+            self.reading = Reading::Python(Vec::new());
+        } else if first == b'p' && line.starts_with("panic: ") {
+            self.reading = Reading::Panicked(line["panic: ".len()..].trim().to_string(), 0);
+        } else {
+            let mut cut = line.len().min(Reader::KEPT);
+            while !line.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            self.before.clear();
+            self.before.push_str(&line[..cut]);
+        }
+        None
+    }
+
+    fn panic(message: String, frames: Vec<Frame>) -> Option<Fault> {
+        (!frames.is_empty()).then(|| Fault { kind: "panic".into(), message, frames, cause: None, times: 1 })
+    }
+
+    /// The stream has ended: the fault it was in the middle of, if enough of it was read.
+    pub fn finish(&mut self) -> Option<Fault> {
+        self.before.clear();
+        match std::mem::take(&mut self.reading) {
+            Reading::Go(message, frames, _) => Reader::panic(message, frames),
+            Reading::Thrown { kind, message, frames, cause } => Some(Fault { kind, message, frames, cause, times: 1 }),
+            Reading::Plain | Reading::Python(_) | Reading::Panicked(..) => None,
+        }
+    }
+}
+
+/// Counts faults as they come. One that was seen before, thrown as the same thing at the same
+/// place, is counted and not kept twice: what is kept grows with how many different faults
+/// there are, not with how often they are printed. Of different faults no more than a set
+/// number are kept; the rest are counted together.
+pub struct Ledger {
+    kept: Vec<Fault>,
+    known: HashMap<u64, usize>,
+    changed: BTreeSet<usize>,
+    most: usize,
+    others: u64,
+}
+
+impl Ledger {
+    /// A ledger that keeps at most this many different faults.
+    pub fn new(most: usize) -> Ledger {
+        Ledger { kept: Vec::new(), known: HashMap::new(), changed: BTreeSet::new(), most, others: 0 }
+    }
+
+    /// Counts a fault. Says where it is kept, if it is.
+    pub fn count(&mut self, fault: Fault) -> Option<usize> {
+        let mark = fault.mark();
+        let at = match self.known.get(&mark) {
+            Some(&at) => {
+                self.kept[at].times += fault.times;
+                at
+            }
+            None if self.kept.len() < self.most => {
+                self.known.insert(mark, self.kept.len());
+                self.kept.push(fault);
+                self.kept.len() - 1
             }
             None => {
-                if let Some(last) = frames.last_mut().filter(|last| last.code.is_none()) {
-                    last.code = Some(line.to_string());
-                }
+                self.others += u64::from(fault.times);
+                return None;
             }
-        }
-        at += 1;
+        };
+        self.changed.insert(at);
+        Some(at)
     }
-    let (kind, message) = thrown(lines.get(at).filter(|_| !frames.is_empty())?);
-    frames.reverse();
-    Some((Fault { kind, message, frames, cause: None, times: 1 }, at + 1))
-}
 
-/// A Go panic: what it says, then the calls of the goroutine that was running, each a line
-/// with the function and a line with the place.
-fn go(lines: &[&str], start: usize) -> Option<(Fault, usize)> {
-    let message = lines[start].trim().strip_prefix("panic: ")?;
-    let running = (start + 1..lines.len().min(start + 8)).find(|&at| lines[at].starts_with("goroutine "))?;
-    let mut frames = Vec::new();
-    let mut at = running + 1;
-    while at + 1 < lines.len() && !lines[at].trim().is_empty() && lines[at + 1].starts_with('\t') {
-        let function = lines[at].trim();
-        let function = function.rfind('(').map_or(function, |open| &function[..open]);
-        let spot = lines[at + 1].split_whitespace().next().unwrap_or("");
-        let (file, line) = place(spot);
-        frames.push(frame(function, file, line));
-        at += 2;
+    /// The faults that are kept, in the order they were first seen.
+    pub fn faults(&self) -> &[Fault] {
+        &self.kept
     }
-    (!frames.is_empty())
-        .then(|| (Fault { kind: "panic".into(), message: message.to_string(), frames, cause: None, times: 1 }, at))
-}
 
-/// A Java or a Node exception: a line that says what was thrown, then the calls from the one
-/// that threw, each beginning with `at`. Java goes on with what caused it.
-fn java(lines: &[&str], start: usize) -> Option<(Fault, usize)> {
-    let first = lines.get(start + 1).and_then(|line| called(line))?;
-    if called(lines[start]).is_some() || lines[start].trim().is_empty() {
-        return None;
+    /// How many faults came that were different from all that are kept, and were not kept.
+    pub fn others(&self) -> u64 {
+        self.others
     }
-    let (kind, message) = thrown(lines[start]);
-    let (mut frames, mut cause, mut caused) = (vec![first], None, false);
-    let mut at = start + 2;
-    while let Some(whole) = lines.get(at) {
-        let line = whole.trim();
-        if let Some(root) = line.strip_prefix("Caused by: ") {
-            (cause, caused) = (Some(root.to_string()), true);
-        } else if let Some(next) = called(whole) {
-            // The calls under what caused it are the same ones seen from further in.
-            if !caused {
-                frames.push(next);
-            }
-        } else if !(line.starts_with("... ") && line.ends_with(" more")) {
-            break;
-        }
-        at += 1;
+
+    /// The faults that are new or were counted again since this was last asked: where each is
+    /// kept, and whether it is new.
+    pub fn changed(&mut self, since: usize) -> Vec<(usize, bool)> {
+        std::mem::take(&mut self.changed).into_iter().map(|at| (at, at >= since)).collect()
     }
-    Some((Fault { kind, message, frames, cause, times: 1 }, at))
 }
 
 impl Fault {
@@ -223,6 +358,17 @@ impl Fault {
     /// one that threw if none is.
     pub fn at(&self) -> Option<&Frame> {
         self.frames.iter().find(|frame| frame.own).or(self.frames.first())
+    }
+
+    /// A number that is the same for faults thrown as the same thing at the same place, and
+    /// with next to no exceptions different for others.
+    pub fn mark(&self) -> u64 {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.kind.hash(&mut hasher);
+        if let Some(threw) = self.frames.first() {
+            (&threw.function, &threw.file, threw.line).hash(&mut hasher);
+        }
+        hasher.finish()
     }
 
     /// What was thrown, without the package it is in.
