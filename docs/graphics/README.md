@@ -19,6 +19,7 @@ the commit they were written against.
 | Traffic and pressure: what passes along a link, how hard it presses, and where the pressure gathers | [traffic.md](traffic.md) |
 | Single points of failure: what fails alone, how it is found, and what would be lost with it | [single-points.md](single-points.md) |
 | What can be reached from outside: steps, ways in, and the way to a chosen thing | [reach.md](reach.md) |
+| The card of a chosen thing: parts that fold, lists that unfold | [card.md](card.md) |
 | What each provider's things are for: the catalogue of Kubernetes, Argo CD, AWS and Google Cloud | [resources.md](resources.md) |
 
 ## Change log
@@ -71,3 +72,5 @@ the commit they were written against.
   [networks.md](networks.md).
 - 2026-12-29: [reach.md](reach.md) written (decisions D100 to D104): what can be reached from
   outside is worked out in steps, ways in are marked, and the way to a chosen thing is shown.
+- 2026-12-29: [card.md](card.md) written (decisions D105 to D108): every part of the card folds
+  under its head, and a long list unfolds to its whole length and back.

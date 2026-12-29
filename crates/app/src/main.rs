@@ -63,6 +63,7 @@ diorama: a cluster mapped into space
     --dive                     and open it
     --at TEXT                  stand before the first thing that matches, open, and select nothing
     --search TEXT              leave the search open with this typed
+    --fold PART                draw the card with this part folded, by the name on its head
     --turn DEG --tilt DEG      where the camera stands (29, 32)
     --zoom X                   how much closer than the whole view (1)
     --wait SECONDS             give slow sources this long first (0)
@@ -212,6 +213,7 @@ fn plan(mut words: impl Iterator<Item = String>) -> Result<Option<Plan>, String>
             "--dive" => shot.dive = true,
             "--at" => shot.at = Some(number(&word, words.next())?),
             "--search" => shot.search = Some(number(&word, words.next())?),
+            "--fold" => shot.fold.push(number(&word, words.next())?),
             "--turn" => shot.turn = Some(number(&word, words.next())?),
             "--tilt" => shot.tilt = Some(number(&word, words.next())?),
             "--zoom" => shot.zoom = number(&word, words.next())?,

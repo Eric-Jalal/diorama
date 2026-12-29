@@ -14,6 +14,8 @@ pub struct Shot {
     pub dive: bool,
     pub at: Option<String>,
     pub search: Option<String>,
+    /// The parts of the card to draw folded, by the name on their head.
+    pub fold: Vec<String>,
     pub turn: Option<f32>,
     pub tilt: Option<f32>,
     pub zoom: f32,
@@ -32,6 +34,7 @@ impl Shot {
             dive: false,
             at: None,
             search: None,
+            fold: Vec::new(),
             turn: None,
             tilt: None,
             zoom: 1.0,
@@ -72,6 +75,9 @@ pub fn shoot(sources: Vec<Box<dyn Source>>, shot: &Shot) -> Result<(), String> {
     }
     app.camera.zoom(1.0 / shot.zoom.max(0.01), None);
     app.hud.search = shot.search.clone();
+    for part in &shot.fold {
+        app.hud.fold_part(part);
+    }
     for _ in 0..shot.frames {
         std::thread::sleep(Duration::from_millis(2));
         app.tick(pace);
