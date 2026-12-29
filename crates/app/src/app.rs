@@ -173,6 +173,9 @@ impl App {
     }
 
     pub fn click(&mut self, twice: bool) {
+        if self.hud.fold(self.cursor) {
+            return;
+        }
         if let Some(key) = self.hud.click(self.cursor) {
             self.hud.search = None;
             self.choose(Some(key), true);

@@ -3,6 +3,8 @@ use crate::stage::{Stage, tint};
 use diorama_model::{Detail, Key, Section, SourceState, Status};
 use diorama_render::{Painter, hex};
 
+use std::collections::HashSet;
+
 const SHOWN: usize = 12;
 const FOUND: usize = 8;
 
@@ -11,7 +13,12 @@ enum Row {
     Kind(String),
     Name(String),
     State(Status, String),
-    Head(String),
+    /// The head of a part of the card that folds: its name, what is written, and whether it
+    /// is folded now.
+    Part(String, String, bool),
+    /// The last row of a list that is longer than is shown, or that is shown whole: a press on
+    /// it unfolds the list, or folds it again. It carries the part's name and what is written.
+    More(String, String),
     Pair(String, String),
     Link(String, String, Key, Status),
     Text(String),
@@ -30,8 +37,20 @@ pub struct Hud {
     pub first: Option<Key>,
     scroll: f32,
     zones: Vec<([f32; 4], Key)>,
+    /// Where a press folds or unfolds something, and what.
+    folds: Vec<([f32; 4], Fold)>,
+    /// The parts of the card that are folded away, by name, and the lists that are shown whole.
+    folded: HashSet<String>,
+    whole: HashSet<String>,
     panels: Vec<[f32; 4]>,
     tally: (u64, usize, usize, usize),
+}
+
+/// What a press on the card may fold: a whole part, or the tail of a long list.
+#[derive(Clone, Debug, PartialEq)]
+enum Fold {
+    Part(String),
+    List(String),
 }
 
 fn ink(color: u32, alpha: f32) -> [f32; 4] {
@@ -95,6 +114,29 @@ impl Hud {
         self.zones.iter().find(|(zone, _)| inside(*zone, point)).map(|(_, key)| key.clone())
     }
 
+    /// Folds or unfolds what lies under a press, if anything there folds. A part of the card
+    /// folds away under its head; a long list unfolds to its whole length and back. What is
+    /// folded stays so for the next thing that is chosen: one who does not want the links of
+    /// one thing does not want them of the next.
+    pub fn fold(&mut self, point: [f32; 2]) -> bool {
+        let Some((_, fold)) = self.folds.iter().find(|(zone, _)| inside(*zone, point)).cloned() else {
+            return false;
+        };
+        let (set, name) = match fold {
+            Fold::Part(name) => (&mut self.folded, name),
+            Fold::List(name) => (&mut self.whole, name),
+        };
+        if !set.remove(&name) {
+            set.insert(name);
+        }
+        true
+    }
+
+    /// Folds a part of the card by the name on its head, written in any case.
+    pub fn fold_part(&mut self, name: &str) {
+        self.folded.insert(name.to_uppercase());
+    }
+
     pub fn wheel(&mut self, down: f32) {
         self.scroll = (self.scroll + down).max(0.0);
     }
@@ -106,6 +148,7 @@ impl Hud {
 
     pub fn paint(&mut self, painter: &mut Painter, stage: &Stage, feeds: &Feeds, pointer: &Pointer, note: &str) {
         self.zones.clear();
+        self.folds.clear();
         self.panels.clear();
         self.first = None;
         let unit = pointer.scale;
@@ -256,23 +299,37 @@ impl Hud {
             let kind = stage.world.title(&other.kind).to_lowercase();
             Row::Link(format!("{lead}{}", other.label()), kind, other.key.clone(), other.status)
         };
-        let above: Vec<Row> = stage.world.ancestors(key).map(|parent| link(parent, "")).collect();
-        if !above.is_empty() {
-            rows.extend([Row::Gap, Row::Head("IN".into())]);
-            rows.extend(above);
-        }
-        if !entity.attrs.is_empty() {
-            rows.extend([Row::Gap, Row::Head("ATTRIBUTES".into())]);
-            rows.extend(entity.attrs.iter().flat_map(|(name, value)| pairs(name, value, columns)));
-        }
-        let held = stage.world.child_count(key);
-        if held > 0 {
-            rows.extend([Row::Gap, Row::Head(format!("INSIDE · {held}"))]);
-            rows.extend(stage.world.children(key).take(SHOWN).map(|child| link(child, "")));
-            if held > SHOWN {
-                rows.push(Row::Text(format!("… {} more", held - SHOWN)));
+        // A part of the card: a head that folds it, and under it its rows. A list longer than
+        // `SHOWN` shows that many and a row that unfolds the rest.
+        let part = |rows: &mut Vec<Row>, name: &str, count: Option<usize>, body: Vec<Row>, list: bool| {
+            if body.is_empty() {
+                return;
             }
-        }
+            let folded = self.folded.contains(name);
+            let title = count.map_or(name.to_string(), |count| format!("{name} · {count}"));
+            rows.extend([Row::Gap, Row::Part(name.to_string(), title, folded)]);
+            if folded {
+                return;
+            }
+            let total = body.len();
+            match (list && total > SHOWN, self.whole.contains(name)) {
+                (true, false) => {
+                    rows.extend(body.into_iter().take(SHOWN));
+                    rows.push(Row::More(name.to_string(), format!("… {} more", total - SHOWN)));
+                }
+                (true, true) => {
+                    rows.extend(body);
+                    rows.push(Row::More(name.to_string(), "… fewer".to_string()));
+                }
+                (false, _) => rows.extend(body),
+            }
+        };
+        let above: Vec<Row> = stage.world.ancestors(key).map(|parent| link(parent, "")).collect();
+        part(&mut rows, "IN", None, above, false);
+        let said: Vec<Row> = entity.attrs.iter().flat_map(|(name, value)| pairs(name, value, columns)).collect();
+        part(&mut rows, "ATTRIBUTES", None, said, false);
+        let held: Vec<Row> = stage.world.children(key).map(|child| link(child, "")).collect();
+        part(&mut rows, "INSIDE", Some(held.len()), held, true);
         let linked: Vec<Row> = stage
             .world
             .relations_of(key)
@@ -281,41 +338,29 @@ impl Hud {
                 Some(link(other, if relation.from == key { "→ " } else { "← " }))
             })
             .collect();
-        if !linked.is_empty() {
-            let total = linked.len();
-            rows.extend([Row::Gap, Row::Head(format!("LINKS · {total}"))]);
-            rows.extend(linked.into_iter().take(SHOWN));
-            if total > SHOWN {
-                rows.push(Row::Text(format!("… {} more", total - SHOWN)));
-            }
-        }
+        part(&mut rows, "LINKS", Some(linked.len()), linked, true);
         if let Some((steps, way)) = stage.reached(key) {
-            let what = if steps == 1 { "step" } else { "steps" };
-            rows.extend([Row::Gap, Row::Head(format!("FROM OUTSIDE · {steps} {what}"))]);
             let before = way.len().saturating_sub(1);
-            rows.extend(way.iter().take(before).filter_map(|on| stage.world.get(on)).map(|on| link(on, "→ ")));
+            let steps_in: Vec<Row> =
+                way.iter().take(before).filter_map(|on| stage.world.get(on)).map(|on| link(on, "→ ")).collect();
+            part(&mut rows, "FROM OUTSIDE", Some(steps as usize), steps_in, false);
         }
         if let Some(single) = stage.single(key) {
-            let total = single.cut.len();
-            rows.extend([Row::Gap, Row::Head(format!("IF IT FAILS · {total}"))]);
-            rows.extend(
-                single.cut.iter().filter_map(|lost| stage.world.get(lost)).take(SHOWN).map(|lost| link(lost, "")),
-            );
-            if total > SHOWN {
-                rows.push(Row::Text(format!("… {} more", total - SHOWN)));
-            }
+            let lost: Vec<Row> =
+                single.cut.iter().filter_map(|lost| stage.world.get(lost)).map(|lost| link(lost, "")).collect();
+            part(&mut rows, "IF IT FAILS", Some(single.cut.len()), lost, true);
         }
         if let Some((_, detail)) = self.detail.as_ref().filter(|(owner, _)| owner == key) {
             for section in &detail.sections {
-                rows.push(Row::Gap);
                 match section {
                     Section::Fields { title, rows: pairs } => {
-                        rows.push(Row::Head(title.to_uppercase()));
-                        rows.extend(pairs.iter().flat_map(|(name, value)| self::pairs(name, value, columns)));
+                        let body: Vec<Row> =
+                            pairs.iter().flat_map(|(name, value)| self::pairs(name, value, columns)).collect();
+                        part(&mut rows, &title.to_uppercase(), None, body, false);
                     }
                     Section::Text { title, body } => {
-                        rows.push(Row::Head(title.to_uppercase()));
-                        rows.extend(wrap(body, columns).into_iter().map(Row::Text));
+                        let body: Vec<Row> = wrap(body, columns).into_iter().map(Row::Text).collect();
+                        part(&mut rows, &title.to_uppercase(), None, body, false);
                     }
                 }
             }
@@ -356,7 +401,7 @@ impl Hud {
             if y + tall >= view[1] && y <= view[1] + view[3] {
                 match row {
                     Row::Gap => {}
-                    Row::Kind(text) | Row::Head(text) => {
+                    Row::Kind(text) => {
                         painter.text(x, y, text, 0.82, ink(0x626A78, 1.0));
                     }
                     Row::Name(text) => {
@@ -395,6 +440,27 @@ impl Hud {
                     Row::Text(text) => {
                         painter.text(x, y, text, 1.0, ink(0xB9C0CC, 1.0));
                     }
+                    Row::Part(name, title, folded) => {
+                        let zone = [area[0] + pad / 2.0, y, area[2] - pad, step];
+                        let over = inside(zone, pointer.cursor) && inside(view, pointer.cursor);
+                        let mark = if *folded { "+ " } else { "- " };
+                        let end = painter.text(x, y, mark, 0.82, ink(0x9BA3B0, 1.0));
+                        painter.text(end, y, title, 0.82, ink(if over { 0xECEEF2 } else { 0x626A78 }, 1.0));
+                        if inside(view, [zone[0], zone[1] + step / 2.0]) {
+                            self.folds.push((zone, Fold::Part(name.clone())));
+                        }
+                    }
+                    Row::More(name, text) => {
+                        let zone = [area[0] + pad / 2.0, y, area[2] - pad, step];
+                        let over = inside(zone, pointer.cursor) && inside(view, pointer.cursor);
+                        if over {
+                            painter.rect(zone, 6.0 * unit, ink(0xFFFFFF, 0.07));
+                        }
+                        painter.text(x, y, text, 1.0, ink(if over { 0xECEEF2 } else { 0x9BA3B0 }, 1.0));
+                        if inside(view, [zone[0], zone[1] + step / 2.0]) {
+                            self.folds.push((zone, Fold::List(name.clone())));
+                        }
+                    }
                 }
             }
             y += tall;
@@ -432,5 +498,88 @@ mod tests {
         assert!(inside([10.0, 10.0, 5.0, 5.0], [14.9, 14.9]));
         assert!(!inside([10.0, 10.0, 5.0, 5.0], [15.0, 12.0]));
         assert!(!inside([10.0, 10.0, 5.0, 5.0], [9.9, 12.0]));
+    }
+
+    /// A stage with one holder of twenty things, the first of which three others link to.
+    fn crowded() -> Stage {
+        use diorama_model::{Delta, Entity, Kind, Relation};
+        let mut stage = Stage::new();
+        stage.world.apply(Delta::Kind(Kind::new("holder").open_at(1e-4)));
+        stage.world.apply(Delta::Put(Entity::new("all", "holder").attr("owner", "nobody")));
+        for at in 0..20 {
+            stage.world.apply(Delta::Put(Entity::new(format!("all/t{at:02}"), "thing").inside("all")));
+        }
+        for from in ["all/t01", "all/t02", "all/t03"] {
+            stage.world.apply(Delta::Link(Relation::new(from, "all/t00", "uses")));
+        }
+        stage.update(1.0, glam::Vec3::new(0.0, 50.0, 50.0));
+        stage
+    }
+
+    /// What the card of a thing says, row by row, as text.
+    fn said(hud: &Hud, stage: &Stage, key: &str) -> Vec<String> {
+        let text = |row: &Row| match row {
+            Row::Gap => String::new(),
+            Row::Kind(text) | Row::Name(text) | Row::Text(text) | Row::State(_, text) => text.clone(),
+            Row::Part(_, title, folded) => format!("{} {title}", if *folded { "+" } else { "-" }),
+            Row::More(_, text) => text.clone(),
+            Row::Pair(name, value) => format!("{name}={value}"),
+            Row::Link(text, ..) => text.clone(),
+        };
+        hud.rows(stage, key, 46).iter().map(text).filter(|row| !row.is_empty()).collect()
+    }
+
+    #[test]
+    fn a_long_list_shows_its_first_and_unfolds_to_the_rest_and_back() {
+        let stage = crowded();
+        let mut hud = Hud::default();
+        let rows = said(&hud, &stage, "all");
+        assert!(rows.contains(&"- INSIDE · 20".to_string()), "{rows:?}");
+        assert_eq!(rows.iter().filter(|row| row.starts_with('t')).count(), SHOWN, "the first twelve of twenty");
+        assert_eq!(rows.last().map(String::as_str), Some("… 8 more"));
+
+        hud.folds = vec![([0.0, 0.0, 10.0, 10.0], Fold::List("INSIDE".into()))];
+        assert!(hud.fold([5.0, 5.0]), "a press on the last row unfolds the list");
+        let whole = said(&hud, &stage, "all");
+        assert_eq!(whole.iter().filter(|row| row.starts_with('t')).count(), 20);
+        assert_eq!(whole.last().map(String::as_str), Some("… fewer"));
+        hud.folds = vec![([0.0, 0.0, 10.0, 10.0], Fold::List("INSIDE".into()))];
+        assert!(hud.fold([5.0, 5.0]) && said(&hud, &stage, "all").len() == rows.len(), "and another folds it again");
+        assert!(!hud.fold([50.0, 50.0]), "a press elsewhere folds nothing");
+    }
+
+    #[test]
+    fn a_part_of_the_card_folds_under_its_head_and_stays_folded_for_the_next_thing() {
+        let stage = crowded();
+        let mut hud = Hud::default();
+        let open = said(&hud, &stage, "all");
+        assert!(open.contains(&"- ATTRIBUTES".to_string()) && open.contains(&"owner=nobody".to_string()));
+        hud.folds = vec![([0.0, 0.0, 10.0, 10.0], Fold::Part("INSIDE".into()))];
+        assert!(hud.fold([1.0, 1.0]));
+        let folded = said(&hud, &stage, "all");
+        assert!(folded.contains(&"+ INSIDE · 20".to_string()), "the head stays, and says how much is under it");
+        assert!(!folded.iter().any(|row| row.starts_with('t')), "the rows under it are gone");
+        assert!(folded.contains(&"owner=nobody".to_string()), "the other parts are as they were");
+
+        let first = said(&hud, &stage, "all/t00");
+        assert!(first.contains(&"- LINKS · 3".to_string()) && first.contains(&"- IN".to_string()), "{first:?}");
+        hud.folds = vec![([0.0, 0.0, 10.0, 10.0], Fold::Part("LINKS".into()))];
+        hud.fold([1.0, 1.0]);
+        assert!(said(&hud, &stage, "all/t00").contains(&"+ LINKS · 3".to_string()));
+        assert!(
+            said(&hud, &stage, "all").contains(&"+ INSIDE · 20".to_string()),
+            "what was folded for one thing is folded for the next"
+        );
+        hud.forget();
+        assert!(
+            said(&hud, &stage, "all").contains(&"+ INSIDE · 20".to_string()),
+            "and choosing another thing does not unfold it"
+        );
+        let mut named = Hud::default();
+        named.fold_part("attributes");
+        assert!(
+            said(&named, &stage, "all").contains(&"+ ATTRIBUTES".to_string()),
+            "a part folds by its name in any case"
+        );
     }
 }
