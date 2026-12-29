@@ -356,6 +356,27 @@ mod tests {
         app.feeds.quiet(&mut app.stage.world, Duration::from_millis(300), Duration::from_secs(10));
         run(&mut app, 30);
         assert_eq!(app.stage.stray(), 1, "anyone on the internet reaches the dev database, and nothing else strays");
+        // The two stores of the estate, seen from outside: one behind two guards, one behind none.
+        let stores: Vec<Key> =
+            app.stage.world.entities().map(|thing| thing.key.clone()).filter(|key| app.stage.keeps(key)).collect();
+        assert_eq!(stores, ["net/dev/apps/db".to_string(), "net/prod/private/orders".to_string()]);
+        assert_eq!(
+            app.stage.ways_in().first(),
+            Some(&stores[0]),
+            "the store one step from outside is the first way in"
+        );
+        assert!(app.stage.guards(&stores[0]).is_empty(), "and no one thing stands before it");
+        assert_eq!(app.stage.reached(&stores[1]).map(|(steps, _)| steps), Some(3));
+        let guards = app.stage.guards(&stores[1]);
+        assert_eq!(
+            guards,
+            ["net/prod/public/lb".to_string(), "k8s/prod".to_string()],
+            "the balancer, then the cluster"
+        );
+        assert!(
+            guards.iter().all(|guard| app.stage.guarded(guard) == [stores[1].clone()]),
+            "each guards that store alone"
+        );
         let cluster = app.stage.world.get("k8s/prod").unwrap();
         assert_eq!(cluster.parent.as_deref(), Some("net/prod/private"), "the cluster stands in its subnet");
         assert!(app.frame.lines.iter().any(|line| line.form == 1.0), "the interconnect is drawn as a pipe");
