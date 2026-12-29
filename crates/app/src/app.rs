@@ -721,4 +721,37 @@ mod tests {
         assert!(app.stage.view() == View::City && (app.stage.reach().1 - city).abs() < 1e-3, "and back again");
         assert!(app.stage.place(&rack).unwrap().0.distance(stood) < 1e-3);
     }
+
+    /// The figures of the simulated cluster as it stands when the program is started with
+    /// `--plain`: twelve nodes, the seed seven, at rest. Documents and frames quote them.
+    #[test]
+    fn the_simulated_cluster_at_rest_has_the_figures_that_are_quoted_of_it() {
+        let sim = Sim::new("demo", 12, 7).every(Duration::from_secs(3600));
+        let mut app = App::new(Atlas::build(26.0).font, Field::build().script, vec![Box::new(sim)]);
+        (app.screen, app.scale) = ([1600.0, 1000.0], 2.0);
+        assert!(app.feeds.wait(&mut app.stage.world, Duration::from_secs(10)));
+        run(&mut app, 60);
+        let count = |kind: &str| keys(&app, kind).len();
+        // A frame that is drawn a step or two later shows a few more: the simulation has moved.
+        assert_eq!(app.stage.world.len(), 348, "things");
+        let workloads: usize = diorama_kube::WORKLOADS.iter().map(|kind| count(kind)).sum();
+        assert_eq!(
+            (workloads, count(diorama_kube::NAMESPACE), count(NODE)),
+            (15, 6, 12),
+            "workloads, namespaces, nodes"
+        );
+        // Four single points, and all four are machines: each carries the only pod of a
+        // workload, which no count of replicas shows. What each would take with it, by name.
+        let singles = app.stage.singles();
+        assert_eq!(singles.len(), 4, "single points");
+        let machine =
+            |single: &diorama_model::Single| app.stage.world.get(&single.key).is_some_and(|thing| thing.kind == NODE);
+        assert!(singles.iter().all(machine), "every single point is a machine");
+        let named = |key: &Key| app.stage.world.get(key).map(|thing| thing.label().to_string());
+        let mut lost: Vec<String> = singles.iter().flat_map(|single| single.cut.iter().filter_map(named)).collect();
+        lost.sort();
+        assert_eq!(lost, ["coredns", "grafana", "ingress-nginx", "ops", "prometheus"], "what would be lost");
+        assert_eq!(app.stage.ways_in().len(), 3, "ways in");
+        assert_eq!(app.stage.world.broken().count(), 0, "at rest no link is broken");
+    }
 }
