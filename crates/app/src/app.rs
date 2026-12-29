@@ -2,11 +2,12 @@ use crate::camera::Camera;
 use crate::feeds::Feeds;
 use crate::hud::{Hud, Pointer};
 use crate::stage::{Edges, Sight, Stage};
+use diorama_layout::View;
 use diorama_model::{Key, Request, Source};
 use diorama_render::{Eye, Font, Frame, Light, Painter, Script};
 use glam::Vec3;
 
-const HINT: &str = "drag orbit · right-drag pan · scroll zoom · click select · double-click dive · / search · n next trouble · p next pressure · s next single point · x next way in · e edges · esc back";
+const HINT: &str = "drag orbit · right-drag pan · scroll zoom · click select · double-click dive · / search · n next trouble · p next pressure · s next single point · x next way in · v view · e edges · esc back";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Press {
@@ -30,6 +31,8 @@ pub struct App {
     script: Script,
     time: f32,
     homed: bool,
+    /// The view was changed and the camera has not yet gone home in the new one.
+    moved: bool,
     asked: f32,
     pace: f32,
 }
@@ -53,6 +56,7 @@ impl App {
             script,
             time: 0.0,
             homed: false,
+            moved: false,
             asked: 0.0,
             pace: 1.0 / 60.0,
         }
@@ -68,6 +72,11 @@ impl App {
         }
         self.camera.step(dt);
         self.stage.update(dt, self.camera.position());
+        // A world laid out anew is another size: the camera goes home in it, once it stands.
+        if self.moved && self.stage.settled() {
+            self.moved = false;
+            self.home();
+        }
         if !self.homed && !self.stage.is_empty() {
             self.homed = true;
             self.home();
@@ -107,6 +116,14 @@ impl App {
 
     pub fn eye(&self) -> Eye {
         self.camera.eye(self.screen, self.time)
+    }
+
+    /// Lays the world out in another view, and goes home in it.
+    pub fn look(&mut self, view: View) {
+        if view != self.stage.view() {
+            self.stage.look(view);
+            self.moved = true;
+        }
     }
 
     pub fn home(&mut self) {
@@ -235,6 +252,7 @@ impl App {
             Press::Move(across, down) => self.camera.pan(-across * stride, -down * stride, self.screen[1]),
             Press::Letter('/') => self.hud.search = Some(String::new()),
             Press::Letter('h') => self.home(),
+            Press::Letter('v') => self.look(self.stage.view().next()),
             Press::Letter('f') => match self.stage.selected.clone() {
                 Some(key) => self.choose(Some(key), true),
                 None => self.home(),
@@ -667,5 +685,40 @@ mod tests {
         let (nearest, way) = app.stage.reached(&cluster).unwrap();
         assert_eq!((nearest, way.len()), (1, 1), "and the cluster as near as its ingresses: {way:?}");
         assert!(ingress.contains(&way[0]));
+    }
+
+    #[test]
+    fn v_lays_the_same_world_out_as_a_country_and_back() {
+        let mut app = app(0);
+        let drawn = |app: &App| app.frame.solids.iter().map(Vec::len).sum::<usize>();
+        // Every namespace is an island, and so is the group of machines.
+        let islands = keys(&app, diorama_kube::NAMESPACE).len() + keys(&app, diorama_kube::MACHINES).len();
+        let pod = keys(&app, POD).remove(0);
+        let rack = app.stage.world.parent(&pod).unwrap().key.clone();
+        let (things, city, stood) = (app.stage.world.len(), app.stage.reach().1, app.stage.place(&rack).unwrap().0);
+        assert_eq!(
+            (app.stage.view(), drawn(&app)),
+            (View::City, app.stage.solids()),
+            "in the city all that is shown is drawn"
+        );
+
+        app.press(Press::Letter('v'));
+        assert!(!app.stage.settled(), "the world has yet to move");
+        run(&mut app, 40);
+        assert!(app.stage.view() == View::Country && app.stage.settled());
+        assert_eq!(app.stage.world.len(), things, "it is the same world");
+        let country = app.stage.reach().1;
+        assert!(country > 1.15 * city, "and a wider one: {country} against {city}");
+        assert!(app.stage.place(&rack).unwrap().0.distance(stood) > 0.5, "its things have moved");
+        assert_eq!(drawn(&app), app.stage.solids() - islands, "the islands are open ground: shown, and not drawn");
+        let seen = app.eye();
+        let (middle, reach) = app.stage.reach();
+        let spot = seen.project.project_point3(middle);
+        assert!(spot.x.abs() < 0.35 && spot.y.abs() < 0.5, "the camera has gone home in it: {spot:?} for {reach}");
+
+        app.press(Press::Letter('v'));
+        run(&mut app, 40);
+        assert!(app.stage.view() == View::City && (app.stage.reach().1 - city).abs() < 1e-3, "and back again");
+        assert!(app.stage.place(&rack).unwrap().0.distance(stood) < 1e-3);
     }
 }

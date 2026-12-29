@@ -18,6 +18,8 @@ pub struct Solid {
     /// Shut, it is a low disc at its foot.
     low: bool,
     unit: f32,
+    /// Open ground: nothing of it is drawn, and a ray passes through it.
+    pub bare: bool,
 }
 
 impl Solid {
@@ -31,6 +33,7 @@ impl Solid {
             ground: item.shape.ground(),
             low: item.shape.low(),
             unit: item.unit,
+            bare: item.bare,
         }
     }
 
@@ -162,6 +165,7 @@ impl Scene {
     pub fn pick(&self, origin: Vec3, direction: Vec3) -> Option<Hit> {
         self.solids
             .iter()
+            .filter(|solid| !solid.bare)
             .filter_map(|solid| Some((cross(origin, direction, solid)?, solid.item)))
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(distance, item)| Hit { item, distance, point: origin + direction * distance })

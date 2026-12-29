@@ -12,6 +12,7 @@ mod window;
 use diorama_catalog::{Legend, Provider};
 use diorama_feed::{Fixed, Lines, Pipe};
 use diorama_kube::{By, Cluster, Options, Sim};
+use diorama_layout::View;
 use diorama_model::{Delta, Source, World};
 use feeds::Feeds;
 use shot::Shot;
@@ -33,6 +34,8 @@ diorama: a cluster mapped into space
     --seed N                   which story it tells (7)
     --warm N                   steps of trouble before it is shown (0)
     --plain                    only one simulated cluster, standing nowhere
+  --view city|country          how the world is laid out: dense and by what belongs to what (city),
+                               or wide, with only networks enclosing (country); v switches
 
   --kube CONTEXT               a real cluster, by the name of its context; may be given more than once
     --kubeconfig FILE          the kubeconfig to read (the usual one)
@@ -85,6 +88,7 @@ struct Plan {
     by: By,
     legend: Option<Provider>,
     plain: bool,
+    view: View,
     dump: Option<f32>,
     shot: Option<Shot>,
 }
@@ -169,6 +173,7 @@ fn plan(mut words: impl Iterator<Item = String>) -> Result<Option<Plan>, String>
         by: By::default(),
         legend: None,
         plain: false,
+        view: View::default(),
         dump: None,
         shot: None,
     };
@@ -197,6 +202,10 @@ fn plan(mut words: impl Iterator<Item = String>) -> Result<Option<Plan>, String>
                 plan.legend = Some(provider.ok_or("--legend is kubernetes, argo, aws or gcp")?);
             }
             "--plain" => plan.plain = true,
+            "--view" => {
+                let name: String = number(&word, words.next())?;
+                plan.view = View::named(&name).ok_or("--view is city or country")?;
+            }
             "--dump" => plan.dump = Some(number(&word, words.next())?),
             "--shot" => shot.path = Some(number::<String>(&word, words.next())?.into()),
             "--bench" => shot.bench = number(&word, words.next())?,
@@ -221,6 +230,7 @@ fn plan(mut words: impl Iterator<Item = String>) -> Result<Option<Plan>, String>
             other => return Err(format!("{other} is not something diorama knows; try --help")),
         }
     }
+    shot.view = plan.view;
     plan.shot = (shot.path.is_some() || shot.bench > 0).then_some(shot);
     Ok(Some(plan))
 }
@@ -241,7 +251,7 @@ fn main() -> ExitCode {
     let done = match (&plan.shot, plan.dump) {
         (_, Some(seconds)) => dump(sources, seconds),
         (Some(shot), None) => shot::shoot(sources, shot),
-        (None, None) => window::run(sources),
+        (None, None) => window::run(sources, plan.view),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -324,5 +334,13 @@ mod tests {
         assert_eq!(plan(words("--nodes many")).err().unwrap(), "--nodes cannot be many");
         assert_eq!(plan(words("--shot a.png --size 9x9")).err().unwrap(), "--size is WxH");
         assert!(plan(words("--explode")).err().unwrap().contains("--explode"));
+    }
+
+    #[test]
+    fn the_view_is_named() {
+        assert_eq!(plan(words("")).unwrap().unwrap().view, View::City);
+        let country = plan(words("--view country --shot /tmp/x.png")).unwrap().unwrap();
+        assert_eq!((country.view, country.shot.unwrap().view), (View::Country, View::Country));
+        assert!(plan(words("--view town")).is_err_and(|error| error.contains("city or country")));
     }
 }
