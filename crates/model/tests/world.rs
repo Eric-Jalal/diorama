@@ -1,4 +1,4 @@
-use diorama_model::{Delta, Entity, Kind, Relation, Shape, Status, World};
+use diorama_model::{Delta, Entity, Flow, Kind, Relation, Shape, Status, World};
 
 fn put(world: &mut World, entity: Entity) -> bool {
     world.apply(Delta::Put(entity))
@@ -181,4 +181,72 @@ fn one_world_can_be_turned_into_another() {
     assert_eq!(world.relations().collect::<Vec<_>>(), wanted.relations().collect::<Vec<_>>());
     assert!(world.toward(&wanted).is_empty());
     assert_eq!(World::new().toward(&World::new()), []);
+}
+
+#[test]
+fn what_passes_along_a_link_is_kept_with_it_and_moves_nothing() {
+    let mut world = World::new();
+    world.apply_all([
+        Delta::Put(Entity::new("a", "host")),
+        Delta::Put(Entity::new("b", "host").load(0.7)),
+        Delta::Link(Relation::new("a", "b", "calls")),
+    ]);
+    let (revision, pulse) = (world.revision(), world.pulse());
+    let link = Relation::new("a", "b", "calls");
+    assert!(world.traffic(&link).is_none() && world.flows().count() == 0, "nothing is known to pass yet");
+
+    assert!(world.apply(Delta::Flow(Flow::new(&link, 120.0))));
+    assert_eq!(
+        (world.revision(), world.pulse()),
+        (revision, pulse + 1),
+        "a rate changes no place: only the pulse counts it"
+    );
+    let flows: Vec<(Relation, f32, f32)> =
+        world.flows().map(|(link, rate, pressure)| (link.clone(), rate, pressure)).collect();
+    assert_eq!(flows, [(link.clone(), 120.0, 0.7)], "with no pressure given, it is the load of the far end");
+    assert!(!world.apply(Delta::Flow(Flow::new(&link, 120.0))), "the same again changes nothing");
+    assert_eq!(world.pulse(), pulse + 1);
+
+    world.apply(Delta::Flow(Flow::new(&link, 300.0).pressed(1.4)));
+    assert_eq!(
+        world.flows().next().map(|(_, rate, pressure)| (rate, pressure)),
+        Some((300.0, 1.4)),
+        "pressure may pass one"
+    );
+    world.apply(Delta::Flow(Flow::new(&link, -5.0).pressed(-1.0)));
+    assert_eq!(
+        world.traffic(&link).map(|traffic| (traffic.rate, traffic.pressure)),
+        Some((0.0, Some(0.0))),
+        "neither is below nothing"
+    );
+
+    let other = Relation::new("b", "c", "calls");
+    assert!(world.apply(Delta::Flow(Flow::new(&other, 9.0))));
+    assert!(
+        world.relations().any(|relation| *relation == other),
+        "a flow makes its link, though an end is not there yet"
+    );
+    assert_eq!(world.revision(), revision + 1, "and a new link is a revision");
+    assert_eq!(world.flows().find(|(link, ..)| **link == other).map(|(_, _, pressure)| pressure), Some(0.0));
+
+    world.apply(Delta::Unlink(link.clone()));
+    assert!(world.traffic(&link).is_none(), "what passed along a link goes with the link");
+    assert!(world.traffic(&other).is_some());
+}
+
+#[test]
+fn one_world_is_led_toward_another_with_what_passes_too() {
+    let link = Relation::new("a", "b", "calls");
+    let mut wanted = World::new();
+    wanted.apply_all([
+        Delta::Put(Entity::new("a", "host")),
+        Delta::Put(Entity::new("b", "host")),
+        Delta::Flow(Flow::new(&link, 40.0).pressed(0.9)),
+    ]);
+    let mut world = World::new();
+    world.apply_all(World::new().toward(&wanted));
+    assert_eq!(world.traffic(&link), wanted.traffic(&link));
+    assert!(world.toward(&wanted).is_empty(), "then nothing more is to be said");
+    wanted.apply(Delta::Flow(Flow::new(&link, 55.0).pressed(0.9)));
+    assert_eq!(world.toward(&wanted), [Delta::Flow(Flow::new(&link, 55.0).pressed(0.9))], "only what moved is said");
 }

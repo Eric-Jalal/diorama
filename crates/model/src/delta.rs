@@ -1,4 +1,4 @@
-use crate::{Entity, Key, Kind, Relation};
+use crate::{Entity, Flow, Key, Kind, Relation};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -6,10 +6,16 @@ use serde::{Deserialize, Serialize};
 pub enum Delta {
     Kind(Kind),
     Put(Entity),
-    Remove { key: Key },
+    Remove {
+        key: Key,
+    },
     Link(Relation),
     Unlink(Relation),
-    Clear { prefix: String },
+    /// What passes along a link now. It makes the link if there is none.
+    Flow(Flow),
+    Clear {
+        prefix: String,
+    },
 }
 
 impl Delta {

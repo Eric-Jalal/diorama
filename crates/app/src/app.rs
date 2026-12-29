@@ -6,7 +6,7 @@ use diorama_model::{Key, Request, Source};
 use diorama_render::{Eye, Font, Frame, Light, Painter, Script};
 use glam::Vec3;
 
-const HINT: &str = "drag orbit · right-drag pan · scroll zoom · click select · double-click dive · / search · n next trouble · e edges · esc back";
+const HINT: &str = "drag orbit · right-drag pan · scroll zoom · click select · double-click dive · / search · n next trouble · p next pressure · e edges · esc back";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Press {
@@ -244,6 +244,7 @@ impl App {
                 }
             }
             Press::Letter('n') => self.trouble(),
+            Press::Letter('p') => self.pressure(),
             Press::Letter('+' | '=') => self.camera.zoom(0.8, None),
             Press::Letter('-') => self.camera.zoom(1.25, None),
             Press::Enter => {
@@ -257,9 +258,20 @@ impl App {
 
     fn trouble(&mut self) {
         let troubled = self.stage.troubles();
-        let at = self.stage.selected.as_ref().and_then(|key| troubled.iter().position(|other| other == key));
-        let next = at.map_or(0, |at| (at + 1) % troubled.len().max(1));
-        if let Some(key) = troubled.get(next) {
+        self.walk(&troubled);
+    }
+
+    /// Goes to where the pressure is: the far end of each pressed line, the hardest pressed first.
+    fn pressure(&mut self) {
+        let keys: Vec<Key> = self.stage.pressure_points();
+        self.walk(&keys);
+    }
+
+    /// Chooses the next of a list after the one that is chosen, and the first if none of them is.
+    fn walk(&mut self, keys: &[Key]) {
+        let at = self.stage.selected.as_ref().and_then(|key| keys.iter().position(|other| other == key));
+        let next = at.map_or(0, |at| (at + 1) % keys.len().max(1));
+        if let Some(key) = keys.get(next) {
             self.choose(Some(key.clone()), true);
         }
     }
@@ -549,5 +561,24 @@ mod tests {
         app.press(Press::Letter('h'));
         run(&mut app, 90);
         assert!(app.camera.position().distance(before) < 1.5);
+    }
+
+    #[test]
+    fn p_walks_to_where_the_pressure_is_hardest_first() {
+        use diorama_model::{Flow, Relation};
+        let mut app = app(0);
+        app.press(Press::Letter('p'));
+        assert!(app.stage.selected.is_none(), "nothing is pressed yet");
+        let nodes = keys(&app, NODE);
+        for (from, to, pressure) in [(0, 1, 0.8), (0, 2, 0.97), (1, 3, 0.4)] {
+            let link = Relation::new(&nodes[from], &nodes[to], "feeds");
+            app.stage.world.apply(Delta::Flow(Flow::new(&link, 10.0).pressed(pressure)));
+        }
+        run(&mut app, 10);
+        assert_eq!(app.stage.pressed(), 2);
+        for expected in [&nodes[2], &nodes[1], &nodes[2]] {
+            app.press(Press::Letter('p'));
+            assert_eq!(app.stage.selected.as_ref(), Some(expected));
+        }
     }
 }

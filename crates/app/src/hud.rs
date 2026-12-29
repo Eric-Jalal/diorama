@@ -168,6 +168,10 @@ impl Hud {
             let what = if self.tally.3 == 1 { "stray link" } else { "stray links" };
             parts.push((format!("   {} {what}", self.tally.3), ink(0xFF7A3D, 1.0)));
         }
+        let pressed = stage.pressed();
+        if pressed > 0 {
+            parts.push((format!("   {pressed} pressed"), ink(0xFF8A1F, 1.0)));
+        }
         let length: f32 = parts.iter().map(|(text, _)| painter.font.width(text, 1.0)).sum();
         let area = [at[0], at[1], length + 2.0 * pad, step + pad];
         painter.rect(area, area[3] / 2.0, ink(0x161A21, 0.94));

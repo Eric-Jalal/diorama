@@ -16,6 +16,7 @@ the commit they were written against.
 | Domes: a network as a shell one sees through, and how what one sees through is drawn | [domes.md](domes.md) |
 | Shapes for what things do: a store, a queue, a secret, a person, and fourteen more | [roles.md](roles.md) |
 | Tokens: how the shapes for what things do are drawn now, and what was looked at first | [tokens.md](tokens.md) |
+| Traffic and pressure: what passes along a link, how hard it presses, and where the pressure gathers | [traffic.md](traffic.md) |
 | What each provider's things are for: the catalogue of Kubernetes, Argo CD, AWS and Google Cloud | [resources.md](resources.md) |
 
 ## Change log
@@ -55,3 +56,5 @@ the commit they were written against.
 - 2026-12-22: [tokens.md](tokens.md) written (decisions D79 to D84): seventeen shapes are redrawn
   as tokens. Marked in place: the first drawing in [roles.md](roles.md), and the table of
   purposes in [resources.md](resources.md), whose frames show the first drawing.
+- 2026-12-29: [traffic.md](traffic.md) written (decisions D85 to D90): a link may carry a rate and
+  a pressure, drawn as width, pulses and colour, with a ring where the pressure gathers.

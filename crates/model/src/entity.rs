@@ -117,3 +117,41 @@ impl Relation {
         if self.from == key { &self.to } else { &self.from }
     }
 }
+
+/// What passes along a link, as a source measures it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Flow {
+    pub from: Key,
+    pub to: Key,
+    pub kind: String,
+    /// How much passes in a second, in whatever the source counts: requests, messages, bytes.
+    /// A rate is only ever compared with the other rates of the same world.
+    pub rate: f32,
+    /// How near the far end is to all it can take: nothing at 0, all of it at 1, and more than
+    /// 1 when more arrives than it takes. Left out, it is taken to be the far end's load.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pressure: Option<f32>,
+}
+
+impl Flow {
+    pub fn new(relation: &Relation, rate: f32) -> Self {
+        Flow { from: relation.from.clone(), to: relation.to.clone(), kind: relation.kind.clone(), rate, pressure: None }
+    }
+
+    pub fn pressed(mut self, pressure: f32) -> Self {
+        self.pressure = Some(pressure);
+        self
+    }
+
+    /// The link it passes along.
+    pub fn relation(&self) -> Relation {
+        Relation::new(&self.from, &self.to, &self.kind)
+    }
+}
+
+/// What passes along a link, as the world keeps it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Traffic {
+    pub rate: f32,
+    pub pressure: Option<f32>,
+}

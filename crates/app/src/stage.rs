@@ -84,6 +84,42 @@ pub struct Stage {
     beat: u64,
     stale: f32,
     dirty: bool,
+    /// What passes between the things that are drawn, as it is drawn: see `Passing`.
+    passing: HashMap<(usize, usize, usize), Passing>,
+    /// The links of the scene that `passing` stands for, so that they are not drawn twice.
+    carried: HashSet<(usize, usize, usize)>,
+    /// The greatest rate among `passing`: the measure the others are drawn against.
+    busiest: f32,
+    pulsed: u64,
+}
+
+/// What passes along one drawn line: the links it stands for have their rates added and the
+/// pressure of the hardest pressed. An end that is a unit of a rack is drawn at the rack.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Passing {
+    pub rate: f32,
+    pub pressure: f32,
+    racked: [bool; 2],
+}
+
+/// From this pressure up a link counts as pressed: where its colour has left calm for good.
+pub const PRESSED: f32 = 0.75;
+
+/// The colour of a link by how hard it is pressed, as light: calm up to half, yellow at three
+/// quarters, orange at nine tenths, red at all it can take; and brighter the hotter, so that
+/// what is pressed is what glows.
+pub fn heat(pressure: f32) -> [f32; 3] {
+    let stops = [(0.5, 0x6FA8DC, 1.3), (PRESSED, 0xFFD23F, 2.0), (0.9, 0xFF8A1F, 2.7), (1.0, 0xFF3B2F, 3.4)];
+    let light = |(_, colour, bright): (f32, u32, f32)| Vec3::from(hex(colour)) * bright;
+    let after = stops.iter().position(|stop| pressure < stop.0).unwrap_or(stops.len());
+    match after {
+        0 => light(stops[0]).into(),
+        last if last == stops.len() => light(stops[last - 1]).into(),
+        _ => {
+            let (low, high) = (stops[after - 1], stops[after]);
+            light(low).lerp(light(high), (pressure - low.0) / (high.0 - low.0)).into()
+        }
+    }
 }
 
 pub fn tint(status: Status) -> Option<[f32; 3]> {
@@ -92,6 +128,33 @@ pub fn tint(status: Status) -> Option<[f32; 3]> {
         Status::Warn => Some(hex(0xFFB020)),
         Status::Progressing => Some(hex(0x4DA3FF)),
         Status::Unknown | Status::Done | Status::Ok => None,
+    }
+}
+
+/// How far the foot of a thing reaches from its middle: half its width if it stands on a
+/// circle, half the way between opposite corners if not.
+fn foot(item: &Item, size: Vec3) -> f32 {
+    match item.shape.round() {
+        true => size.x.max(size.z) / 2.0,
+        false => size.x.hypot(size.z) / 2.0,
+    }
+}
+
+/// Crowds the pulses of a line toward its far end, the more the harder it is pressed: the
+/// distances its pieces count their pulses by are bent, so that a pulse covers less of the line
+/// the nearer it is to the end, and so moves slower there. Up to half pressed nothing is bent.
+fn crowd(pieces: &mut [Line], pressed: f32) {
+    let part = ((pressed - 0.5) / 0.5).clamp(0.0, 1.0);
+    let bend = 3.0 * part * part * (3.0 - 2.0 * part);
+    let Some(whole) = pieces.last().map(|piece| piece.to).filter(|whole| *whole > 0.0 && bend > 0.0) else {
+        return;
+    };
+    let bent = |along: f32| {
+        let part = along / whole;
+        whole * (part + bend * part * part) / (1.0 + bend)
+    };
+    for piece in pieces {
+        (piece.from, piece.to) = (bent(piece.from), bent(piece.to));
     }
 }
 
@@ -120,6 +183,10 @@ impl Stage {
             beat: 0,
             stale: 1.0,
             dirty: false,
+            passing: HashMap::new(),
+            carried: HashSet::new(),
+            busiest: 0.0,
+            pulsed: 0,
         }
     }
 
@@ -139,10 +206,53 @@ impl Stage {
             pinned.extend(self.world.ancestors(key).map(|entity| entity.key.clone()));
         }
         self.dirty |= self.lod.update(&self.layout, eye, &pinned);
-        if std::mem::take(&mut self.dirty) {
+        let rebuilt = std::mem::take(&mut self.dirty);
+        if rebuilt {
             self.scene = Scene::build(&self.layout, &self.lod);
         }
+        if rebuilt || self.pulsed != self.world.pulse() {
+            self.gather();
+        }
         self.animate(dt);
+    }
+
+    /// Works out what passes along each line that is drawn, from what passes along each link.
+    fn gather(&mut self) {
+        self.pulsed = self.world.pulse();
+        self.passing.clear();
+        self.carried.clear();
+        for (relation, rate, pressure) in self.world.flows() {
+            let ends = (self.layout.find(&relation.from), self.layout.find(&relation.to));
+            let (Some(from), Some(to), Some(wire)) = (ends.0, ends.1, self.layout.wire_of(&relation.kind)) else {
+                continue;
+            };
+            let shown = (self.scene.shown(&self.layout, from), self.scene.shown(&self.layout, to));
+            if shown.0 == shown.1 {
+                continue;
+            }
+            self.carried.insert((shown.0, shown.1, wire));
+            let (Some(start), Some(end)) = (self.feed(shown.0), self.feed(shown.1)) else {
+                continue;
+            };
+            if start == end {
+                continue;
+            }
+            let held = self.passing.entry((start, end, wire)).or_default();
+            held.rate += rate;
+            held.pressure = held.pressure.max(pressure);
+            held.racked = [start != shown.0, end != shown.1];
+        }
+        self.busiest = self.passing.values().map(|passing| passing.rate).fold(0.0, f32::max);
+    }
+
+    /// The keys of the things pressure gathers at, the hardest pressed first.
+    pub fn pressure_points(&self) -> Vec<Key> {
+        self.points().into_iter().map(|(item, _)| self.layout.item(item).key.clone()).collect()
+    }
+
+    /// How many of the lines that are drawn are pressed.
+    pub fn pressed(&self) -> usize {
+        self.passing.values().filter(|passing| passing.rate > 0.0 && passing.pressure >= PRESSED).count()
     }
 
     fn animate(&mut self, dt: f32) {
@@ -620,11 +730,16 @@ impl Stage {
         let alarm = faded(hex(0xFF5A1F).map(|part| part * 2.6), 0.97);
         let mut drawn = HashSet::new();
         let mut lit = Vec::new();
+        self.traffic(frame, sight);
         for edge in &self.scene.edges {
             let chosen = [edge.from, edge.to]
                 .iter()
                 .any(|&end| self.within(end, &self.selected) || self.within(end, &self.hovered));
             let wire = self.layout.wire(edge.wire);
+            let strays = wire.line == Drawn::Thread && self.strays(edge.from, edge.to, edge.wire);
+            if self.carried.contains(&(edge.from, edge.to, edge.wire)) && !strays {
+                continue;
+            }
             let ends = || self.ends(edge.from, edge.to);
             let color = |fade: f32| {
                 let own = wire.color.map_or(hex(0x9FB0CC), linear);
@@ -685,6 +800,101 @@ impl Stage {
             let width = (2.2 + (count as f32).ln()) * sight.scale;
             let style = Line { color: bright, width, dash, speed: dash * 1.6, ..Default::default() };
             Stage::cable(frame, start, end, style);
+        }
+    }
+
+    /// Draws what passes. How much is how wide the line is and how close its pulses follow each
+    /// other, against the busiest line in view; how hard it presses is its colour, and its
+    /// pulses slow and crowd toward the far end as a queue does where it cannot get through.
+    fn traffic(&self, frame: &mut Frame, sight: &Sight) {
+        if self.edges == Edges::Hidden {
+            return;
+        }
+        for (&(from, to, wire), passing) in &self.passing {
+            let wire = self.layout.wire(wire);
+            if wire.line == Drawn::Thread && self.layout.item(from).zone != self.layout.item(to).zone {
+                continue;
+            }
+            let met = self.ends(from, to);
+            let end = |racked: bool, at: usize| if racked { self.top(at) } else { None };
+            let start = end(passing.racked[0], from).or(met.map(|met| met.0));
+            let finish = end(passing.racked[1], to).or(met.map(|met| met.1));
+            let (Some(start), Some(finish)) = (start, finish) else {
+                continue;
+            };
+            let chosen =
+                [from, to].iter().any(|&end| self.within(end, &self.selected) || self.within(end, &self.hovered));
+            let share = if self.busiest > 0.0 { (passing.rate / self.busiest).sqrt() } else { 0.0 };
+            let pressed = passing.pressure.clamp(0.0, 1.0);
+            let moving = passing.rate > 0.0;
+            let far = ((start.0 + finish.0) / 2.0).distance(sight.eye);
+            let color = faded(heat(passing.pressure), if moving { 0.94 } else { 0.3 });
+            let slowed = 1.0 - 0.8 * pressed;
+            let style = match wire.line {
+                Drawn::Pipe | Drawn::Tunnel => {
+                    let tunnel = wire.line == Drawn::Tunnel;
+                    let dash = if tunnel { 0.9 } else { 3.2 - 1.6 * share };
+                    let speed = if moving { (if tunnel { 0.5 } else { 2.6 }) * slowed } else { 0.0 };
+                    Line {
+                        color,
+                        width: 0.3 + 0.2 * share,
+                        dash,
+                        speed,
+                        form: if tunnel { 2.0 } else { 1.0 },
+                        ..Default::default()
+                    }
+                }
+                _ => {
+                    let width = (1.5 + 3.5 * share + if chosen { 1.2 } else { 0.0 }) * sight.scale;
+                    let dash = if moving { far * (0.075 - 0.045 * share) } else { 0.0 };
+                    Line { color, width, dash, speed: dash * 2.6 * slowed, ..Default::default() }
+                }
+            };
+            let drawn = frame.lines.len();
+            Stage::cable(frame, start, finish, style);
+            crowd(&mut frame.lines[drawn..], pressed);
+        }
+        // Where the pressure is: a ring in its colour round the foot of the thing at the far
+        // end of each pressed line, so that the place is found from where the lines are thin.
+        for (item, pressure) in self.points() {
+            let Some(shown) = self.scene.index(item).and_then(|slot| self.shown.get(slot)) else {
+                continue;
+            };
+            let (center, size) = self.seen(shown);
+            let color = faded(heat(pressure), 0.95);
+            let width = (2.0 + 3.0 * (pressure.min(1.0) - PRESSED) / (1.0 - PRESSED)) * sight.scale;
+            Stage::ring(frame, center - Vec3::Y * (size.y / 2.0 - 0.04), foot(self.layout.item(item), size) * 1.22, {
+                Line { color, width, ..Default::default() }
+            });
+        }
+    }
+
+    /// The things pressure gathers at: the far end of every pressed line that is drawn, each
+    /// with the hardest pressure that reaches it, the hardest pressed first.
+    pub fn points(&self) -> Vec<(usize, f32)> {
+        let mut found: HashMap<usize, f32> = HashMap::new();
+        for (&(_, to, _), passing) in &self.passing {
+            if passing.rate > 0.0 && passing.pressure >= PRESSED {
+                let held = found.entry(to).or_default();
+                *held = held.max(passing.pressure);
+            }
+        }
+        let mut points: Vec<(usize, f32)> = found.into_iter().collect();
+        points.sort_by(|one, other| other.1.total_cmp(&one.1).then(one.0.cmp(&other.0)));
+        points
+    }
+
+    /// A ring that lies flat about a place, drawn as a line.
+    fn ring(frame: &mut Frame, middle: Vec3, reach: f32, style: Line) {
+        const PIECES: usize = 48;
+        let at = |step: usize| {
+            let (sin, cos) = (step as f32 / PIECES as f32 * std::f32::consts::TAU).sin_cos();
+            middle + Vec3::new(cos, 0.0, sin) * reach
+        };
+        let piece = std::f32::consts::TAU * reach / PIECES as f32;
+        for step in 0..PIECES {
+            let (from, to) = (step as f32 * piece, (step + 1) as f32 * piece);
+            frame.lines.push(Line { start: at(step).into(), from, end: at(step + 1).into(), to, ..style });
         }
     }
 
@@ -987,5 +1197,126 @@ mod tests {
             "HUB1".len() + "a".len() + "HUB3".len() + "cccc".len(),
             "and what is pointed at before all"
         );
+    }
+
+    /// Two islands with three hosts each, and two links between them along which things pass:
+    /// a quiet one that is calm and a busy one that is pressed. `open_at` says from how near the
+    /// islands open.
+    fn passing(open_at: f32) -> Stage {
+        use diorama_model::{Flow, Line as How, Relation};
+        let mut stage = Stage::new();
+        stage.world.apply_all([
+            Delta::Kind(
+                Kind::new("island").shape(Shape::Isle).arrange(Arrange::Pack).size(6.0, 0.4, 6.0).open_at(open_at),
+            ),
+            Delta::Kind(Kind::new("host").size(1.2, 1.0, 1.2)),
+            Delta::Kind(Kind::new("calls").line(How::Cable)),
+        ]);
+        for island in ["east", "west"] {
+            stage.world.apply(Delta::Put(Entity::new(island, "island")));
+            for host in 0..3 {
+                stage.world.apply(Delta::Put(Entity::new(format!("{island}/h{host}"), "host").inside(island)));
+            }
+        }
+        stage.world.apply(Delta::Flow(Flow::new(&Relation::new("east/h0", "west/h0", "calls"), 100.0).pressed(0.2)));
+        stage.world.apply(Delta::Flow(Flow::new(&Relation::new("east/h1", "west/h1", "calls"), 400.0).pressed(0.95)));
+        stage
+    }
+
+    /// The lines of a frame that are drawn in the colour of a pressure.
+    fn heated(frame: &Frame, pressure: f32, alpha: f32) -> Vec<Line> {
+        let wanted = faded(heat(pressure), alpha);
+        let same = |line: &&Line| line.color.iter().zip(wanted).all(|(one, other)| (one - other).abs() < 1e-4);
+        frame.lines.iter().filter(same).copied().collect()
+    }
+
+    #[test]
+    fn the_hotter_a_link_the_redder_and_the_brighter_it_is() {
+        let at: Vec<Vec3> =
+            [0.0, 0.5, 0.75, 0.9, 1.0, 1.6].iter().map(|pressure| Vec3::from(heat(*pressure))).collect();
+        assert_eq!(at[0], at[1], "up to half it is calm");
+        assert_eq!(at[4], at[5], "past all it can take it is as red as it gets");
+        for pair in at[1..5].windows(2) {
+            let red = |light: Vec3| light.x / (light.y + light.z);
+            assert!(pair[1].x > pair[0].x && red(pair[1]) > red(pair[0]), "more red, and redder: {pair:?}");
+            assert!(pair[1].max_element() > pair[0].max_element(), "and brighter: {pair:?}");
+        }
+        assert!(at[1].z > at[1].x, "calm is a blue");
+        assert!(at[4].x > 4.0 * at[4].z, "pressed is a red");
+    }
+
+    #[test]
+    fn a_busy_line_is_wider_and_its_pulses_closer_and_a_pressed_one_is_hot_and_crowds_at_its_far_end() {
+        let mut stage = passing(1e-4);
+        stage.update(1.0, Vec3::new(0.0, 500.0, 500.0));
+        let (middle, reach) = stage.place("east").unwrap();
+        let frame = seen(&mut stage, middle + Vec3::new(0.0, 0.7, 0.7) * reach * 5.0, middle);
+        let (quiet, busy) = (heated(&frame, 0.2, 0.94), heated(&frame, 0.95, 0.94));
+        assert!(quiet.len() >= 12 && busy.len() >= 12, "each is drawn, in the colour of its pressure");
+        assert!(
+            busy[0].width > 1.5 * quiet[0].width,
+            "four times the rate is twice the share: {} and {}",
+            busy[0].width,
+            quiet[0].width
+        );
+        assert!((busy[0].width - 5.0).abs() < 1e-3, "the busiest is as wide as a line gets");
+        assert!(busy[0].dash < quiet[0].dash && busy[0].dash > 0.0, "and its pulses follow closer");
+        let pace = |line: &Line| line.speed / line.dash;
+        assert!(pace(&busy[0]) < 0.5 * pace(&quiet[0]), "what is pressed moves slower");
+        // How much of the count of pulses a piece covers for each unit of its length.
+        let dense = |line: &Line| (line.to - line.from) / Vec3::from(line.start).distance(Vec3::from(line.end));
+        let (first, last) = (dense(&busy[0]), dense(busy.last().unwrap()));
+        assert!(last > 3.0 * first, "pulses crowd toward the far end of a pressed line: {first} and {last}");
+        assert!(
+            (busy.last().unwrap().to
+                - busy.iter().map(|line| Vec3::from(line.start).distance(Vec3::from(line.end))).sum::<f32>())
+            .abs()
+                < 1e-2,
+            "as many as before over its whole length"
+        );
+        assert!(
+            (dense(&quiet[0]) - 1.0).abs() < 1e-4 && (dense(quiet.last().unwrap()) - 1.0).abs() < 1e-4,
+            "a calm line's are even"
+        );
+    }
+
+    #[test]
+    fn a_ring_marks_where_pressure_gathers() {
+        let mut stage = passing(1e-4);
+        stage.update(1.0, Vec3::new(0.0, 500.0, 500.0));
+        let (middle, reach) = stage.place("east").unwrap();
+        let frame = seen(&mut stage, middle + Vec3::new(0.0, 0.7, 0.7) * reach * 5.0, middle);
+        assert_eq!(stage.pressed(), 1, "one line is pressed");
+        assert_eq!(stage.pressure_points(), ["west/h1".to_string()], "and the pressure is at its far end");
+        let ring = heated(&frame, 0.95, 0.95);
+        assert_eq!(ring.len(), 48, "a ring in the colour of the pressure");
+        let (host, _) = stage.place("west/h1").unwrap();
+        for piece in &ring {
+            let at = Vec3::from(piece.start);
+            let out = Vec3::new(at.x - host.x, 0.0, at.z - host.z).length();
+            assert!(out > 0.84 && out < 1.2, "round the foot of the thing, outside it: {out}");
+            assert!(at.y < host.y - 0.4, "on the ground it stands on");
+        }
+        assert!(heated(&frame, 0.2, 0.95).is_empty(), "what is calm has none");
+    }
+
+    #[test]
+    fn lines_drawn_as_one_add_their_rates_and_take_the_hardest_pressure() {
+        let mut stage = passing(1e9);
+        stage.update(1.0, Vec3::new(0.0, 500.0, 500.0));
+        let (middle, reach) = stage.place("east").unwrap();
+        let frame = seen(&mut stage, middle + Vec3::new(0.0, 0.7, 0.7) * reach * 5.0, middle);
+        let all: Vec<&Passing> = stage.passing.values().collect();
+        assert_eq!(all.len(), 1, "shut, the islands have one line between them");
+        assert_eq!((all[0].rate, all[0].pressure), (500.0, 0.95));
+        assert!(!heated(&frame, 0.95, 0.94).is_empty() && heated(&frame, 0.2, 0.94).is_empty());
+        assert_eq!(
+            stage.pressure_points(),
+            ["west".to_string()],
+            "and the pressure is at the island that holds its far end"
+        );
+        stage.edges = Edges::Hidden;
+        let hidden = seen(&mut stage, middle + Vec3::new(0.0, 0.7, 0.7) * reach * 5.0, middle);
+        assert!(heated(&hidden, 0.95, 0.94).is_empty(), "with links hidden, nothing passes on the screen");
     }
 }

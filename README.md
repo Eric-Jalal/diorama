@@ -28,6 +28,12 @@ Cloud, under the name the provider's own records give it. `--legend aws` shows t
 ![A cluster by workload](docs/shots/21-workloads.png)
 ![Racks from near](docs/shots/22-racks.png)
 
+A link may say how much passes along it and how hard that presses on its far end. How much is
+how wide the line is and how close its pulses follow; how hard is its colour, calm to red, and
+a ring marks the thing the pressure gathers at.
+
+![Traffic and pressure in the estate](docs/shots/53-traffic.png)
+
 ## Run
 
 ```
@@ -58,6 +64,7 @@ named; it never uses whichever one happens to be current.
 | Esc | back out one level |
 | `/` | search |
 | `n` | next thing that is failing or unwell |
+| `p` | next place where pressure gathers, hardest first |
 | `e` | routes: all, selected, none |
 | `f`, `h` | frame the selection, home |
 
