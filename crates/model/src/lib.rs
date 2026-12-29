@@ -11,7 +11,9 @@ mod world;
 
 pub use delta::Delta;
 pub use entity::{Entity, Flow, Key, Relation, Status, Traffic};
-pub use fault::{ANNOUNCED, FAULT, FRAME, Fault, Frame, Ledger, Reader, announces, fault_kinds, faults, sign};
+pub use fault::{
+    FAULT, FRAME, Fault, Frame, Ledger, PHRASES, Reader, THROWN, announces, fault_kinds, faults, holds, sign,
+};
 pub use kind::{Arrange, Copies, FALLBACK, Fit, Kind, Line, Shape};
 pub use proof::{Check, Rung, Standing};
 pub use reach::{Reach, reach};

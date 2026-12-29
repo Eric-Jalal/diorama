@@ -1,0 +1,110 @@
+//! Stores of logs, asked for no more than matters. A lake of logs is too much to read: what
+//! is read of it here is counted where it lies, and of the lines only those that may
+//! announce a fault are brought over, and then, once for each fault that is new, the lines
+//! that follow one. How much there is in the lake decides what the store has to do, and not
+//! what comes over the wire.
+
+mod memory;
+mod narrow;
+
+pub use memory::Memory;
+pub use narrow::{Narrow, Round, Seen, Window};
+
+/// A moment, in nanoseconds since the beginning of 1970.
+pub type Nanos = i64;
+pub const MILLI: Nanos = 1_000_000;
+pub const SECOND: Nanos = 1_000_000_000;
+
+/// A stretch of time: from a moment on, up to another and not including it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Slice {
+    pub from: Nanos,
+    pub to: Nanos,
+}
+
+/// One entry as a store holds it: when it was printed, and what, wrapped as it came.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    pub at: Nanos,
+    pub text: String,
+}
+
+/// An entry that holds one of the words that announce a fault, with where it is from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Head {
+    /// The stream it was printed to, as the store tells streams apart: what one container
+    /// printed, in order. The store is asked by it for the lines that follow.
+    pub stream: String,
+    /// The key of the thing in the world that printed it.
+    pub key: String,
+    pub at: Nanos,
+    pub text: String,
+}
+
+/// The heads of a stretch of time: as many as were asked for at most, and whether there
+/// were more.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Heads {
+    pub heads: Vec<Head>,
+    pub more: bool,
+}
+
+/// What a store counted: for a thing and a step of time, how many entries hold one of the
+/// words; and whether that is all of them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Counted {
+    /// The key of the thing, the beginning of the step, and the count.
+    pub of: Vec<(String, Nanos, u64)>,
+    pub whole: bool,
+}
+
+/// How much a store may be asked for in one round.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Budget {
+    /// Heads brought over at most.
+    pub heads: usize,
+    /// How many times the lines after a head are read.
+    pub bodies: usize,
+    /// How many lines are read after one head.
+    pub lines: usize,
+}
+
+impl Default for Budget {
+    fn default() -> Budget {
+        Budget { heads: 1000, bodies: 24, lines: 300 }
+    }
+}
+
+/// What asking has cost: how often the store was asked, how many bytes it answered with, and
+/// how many bytes it says it looked through to answer, where it says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Spent {
+    pub asked: u64,
+    pub received: u64,
+    pub looked: u64,
+}
+
+/// A store of logs, as far as it is asked here. Three questions, each of which the store
+/// answers from what it has indexed or by looking through its own chunks: none brings the
+/// lake over.
+pub trait Lake {
+    /// What the store is called in a title.
+    fn name(&self) -> String;
+
+    /// How many entries of a stretch of time hold one of the words, by thing and by step,
+    /// the steps counted from 1970. A store that cannot count says so with `None`, and its
+    /// heads are counted instead.
+    fn count(&mut self, slice: Slice, step: Nanos) -> Result<Option<Counted>, String>;
+
+    /// The entries of a stretch of time that hold one of the words: the newest of them, or
+    /// the oldest, and no more than so many; and whether there were more.
+    fn heads(&mut self, slice: Slice, most: usize, newest: bool) -> Result<Heads, String>;
+
+    /// For each head, what its stream printed from the moment of the head on and before
+    /// another moment: every entry, in the order printed, and no more than so many.
+    fn bodies(&mut self, of: &[Head], most: usize, until: Nanos) -> Vec<Result<Vec<Entry>, String>>;
+
+    fn budget(&self) -> Budget;
+
+    fn spent(&self) -> Spent;
+}

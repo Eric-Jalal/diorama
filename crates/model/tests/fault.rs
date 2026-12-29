@@ -1,6 +1,4 @@
-use diorama_model::{
-    ANNOUNCED, Delta, FAULT, FRAME, Fault, Reader, Status, World, announces, fault_kinds, faults, sign,
-};
+use diorama_model::{Delta, FAULT, FRAME, Fault, Reader, Status, World, announces, fault_kinds, faults, holds, sign};
 
 const JAVA: &str = r#"12:00:01 INFO  c.s.cart.CartController - add item=991
 12:00:02 ERROR c.s.cart.CartController - request failed
@@ -198,7 +196,7 @@ fn the_line_that_announces_a_fault_holds_one_of_the_words_and_the_fault_is_read_
         let first = heads.iter().find(|&&at| faults(&from(log, at)) == whole);
         assert!(first.is_some(), "the fault is read from none of the lines that announce, in\n{log}");
         // Asked for those words alone, a store gives lines that are few beside the log.
-        let held = log.lines().filter(|line| ANNOUNCED.iter().any(|word| line.contains(word))).count();
+        let held = log.lines().filter(|line| holds(line)).count();
         assert!(held <= 3, "{held} lines of\n{log}");
     }
     assert!(announces("java.lang.IllegalStateException: no connection to the store"));
@@ -208,6 +206,33 @@ fn the_line_that_announces_a_fault_holds_one_of_the_words_and_the_fault_is_read_
     assert!(!announces("    raise ValueError(\"no such account\")"), "nor does a line of code");
     assert!(!announces("Caused by: java.sql.SQLTransientConnectionException: pool timed out"));
     assert!(!announces("12:00:01 ERROR request failed") && !announces("GET /healthz 200") && !announces(""));
+}
+
+#[test]
+fn a_name_announces_where_it_is_followed_as_a_thrown_name_is_printed() {
+    // Java prints the name of the class, then a colon and the message, or nothing more.
+    assert!(announces("java.lang.IllegalStateException: no connection to the store"));
+    assert!(announces("java.lang.StackOverflowError") && announces("java.lang.StackOverflowError  "));
+    assert!(announces("12:00:02 ERROR c.s.Cart - failed: java.io.IOException: closed"));
+    assert!(announces("Exception in thread \"main\" com.shop.Boom"), "nothing caught it, whatever its name");
+    // Node prints the name and the message, or the name and a code in brackets.
+    assert!(announces("Error: boom") && announces("Error"));
+    assert!(announces("AssertionError [ERR_ASSERTION]: the values are not equal"));
+    // The same word in a sentence, in a name of something else, or as a level, announces nothing.
+    for plain in [
+        "WARN retrying: Error talking to the cache, attempt 2",
+        "INFO no Exception was raised by the nightly check",
+        "loaded ErrorBoundary and ExceptionMapper",
+        "errors=0 ERROR_COUNT=0 onError registered",
+    ] {
+        assert!(!announces(plain) && !holds(plain), "{plain}");
+    }
+    // A store is asked of whole entries: a line among several, and a line wrapped in JSON.
+    assert!(holds("request failed\njava.lang.StackOverflowError\n\tat a.B.c(B.java:1)"));
+    assert!(holds(r#"{"msg":"request failed","err":{"stack":"Error\n    at f (/app/a.js:1:2)"}}"#));
+    assert!(holds(r#"{"log":"java.lang.StackOverflowError\n","stream":"stderr"}"#));
+    assert!(holds(r#"{"message":"failed","error.type":"java.io.IOException"}"#), "a name that ends a text");
+    assert!(!holds(r#"{"msg":"no Exception was raised","level":30}"#));
 }
 
 #[test]
