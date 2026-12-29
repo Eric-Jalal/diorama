@@ -1,5 +1,5 @@
 use diorama_feed::{Logs, Sieve};
-use diorama_model::{Delta, Event, FAULT, FRAME, Ledger, Reader, Source, SourceState, World, faults, port};
+use diorama_model::{Delta, Entity, Event, FAULT, FRAME, Ledger, Reader, Source, SourceState, World, faults, port};
 use std::io::Write;
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
@@ -55,6 +55,7 @@ fn a_ledger_keeps_only_so_many_different_faults_and_counts_the_rest() {
 fn a_sieve_tells_a_new_fault_whole_and_one_seen_again_as_its_count_alone() {
     let mut sieve = Sieve::default();
     let mut world = World::new();
+    world.apply_all(["pod/a", "pod/b"].map(|pod| Delta::Put(Entity::new(pod, "pod"))));
     for line in TRACE.lines().chain(["ok"]) {
         sieve.take("pod/a", line);
         sieve.take("pod/b", "GET /healthz 200");
@@ -99,6 +100,7 @@ fn a_file_of_logs_is_read_as_it_grows_and_a_half_written_line_waits() {
     assert_eq!(source.name(), path.file_name().unwrap().to_string_lossy());
     std::thread::spawn(move || source.run(port));
     let mut world = World::new();
+    world.apply_all(["pod/a", "pod/b"].map(|pod| Delta::Put(Entity::new(pod, "pod"))));
     let hear = |world: &mut World, wait: f32, until: &dyn Fn(&World) -> bool| {
         let end = Instant::now() + Duration::from_secs_f32(wait);
         while !until(world) && Instant::now() < end {

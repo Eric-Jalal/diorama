@@ -255,6 +255,13 @@ impl Hud {
             let what = if self.faults == 1 { "fault" } else { "faults" };
             parts.push((format!("   {} {what}", self.faults), ink(FAILED, 1.0)));
         }
+        // Faults read out of the logs of things that are not in the world have nowhere to
+        // stand: they are not drawn, and it is said that they are there.
+        let waiting = stage.world.waiting();
+        if waiting > 0 {
+            let what = if waiting == 1 { "fault" } else { "faults" };
+            parts.push((format!("   {waiting} {what} of what is not here"), ink(QUIET, 1.0)));
+        }
         if self.tally.2 > 0 {
             parts.push((format!("   {} unwell", self.tally.2), ink(UNWELL, 1.0)));
         }
