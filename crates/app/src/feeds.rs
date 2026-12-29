@@ -1,4 +1,4 @@
-use diorama_model::{Detail, Event, Key, Request, Source, SourceState, World, port};
+use diorama_model::{Detail, Event, Key, Request, Source, SourceState, Tally, World, port};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -6,12 +6,14 @@ pub struct Feeds {
     inbox: Receiver<Event>,
     asks: Vec<Sender<Request>>,
     pub states: Vec<(String, SourceState)>,
+    /// What each source that counts through time last said, by the source's name.
+    pub tallies: Vec<(String, Tally)>,
 }
 
 impl Feeds {
     pub fn start(sources: Vec<Box<dyn Source>>) -> Feeds {
         let (events, inbox) = channel();
-        let mut feeds = Feeds { inbox, asks: Vec::new(), states: Vec::new() };
+        let mut feeds = Feeds { inbox, asks: Vec::new(), states: Vec::new(), tallies: Vec::new() };
         for source in sources {
             let (port, ask) = port(events.clone());
             let name = source.name();
@@ -70,6 +72,10 @@ impl Feeds {
             }
             Event::Detail { key, detail } => details.push((key, detail)),
             Event::State { source, state } => self.note(&source, state),
+            Event::Tally { source, tally } => match self.tallies.iter_mut().find(|(name, _)| *name == source) {
+                Some(entry) => entry.1 = tally,
+                None => self.tallies.push((source, tally)),
+            },
         }
     }
 

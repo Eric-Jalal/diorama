@@ -1,5 +1,5 @@
 use diorama_model::{
-    Arrange, Delta, Detail, Entity, Event, Kind, Relation, Request, Shape, SourceState, Status, World,
+    Arrange, Delta, Detail, Entity, Event, Kind, Relation, Request, Shape, SourceState, Status, Tally, World,
 };
 
 fn line(text: &str) -> Delta {
@@ -50,12 +50,30 @@ fn every_message_survives_the_wire() {
         },
         Event::State { source: "sim".into(), state: SourceState::Live },
         Event::State { source: "kube".into(), state: SourceState::Failed { reason: "no route".into() } },
+        Event::Tally {
+            source: "logs".into(),
+            tally: Tally {
+                what: "lines that may announce a fault".into(),
+                from: 1_798_545_600_000,
+                step: 15_000,
+                steps: 3,
+                of: vec![("a".into(), vec![0, 4, 1])],
+                follows: true,
+                whole: true,
+                note: String::new(),
+            },
+        },
     ];
     for event in events {
         let text = serde_json::to_string(&event).unwrap();
         assert_eq!(serde_json::from_str::<Event>(&text).unwrap(), event, "{text}");
     }
-    for request in [Request::Detail { key: "a".into() }, Request::Open { key: "a".into() }] {
+    let asked = [
+        Request::Detail { key: "a".into() },
+        Request::Open { key: "a".into() },
+        Request::Window { from: 1_798_545_600_000, to: None },
+    ];
+    for request in asked {
         let text = serde_json::to_string(&request).unwrap();
         assert_eq!(serde_json::from_str::<Request>(&text).unwrap(), request);
     }

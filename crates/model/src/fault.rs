@@ -118,25 +118,44 @@ fn thrown(line: &str) -> (String, String) {
     (kind.to_string(), message.trim().to_string())
 }
 
-/// The words one of which a line holds when it announces a fault, as the reader reads them:
-/// the names Java and Node give what they throw, what Python prints over a traceback, and what
-/// Go prints of a panic. A store of logs is asked for the lines that hold one of these, and for
-/// no others. What is thrown under a name with neither of the first two in it is not found so.
-pub const ANNOUNCED: [&str; 4] = ["Exception", "Error", "Traceback (most recent call last):", "panic: "];
+/// What Java and Node name what they throw ends in one of these, by convention; and both
+/// print the name followed by a colon and the message, by a code in brackets, or by nothing.
+/// A store of logs is asked for the lines that hold such a name so followed, or one of the
+/// phrases, and for no others. What is thrown under a name that ends otherwise is not found
+/// so; neither is a name printed in some other way.
+pub const THROWN: [&str; 2] = ["Exception", "Error"];
+
+/// What announces a fault wherever it stands in a line: how Java begins the line of an
+/// exception nothing caught, what Python prints over every traceback, what Go prints of a
+/// panic.
+pub const PHRASES: [&str; 3] = ["Exception in thread", "Traceback (most recent call last):", "panic: "];
 
 /// What a line begins with when it goes on with a fault that was announced before it: what
 /// the fault was caused by, or, where the cause is printed first, what it was wrapped by.
 const CONTINUES: [&str; 2] = ["Caused by: ", "Wrapped by: "];
 
-/// Whether a line may announce a fault: it holds one of the words, stands at the margin, and
-/// is not the cause of a fault announced before it. A line set in from the margin is a call
-/// or a line of code within a fault, whatever it holds.
+/// Whether text holds what announces a fault, anywhere in it: one of the phrases, or a name
+/// that ends as what is thrown is named and is followed as such a name is when it is
+/// printed. The text may be a line, an entry of several, or a line wrapped in JSON, where the
+/// end of a line is written as a backslash and a letter and the end of a text as a quote: it
+/// is what a store that knows nothing of lines can be asked for.
+pub fn holds(text: &str) -> bool {
+    let named = |name: &&str| {
+        text.match_indices(*name).any(|(at, _)| {
+            let after = &text[at + name.len()..];
+            let ends = || after.lines().next().is_none_or(|rest| rest.trim().is_empty());
+            [":", " [", "\\n", "\\r", "\""].iter().any(|next| after.starts_with(next)) || ends()
+        })
+    };
+    PHRASES.iter().any(|phrase| text.contains(phrase)) || THROWN.iter().any(named)
+}
+
+/// Whether a line may announce a fault: it holds what announces one, stands at the margin,
+/// and is not the cause of a fault announced before it. A line set in from the margin is a
+/// call or a line of code within a fault, whatever it holds.
 pub fn announces(line: &str) -> bool {
     let first = line.as_bytes().first().copied().unwrap_or(b' ');
-    first != b' '
-        && first != b'\t'
-        && !CONTINUES.iter().any(|word| line.starts_with(word))
-        && ANNOUNCED.iter().any(|word| line.contains(word))
+    first != b' ' && first != b'\t' && !CONTINUES.iter().any(|word| line.starts_with(word)) && holds(line)
 }
 
 /// A number that is the same for lines that say the same of different moments and different

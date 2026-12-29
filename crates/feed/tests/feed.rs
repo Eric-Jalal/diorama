@@ -163,10 +163,15 @@ fn the_lines_the_documents_show_are_lines_the_engine_reads() {
         world.apply(delta);
     }
     let asks: Vec<&str> = guide.lines().filter_map(|line| line.strip_prefix("in   ")).collect();
-    assert_eq!(asks.len(), 2);
+    assert_eq!(asks.len(), 3, "a detail, an opening, and another stretch of time");
     for ask in asks {
         serde_json::from_str::<Request>(ask).unwrap_or_else(|error| panic!("{ask}: {error}"));
     }
+    // An event that is shown on one line is one the engine reads: the count through time is.
+    let told: Vec<&str> =
+        guide.lines().filter_map(|line| line.strip_prefix("out  ")).filter(|line| line.ends_with("}}")).collect();
+    assert_eq!(told.len(), 1);
+    assert!(matches!(read(told[0]), Line::Event(diorama_model::Event::Tally { .. })), "not a tally: {}", told[0]);
 
     let traffic = std::fs::read_to_string(root.join("docs/graphics/traffic.md")).unwrap();
     let flows: Vec<&str> = traffic.lines().filter(|line| line.starts_with(r#"{"op":"#)).collect();
@@ -248,7 +253,7 @@ fn a_fixed_world_is_said_once_and_the_estate_is_such_a_world() {
         match heard.recv_timeout(std::time::Duration::from_secs(5)).unwrap() {
             Event::Deltas { deltas } => drop(world.apply_all(deltas)),
             Event::State { state, .. } => live = state == SourceState::Live,
-            Event::Detail { .. } => {}
+            Event::Detail { .. } | Event::Tally { .. } => {}
         }
     }
     assert_eq!(world.kind("vpc").shape, diorama_model::Shape::Dome, "a network is ground under a shell");

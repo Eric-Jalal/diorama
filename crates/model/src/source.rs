@@ -1,12 +1,22 @@
-use crate::{Delta, Key};
+use crate::{Delta, Key, Tally};
 use serde::{Deserialize, Serialize};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "ask", rename_all = "lowercase")]
 pub enum Request {
-    Detail { key: Key },
-    Open { key: Key },
+    Detail {
+        key: Key,
+    },
+    Open {
+        key: Key,
+    },
+    /// Show another stretch of time: from a moment to another, in milliseconds since 1970,
+    /// or with no end on to now, moving with it. Sources that know nothing of time ignore it.
+    Window {
+        from: i64,
+        to: Option<i64>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -49,9 +59,22 @@ pub enum SourceState {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "lowercase")]
 pub enum Event {
-    Deltas { deltas: Vec<Delta> },
-    Detail { key: Key, detail: Detail },
-    State { source: String, state: SourceState },
+    Deltas {
+        deltas: Vec<Delta>,
+    },
+    Detail {
+        key: Key,
+        detail: Detail,
+    },
+    State {
+        source: String,
+        state: SourceState,
+    },
+    /// How much there was of something through a stretch of time, as the source counts it.
+    Tally {
+        source: String,
+        tally: Tally,
+    },
 }
 
 pub struct Port {
@@ -70,6 +93,10 @@ impl Port {
 
     pub fn detail(&self, key: &str, detail: Detail) -> bool {
         self.events.send(Event::Detail { key: key.into(), detail }).is_ok()
+    }
+
+    pub fn tally(&self, source: &str, tally: Tally) -> bool {
+        self.events.send(Event::Tally { source: source.into(), tally }).is_ok()
     }
 }
 
