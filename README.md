@@ -44,6 +44,12 @@ has a ring of dots; choosing any thing shows the way in to it.
 
 ![The way in to a database, three steps, drawn and listed](docs/shots/62-way-in-chosen.png)
 
+One world can be laid out in more than one way. The city is dense and puts every thing inside
+what it belongs to. The country is wide: only a network encloses, a cluster is one sphere, a
+namespace is open ground, and a connection between networks is a wall with a gate.
+
+![The country: a cluster as one sphere, its workloads standing apart](docs/shots/68-country-cluster.png)
+
 Of all the ways in to a thing, what they all pass guards it: one control there cuts them all.
 
 ![A database chosen: its two guards listed, one of them ringed](docs/shots/66-guards.png)
@@ -82,6 +88,7 @@ named; it never uses whichever one happens to be current.
 | `p` | next place where pressure gathers, hardest first |
 | `s` | next single point of failure, the one with the most to lose first |
 | `x` | next way in: a thing one step from outside, what keeps something worth taking first |
+| `v` | the next view: city (dense, by what belongs to what), country (wide, only networks enclose) |
 | `e` | routes: all, selected, none |
 | `f`, `h` | frame the selection, home |
 

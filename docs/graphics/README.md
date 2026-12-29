@@ -20,6 +20,7 @@ the commit they were written against.
 | Single points of failure: what fails alone, how it is found, and what would be lost with it | [single-points.md](single-points.md) |
 | What can be reached from outside: steps, ways in, and the way to a chosen thing | [reach.md](reach.md) |
 | The card of a chosen thing: parts that fold, lists that unfold | [card.md](card.md) |
+| Views: the city (dense, by what belongs to what) and the country (wide, only networks enclose) | [views.md](views.md) |
 | What each provider's things are for: the catalogue of Kubernetes, Argo CD, AWS and Google Cloud | [resources.md](resources.md) |
 
 ## Change log
@@ -82,3 +83,6 @@ the commit they were written against.
 - 2026-12-29: D113 to D115 added to [reach.md](reach.md): what stands on every way in to a thing
   guards it; the guards of a chosen thing are ringed and listed. Marked in place: the limit
   that said this was not worked out.
+- 2026-12-29: [views.md](views.md) written (decisions D116 to D121): one world, two layouts. The
+  layout there was is the city; the country is wide, only a network encloses in it, and a
+  connection between networks is a wall with a gate.
