@@ -209,11 +209,12 @@ impl Hud {
         pad: f32,
         step: f32,
     ) -> [f32; 4] {
-        if self.tally.0 != stage.world.revision() || stage.world.revision() == 0 {
+        // What is counted here changes only with the shape of the world: a status, a thing, a link.
+        if self.tally.0 != stage.world.shape() || stage.world.shape() == 0 {
             // A fault and its calls are counted as faults, not among the things that fail.
             let thing = |entity: &&diorama_model::Entity| entity.kind != FAULT && entity.kind != FRAME;
             let count = |status| stage.world.entities().filter(thing).filter(|entity| entity.status == status).count();
-            self.tally = (stage.world.revision(), count(Status::Error), count(Status::Warn), stage.stray());
+            self.tally = (stage.world.shape(), count(Status::Error), count(Status::Warn), stage.stray());
             self.faults = stage.world.entities().filter(|entity| entity.kind == FAULT).count();
         }
         let told = |state: &SourceState| match state {

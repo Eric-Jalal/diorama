@@ -76,6 +76,7 @@ cargo run -p diorama -- --kube CONTEXT                # a real cluster, read-onl
 cargo run -p diorama -- --plain --by node             # set out by node: a node is a rack of its pods
 cargo run -p diorama -- --file my-estate.jsonl --kube CONTEXT --inside net/dev/apps
 cargo run -p diorama -- --feed "python3 examples/docker/feed.py"
+cargo run -p diorama -- --kube CONTEXT --logs all.log            # log lines, each "key<TAB>line": faults are counted and shown
 cargo run -p diorama -- --file examples/shapes/roles.jsonl   # every shape for what a thing does
 cargo run -p diorama -- --legend aws                         # every kind of thing AWS has, as it is drawn
 cargo run -p diorama -- --file examples/aws/estate.jsonl     # a made-up AWS account; examples/gcp for Google Cloud

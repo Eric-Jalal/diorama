@@ -92,6 +92,7 @@ impl Item {
 #[derive(Default)]
 pub struct Layout {
     revision: u64,
+    shape: u64,
     view: View,
     items: Vec<Item>,
     index: HashMap<Key, usize>,
@@ -134,7 +135,7 @@ impl Layout {
 
     /// Lays a world out in a view.
     pub fn build_as(world: &World, view: View) -> Layout {
-        let mut layout = Layout { revision: world.revision(), view, ..Default::default() };
+        let mut layout = Layout { revision: world.revision(), shape: world.shape(), view, ..Default::default() };
         let mut roots: Vec<&Entity> = world.roots().collect();
         sort(world, &mut roots);
         layout.roots = roots.iter().map(|root| layout.measure(world, root, None, 0)).collect();
@@ -177,6 +178,22 @@ impl Layout {
 
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// The shape of the world it was laid out for.
+    pub fn shape(&self) -> u64 {
+        self.shape
+    }
+
+    /// Brings the numbers of some things up to date where they stand: nothing is set out again.
+    /// For a world whose shape is the one this was laid out for.
+    pub fn refresh(&mut self, world: &World, touched: impl IntoIterator<Item = Key>) {
+        for key in touched {
+            if let (Some(&index), Some(entity)) = (self.index.get(&key), world.get(&key)) {
+                self.items[index].load = entity.load;
+            }
+        }
+        self.revision = world.revision();
     }
 
     /// The view it was laid out in.

@@ -10,7 +10,7 @@ mod vision;
 mod window;
 
 use diorama_catalog::{Legend, Provider};
-use diorama_feed::{Fixed, Lines, Pipe};
+use diorama_feed::{Fixed, Lines, Logs, Pipe};
 use diorama_kube::{By, Cluster, Options, Sim};
 use diorama_layout::View;
 use diorama_model::{Delta, Source, World};
@@ -55,6 +55,10 @@ diorama: a cluster mapped into space
   --file FILE.jsonl            a world written down as lines of JSON; read again whenever the file changes
   --feed COMMAND               a program that writes such lines as its world changes, and may be asked for details
                                both may be given more than once, and beside --kube
+  --logs FILE                  log lines, each beginning with the key of the thing that printed it and a
+                               tab; read once through as the file grows, faults counted and shown
+  --log KEY=FILE               log lines that are all one thing's
+                               both may be given more than once, beside any other source
 
   --dump SECONDS               print the world as lines of JSON after watching this long, and stop
 
@@ -82,6 +86,9 @@ struct Plan {
     clusters: Vec<String>,
     files: Vec<PathBuf>,
     feeds: Vec<String>,
+    /// Files of log lines, each with the thing all its lines are of, or with none where each
+    /// line names its thing.
+    logs: Vec<(Option<String>, PathBuf)>,
     kubeconfig: Option<PathBuf>,
     namespace: Option<String>,
     inside: Option<String>,
@@ -94,7 +101,20 @@ struct Plan {
 }
 
 impl Plan {
+    /// The sources that describe a world, and with them the logs that are read into it.
     fn sources(&self) -> Vec<Box<dyn Source>> {
+        let mut sources = self.described();
+        let logs = |(thing, path): &(Option<String>, PathBuf)| -> Box<dyn Source> {
+            match thing {
+                Some(thing) => Box::new(Logs::of(thing, path)),
+                None => Box::new(Logs::keyed(path)),
+            }
+        };
+        sources.extend(self.logs.iter().map(logs));
+        sources
+    }
+
+    fn described(&self) -> Vec<Box<dyn Source>> {
         if let Some(provider) = self.legend {
             return vec![Box::new(Legend(provider))];
         }
@@ -167,6 +187,7 @@ fn plan(mut words: impl Iterator<Item = String>) -> Result<Option<Plan>, String>
         clusters: Vec::new(),
         files: Vec::new(),
         feeds: Vec::new(),
+        logs: Vec::new(),
         kubeconfig: None,
         namespace: None,
         inside: None,
@@ -187,6 +208,12 @@ fn plan(mut words: impl Iterator<Item = String>) -> Result<Option<Plan>, String>
             "--kube" => plan.clusters.push(number(&word, words.next())?),
             "--file" => plan.files.push(number::<String>(&word, words.next())?.into()),
             "--feed" => plan.feeds.push(number(&word, words.next())?),
+            "--logs" => plan.logs.push((None, number::<String>(&word, words.next())?.into())),
+            "--log" => {
+                let named: String = number(&word, words.next())?;
+                let (thing, path) = named.split_once('=').ok_or("--log is KEY=FILE")?;
+                plan.logs.push((Some(thing.to_string()), path.into()));
+            }
             "--kubeconfig" => plan.kubeconfig = Some(number::<String>(&word, words.next())?.into()),
             "--namespace" => plan.namespace = Some(number(&word, words.next())?),
             "--inside" => plan.inside = Some(number(&word, words.next())?),
@@ -342,5 +369,16 @@ mod tests {
         let country = plan(words("--view country --shot /tmp/x.png")).unwrap().unwrap();
         assert_eq!((country.view, country.shot.unwrap().view), (View::Country, View::Country));
         assert!(plan(words("--view town")).is_err_and(|error| error.contains("city or country")));
+    }
+
+    #[test]
+    fn logs_are_named_with_or_without_the_thing_they_are_of() {
+        let plan =
+            plan(words("--plain --logs /tmp/all.log --log k8s/demo/pod/shop/api-1=/tmp/api.log")).unwrap().unwrap();
+        assert_eq!(plan.logs.len(), 2);
+        assert_eq!(plan.logs[0], (None, PathBuf::from("/tmp/all.log")));
+        assert_eq!(plan.logs[1], (Some("k8s/demo/pod/shop/api-1".to_string()), PathBuf::from("/tmp/api.log")));
+        assert_eq!(plan.sources().len(), 3, "the simulated cluster, and each file of logs beside it");
+        assert!(super::plan(words("--log /tmp/api.log")).is_err_and(|error| error.contains("KEY=FILE")));
     }
 }

@@ -26,6 +26,7 @@ It breaks down into these, each with where it stands.
 | Q9 | Does one layout answer every question? | since 2026-12-29: no, and there are two: the city for what runs where, the country for what is fenced in by what; no trial with people | [views](../graphics/views.md) |
 | Q10 | Can one get from a thing on the map to the line of code that broke in it? | since 2026-12-29: yes on the simulated cluster, from what the program printed, with no agent in it; logs of a real cluster are not read yet | [faults](../graphics/faults.md) |
 | Q11 | Is a link on the map true? | since 2026-12-29: a link is checked on five rungs by reading only (configuration, services, endpoints, logs); on the simulated cluster; a real cluster and the repository are not read yet, policies never | [proof](../graphics/proof.md) |
+| Q12 | Does a frame cost more when more is logged? | since 2026-12-29: no, measured on one machine: 1.9 GB of logs read at about 0.9 GB a second while the frame time stays where it was; nothing is pushed down to a log store and nothing is kept by time | [volume](volume.md) |
 
 ## How a study is done
 
@@ -77,3 +78,4 @@ Three ways of testing are in use, and one is missing:
 - 2026-12-29: [../graphics/views.md](../graphics/views.md), Q9.
 - 2026-12-29: [../graphics/faults.md](../graphics/faults.md), Q10.
 - 2026-12-29: [../graphics/proof.md](../graphics/proof.md), Q11.
+- 2026-12-29: [volume.md](volume.md), Q12.

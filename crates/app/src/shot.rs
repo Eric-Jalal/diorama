@@ -106,6 +106,9 @@ pub fn shoot(sources: Vec<Box<dyn Source>>, shot: &Shot) -> Result<(), String> {
         let [wide, tall] = shot.size;
         let solids = app.stage.solids();
         println!("{wide}x{tall}, {solids} solids: {each:.2} ms a frame, {:.0} frames a second", 1000.0 / each);
+        let (things, laid) = (app.stage.world.len(), app.stage.laid());
+        let faults = app.stage.world.entities().filter(|thing| thing.kind == diorama_model::FAULT).count();
+        println!("{things} things, {faults} faults, laid out {laid} times, revision {}", app.stage.world.revision());
     }
     draw(&mut renderer, &app);
     match &shot.path {

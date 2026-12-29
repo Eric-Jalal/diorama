@@ -103,6 +103,8 @@ pub struct Stage {
     reach: Reach,
     /// The view the world is to be laid out in.
     view: View,
+    /// How many times the world was laid out.
+    laid: u64,
 }
 
 /// What passes along one drawn line: the links it stands for have their rates added and the
@@ -218,7 +220,13 @@ impl Stage {
             singles: Vec::new(),
             reach: Reach::default(),
             view: View::default(),
+            laid: 0,
         }
+    }
+
+    /// How many times the world was laid out: once for each shape it took, and not for a number.
+    pub fn laid(&self) -> u64 {
+        self.laid
     }
 
     /// The view the world is laid out in, or is about to be.
@@ -242,9 +250,17 @@ impl Stage {
 
     pub fn update(&mut self, dt: f32, eye: Vec3) {
         self.stale += dt;
-        let behind = self.layout.revision() != self.world.revision() || self.layout.view() != self.view;
+        // The world is laid out again only when its shape changed. A number that changed (a
+        // load, a count) moves nothing: it is brought up to date where it stands.
+        let behind = self.layout.shape() != self.world.shape() || self.layout.view() != self.view;
+        if !behind && self.layout.revision() != self.world.revision() {
+            let touched = self.world.touched();
+            self.layout.refresh(&self.world, touched);
+        }
         if behind && self.stale > 0.08 {
             self.layout = Layout::build_as(&self.world, self.view);
+            self.world.touched();
+            self.laid += 1;
             self.singles = single_points(&self.world);
             self.reach = reach(&self.world);
             self.stale = 0.0;
@@ -1943,5 +1959,33 @@ mod tests {
         assert!(cross, "and it stands at the end the link does not arrive at");
         stage.edges = Edges::Hidden;
         assert_eq!(severed(&seen(&mut stage, eye, middle)), 0, "with links hidden a broken one is hidden too");
+    }
+
+    #[test]
+    fn a_number_that_changes_is_shown_and_the_world_is_not_laid_out_again() {
+        let mut stage = Stage::new();
+        stage.world.apply(Delta::Kind(Kind::new("host").size(1.2, 1.0, 1.2)));
+        for at in 0..40 {
+            stage.world.apply(Delta::Put(Entity::new(format!("h{at:02}"), "host").load(0.1)));
+        }
+        let eye = Vec3::new(0.0, 60.0, 60.0);
+        stage.update(1.0, eye);
+        let (laid, stood) = (stage.laid(), stage.place("h07").unwrap().0);
+        assert_eq!(laid, 1);
+        // A thousand changes of a load and of a count, with time passing between them.
+        for round in 0..1000 {
+            let thing = Entity::new(format!("h{:02}", round % 40), "host").load(round as f32 / 1000.0);
+            stage.world.apply(Delta::Put(thing.attr("times", round.to_string())));
+            stage.update(0.1, eye);
+        }
+        assert_eq!(stage.laid(), laid, "a thousand numbers changed and nothing was laid out again");
+        assert_eq!(stage.place("h07").unwrap().0, stood, "nothing moved");
+        let shown = stage.layout.get("h39").unwrap().load;
+        assert_eq!(shown, Some(0.999), "and what is drawn of the number is the number");
+        assert_eq!(stage.world.revision(), stage.layout.revision(), "the map is as new as the world");
+        // A status is not a number: it is how a thing stands.
+        stage.world.apply(Delta::Put(Entity::new("h07", "host").status(Status::Error)));
+        stage.update(0.1, eye);
+        assert_eq!(stage.laid(), laid + 1, "a change of status lays the world out again");
     }
 }
