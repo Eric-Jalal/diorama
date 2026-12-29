@@ -39,6 +39,11 @@ ring of dashes. Choosing it shows what would be lost with it.
 
 ![A single point chosen: what would be lost is ringed and listed](docs/shots/60-single-point-chosen.png)
 
+What can be reached from outside is worked out in steps. A thing one step away is a way in and
+has a ring of dots; choosing any thing shows the way in to it.
+
+![The way in to a database, three steps, drawn and listed](docs/shots/62-way-in-chosen.png)
+
 ## Run
 
 ```
@@ -71,6 +76,7 @@ named; it never uses whichever one happens to be current.
 | `n` | next thing that is failing or unwell |
 | `p` | next place where pressure gathers, hardest first |
 | `s` | next single point of failure, the one with the most to lose first |
+| `x` | next way in: a thing one step from outside, what keeps something worth taking first |
 | `e` | routes: all, selected, none |
 | `f`, `h` | frame the selection, home |
 

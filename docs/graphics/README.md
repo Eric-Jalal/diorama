@@ -18,6 +18,7 @@ the commit they were written against.
 | Tokens: how the shapes for what things do are drawn now, and what was looked at first | [tokens.md](tokens.md) |
 | Traffic and pressure: what passes along a link, how hard it presses, and where the pressure gathers | [traffic.md](traffic.md) |
 | Single points of failure: what fails alone, how it is found, and what would be lost with it | [single-points.md](single-points.md) |
+| What can be reached from outside: steps, ways in, and the way to a chosen thing | [reach.md](reach.md) |
 | What each provider's things are for: the catalogue of Kubernetes, Argo CD, AWS and Google Cloud | [resources.md](resources.md) |
 
 ## Change log
@@ -68,3 +69,5 @@ the commit they were written against.
   colour of structure is turquoise, and colours that carry meaning are held to a distance by a
   test. Marked in place: the magenta in [single-points.md](single-points.md) and
   [networks.md](networks.md).
+- 2026-12-29: [reach.md](reach.md) written (decisions D100 to D104): what can be reached from
+  outside is worked out in steps, ways in are marked, and the way to a chosen thing is shown.
