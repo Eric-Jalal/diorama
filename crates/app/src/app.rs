@@ -274,6 +274,9 @@ impl App {
                 let keys: Vec<Key> = self.stage.singles().iter().map(|single| single.key.clone()).collect();
                 self.walk(&keys);
             }
+            Press::Letter('[') => self.stretch(-1),
+            Press::Letter(']') => self.stretch(1),
+            Press::Letter('\\') => self.stretch(0),
             Press::Letter('+' | '=') => self.camera.zoom(0.8, None),
             Press::Letter('-') => self.camera.zoom(1.25, None),
             Press::Enter => {
@@ -282,6 +285,18 @@ impl App {
                 }
             }
             Press::Letter(_) | Press::Erase => {}
+        }
+    }
+
+    /// Asks the sources that know of time for another stretch of it: half a stretch back, half
+    /// a stretch on, or the one that ends now and moves on with it.
+    fn stretch(&mut self, way: i8) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis() as i64);
+        if let Some((_, tally)) = self.feeds.tallies.first() {
+            let (from, to) = crate::hud::moved(tally, way, now);
+            self.feeds.ask(Request::Window { from, to });
         }
     }
 
@@ -753,5 +768,82 @@ mod tests {
         assert_eq!(lost, ["coredns", "grafana", "ingress-nginx", "ops", "prometheus"], "what would be lost");
         assert_eq!(app.stage.ways_in().len(), 3, "ways in");
         assert_eq!(app.stage.world.broken().count(), 0, "at rest no link is broken");
+    }
+
+    /// A source that knows of time: it tells a count through a quarter of an hour, and passes
+    /// on what it is asked.
+    struct Timed(std::sync::mpsc::Sender<Request>, diorama_model::Tally);
+
+    impl Source for Timed {
+        fn name(&self) -> String {
+            "logs".into()
+        }
+
+        fn run(self: Box<Self>, port: diorama_model::Port) {
+            let told = port.state("logs", diorama_model::SourceState::Live) && port.tally("logs", self.1.clone());
+            for request in port.requests.iter().take_while(|_| told) {
+                if self.0.send(request).is_err() {
+                    return;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_keys_of_time_ask_the_sources_for_another_stretch_and_the_strip_is_a_panel() {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+        let (from, to) = (now - 3_600_000, now - 2_700_000);
+        let tally = diorama_model::Tally {
+            what: "lines that may announce a fault".into(),
+            from,
+            step: 10_000,
+            steps: 90,
+            of: vec![("k8s/demo/elsewhere".into(), vec![3; 90])],
+            stretch: (from, to),
+            ..Default::default()
+        };
+        let (asked, heard) = std::sync::mpsc::channel();
+        let sim = Sim::new("demo", 6, 7).every(Duration::from_secs(3600));
+        let sources: Vec<Box<dyn Source>> = vec![Box::new(sim), Box::new(Timed(asked, tally))];
+        let mut app = App::new(Atlas::build(26.0).font, Field::build().script, sources);
+        (app.screen, app.scale) = ([1600.0, 1000.0], 2.0);
+        assert!(app.feeds.wait(&mut app.stage.world, Duration::from_secs(10)));
+        // Before a source has told of time, the keys ask for nothing.
+        let mut told = false;
+        for _ in 0..200 {
+            if !app.feeds.tallies.is_empty() {
+                told = true;
+                break;
+            }
+            if app.feeds.tallies.is_empty() {
+                app.press(Press::Letter('['));
+            }
+            run(&mut app, 1);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(told, "the count through time came");
+        run(&mut app, 2);
+        let windows = |heard: &std::sync::mpsc::Receiver<Request>| -> Vec<(i64, Option<i64>)> {
+            std::thread::sleep(Duration::from_millis(50));
+            let asked = heard.try_iter().filter_map(|request| match request {
+                Request::Window { from, to } => Some((from, to)),
+                _ => None,
+            });
+            asked.collect()
+        };
+        assert_eq!(windows(&heard), [], "nothing was asked while there was no time to move through");
+        // The strip lies over the foot of the screen and is a panel: the pointer on it is not
+        // on the stage.
+        assert!(app.hud.covers([60.0, 880.0]) && !app.hud.covers([800.0, 500.0]));
+        // Half a stretch back, half a stretch on, and to now.
+        app.press(Press::Letter('['));
+        assert_eq!(windows(&heard), [(from - 450_000, Some(to - 450_000))]);
+        app.press(Press::Letter(']'));
+        assert_eq!(windows(&heard), [(from + 450_000, Some(to + 450_000))]);
+        app.press(Press::Letter('\\'));
+        let ended_now = windows(&heard);
+        assert_eq!(ended_now.len(), 1);
+        let (began, ends) = ended_now[0];
+        assert!(ends.is_none() && (now - 900_000 - began).abs() < 5000, "a quarter of an hour that ends now: {began}");
     }
 }

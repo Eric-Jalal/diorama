@@ -183,7 +183,7 @@ fn a_window_that_follows_now_reads_on_and_lets_go_of_what_is_behind_it() {
     assert_eq!(tally.to() - tally.from, 300_000, "the five minutes, in steps of five seconds");
     let of_pod = &tally.of.iter().find(|(key, _)| key == "pod/cart").unwrap().1;
     assert_eq!(of_pod.iter().sum::<u32>(), 2, "the store counted the line that announces and the cause");
-    let of_fault = &tally.of.iter().find(|(key, _)| key == "pod/cart/fault-lake-0").unwrap().1;
+    let of_fault = &tally.found.iter().find(|(key, _)| key == "pod/cart/fault-lake-0").unwrap().1;
     assert_eq!(of_fault.iter().sum::<u32>(), 1, "the fault was seen once");
     // The same fault again, later: it is read on from where the last round ended.
     for (line, text) in JAVA.lines().chain(["INFO carried on"]).enumerate() {
@@ -205,7 +205,8 @@ fn a_window_that_follows_now_reads_on_and_lets_go_of_what_is_behind_it() {
     assert!(last.deltas.iter().any(|delta| matches!(delta, Delta::Remove { key } if key == "pod/cart/fault-lake-0")));
     world.apply_all(last.deltas);
     assert!(world.get("pod/cart/fault-lake-0").is_none() && narrow.faults("pod/cart").is_empty());
-    assert!(last.tally.unwrap().of.is_empty(), "and nothing is counted in the window any more");
+    let last = last.tally.unwrap();
+    assert!(last.of.is_empty() && last.found.is_empty(), "and nothing is counted in the window any more");
     assert_eq!(narrow.seen().faults, 0);
 }
 
@@ -267,8 +268,10 @@ fn a_store_that_cannot_count_has_its_heads_counted() {
     let mut narrow = Narrow::new(lake, Window::Between(START, START + 60 * SECOND)).lagging(0);
     let round = narrow.round(START + 120 * SECOND).unwrap();
     let tally = round.tally.unwrap();
-    assert_eq!(tally.all().iter().sum::<u64>(), 3, "two heads of the pod, and the fault once");
-    assert!(tally.whole && tally.note.starts_with("2 in the store"), "{}", tally.note);
+    assert_eq!(tally.all().iter().sum::<u64>(), 2, "the two heads of the pod");
+    assert_eq!(tally.found.iter().flat_map(|(_, seen)| seen).sum::<u32>(), 1, "and the fault that was found, once");
+    assert_eq!(tally.stretch, (START / MILLI, (START + 60 * SECOND) / MILLI));
+    assert!(tally.whole && tally.note == "2 in the store, 1 fault", "{}", tally.note);
     assert_eq!(narrow.lake().counts, 0);
 }
 

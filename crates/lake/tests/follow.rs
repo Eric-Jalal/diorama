@@ -74,9 +74,10 @@ fn a_lake_is_a_source_that_tells_faults_and_counts_and_shows_another_stretch_whe
     assert!(hear(&heard_second, &mut world, &mut None, &mut Vec::new(), &both));
     assert!(world.get("pod/cart/fault-memory-0").is_some(), "the first lake's fault stands beside it");
     let told = tally.clone().unwrap();
-    // An hour that ends ten seconds ago touches sixty-one minutes: the pod's line and the
-    // fault once, in the same one.
-    assert!(told.follows && (told.step, told.steps) == (60_000, 61) && told.all().iter().sum::<u64>() == 2, "{told:?}");
+    // An hour that ends ten seconds ago touches sixty-one minutes.
+    assert!(told.follows && (told.step, told.steps) == (60_000, 61), "{told:?}");
+    assert_eq!((told.all().iter().sum::<u64>(), told.found.len()), (1, 1), "the pod's line, and the fault found in it");
+    assert_eq!(told.stretch.1 - told.stretch.0, 3_600_000, "the hour itself, whatever steps cover it");
     // Asked for the hour around the earlier one: the later fault is taken back at once.
     ask.send(Request::Window { from: (START - hour / 2) / MILLI, to: Some((START + hour / 2) / MILLI) }).unwrap();
     let shown = |world: &World, tally: &Option<Tally>| {

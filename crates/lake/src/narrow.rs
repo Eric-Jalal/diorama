@@ -1152,10 +1152,11 @@ impl<L: Lake> Narrow<L> {
             counted += seen.values().sum::<u64>();
             of.push((key.clone(), dense(&mut seen.iter().map(|(step, count)| (*step, *count)))));
         }
+        let mut found: Vec<(String, Vec<u32>)> = Vec::new();
         for (key, thing) in &self.things {
             for (slot, kept) in thing.kept.iter().enumerate().filter(|(_, kept)| kept.live) {
                 let seen = &mut kept.seen.iter().map(|(step, count)| (*step, u64::from(*count)));
-                of.push((format!("{key}/{}{slot}", self.prefix), dense(seen)));
+                found.push((format!("{key}/{}{slot}", self.prefix), dense(seen)));
             }
         }
         self.seen.counted = counted;
@@ -1186,6 +1187,8 @@ impl<L: Lake> Narrow<L> {
             step: self.step / MILLI,
             steps: steps as u32,
             of,
+            found,
+            stretch: (bounds.from / MILLI, bounds.to / MILLI),
             follows: self.window.follows(),
             whole,
             note,

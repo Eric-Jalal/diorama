@@ -18,6 +18,15 @@ pub struct Tally {
     pub steps: u32,
     /// For each thing, its count in each step.
     pub of: Vec<(Key, Vec<u32>)>,
+    /// What was made of what was counted: for each thing that was found in it, as a fault is
+    /// found among lines, how many times it was found in each step. These are counts of
+    /// another kind and are not added to the others.
+    #[serde(default)]
+    pub found: Vec<(Key, Vec<u32>)>,
+    /// The stretch itself, from a moment to another. The steps cover it: the first may begin
+    /// before it and the last end after it.
+    #[serde(default)]
+    pub stretch: (i64, i64),
     /// Whether the stretch ends now and moves on with time.
     #[serde(default)]
     pub follows: bool,

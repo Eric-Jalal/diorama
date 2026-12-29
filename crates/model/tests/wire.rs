@@ -58,6 +58,8 @@ fn every_message_survives_the_wire() {
                 step: 15_000,
                 steps: 3,
                 of: vec![("a".into(), vec![0, 4, 1])],
+                found: vec![("a/fault-0".into(), vec![0, 1, 0])],
+                stretch: (1_798_545_605_000, 1_798_545_640_000),
                 follows: true,
                 whole: true,
                 note: String::new(),
