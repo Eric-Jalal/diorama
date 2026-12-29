@@ -2,7 +2,7 @@ use diorama_kube::{
     By, CONTAINER, DAEMONSET, DEPLOYMENT, INGRESS, INIT, Keys, MACHINES, NAMESPACE, NODE, PENDING, POD, RUNS, SERVICE,
     SIDECAR, STATEFULSET, Sim, WORKLOADS, kinds,
 };
-use diorama_model::{Delta, Event, Request, Section, Source, SourceState, Status, World, port};
+use diorama_model::{Delta, Event, FAULT, FRAME, Request, Section, Source, SourceState, Status, World, port};
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
@@ -24,9 +24,30 @@ fn sound(world: &World, keys: &Keys, by: By) {
                     By::Workload => assert!(WORKLOADS.contains(&stands.as_str()), "{} lives in a {stands}", entity.key),
                 }
                 assert!(world.children(&entity.key).any(|part| part.kind == CONTAINER), "{} is empty", entity.key);
+                let broke = world.children(&entity.key).any(|part| part.kind == FAULT);
+                assert_eq!(
+                    broke,
+                    entity.status == Status::Error,
+                    "{} shows a fault exactly while it crashes",
+                    entity.key
+                );
                 assert!(entity.attrs.contains_key("namespace") && entity.load.is_some());
             }
             (CONTAINER | SIDECAR | INIT, _) => assert_eq!(stands, POD),
+            // What a container printed when it broke stands in its pod, as a stack of its calls.
+            (FAULT, _) => {
+                assert_eq!(stands, POD);
+                let calls: Vec<_> = world.children(&entity.key).collect();
+                assert!(
+                    calls.len() >= 2 && calls.iter().all(|call| call.kind == FRAME),
+                    "{} has its calls",
+                    entity.key
+                );
+                let threw = calls.iter().max_by(|one, other| one.key.cmp(&other.key)).unwrap();
+                assert_eq!(threw.status, Status::Error, "the last call of {} is the one that threw", entity.key);
+                assert!(entity.attrs.contains_key("at") && entity.attrs.contains_key("message"));
+            }
+            (FRAME, _) => assert_eq!(stands, FAULT),
             (NODE, By::Workload) => assert_eq!(stands, MACHINES, "the nodes stand on an island of their own"),
             (SERVICE, By::Workload) => {
                 assert!(WORKLOADS.contains(&stands.as_str()), "{} hovers over a {stands}", entity.key)
@@ -67,7 +88,7 @@ fn sound(world: &World, keys: &Keys, by: By) {
 fn the_vocabulary_names_every_kind_once() {
     let mut world = World::new();
     world.apply_all(kinds(By::Node));
-    assert_eq!(world.kinds().count(), 10);
+    assert_eq!(world.kinds().count(), 12);
     assert_eq!(
         world.kind(diorama_kube::CALLS).line,
         diorama_model::Line::Cable,
@@ -81,7 +102,7 @@ fn the_vocabulary_names_every_kind_once() {
 
     let mut world = World::new();
     world.apply_all(kinds(By::Workload));
-    assert_eq!(world.kinds().count(), 7 + 5 + 5);
+    assert_eq!(world.kinds().count(), 7 + 5 + 5 + 2, "and a fault and a call in it");
     for rack in WORKLOADS {
         let kind = world.kind(rack);
         assert_eq!(

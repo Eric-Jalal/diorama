@@ -1,6 +1,6 @@
 use crate::feeds::Feeds;
 use crate::stage::{Stage, tint};
-use diorama_model::{Detail, Key, Section, SourceState, Status};
+use diorama_model::{Detail, FAULT, FRAME, Key, Section, SourceState, Status};
 use diorama_render::{Painter, hex};
 
 use std::collections::HashSet;
@@ -66,6 +66,8 @@ pub struct Hud {
     whole: HashSet<String>,
     panels: Vec<[f32; 4]>,
     tally: (u64, usize, usize, usize),
+    /// How many faults there are in the world the tally was taken of.
+    faults: usize,
 }
 
 /// What a press on the card may fold: a whole part, or the tail of a long list.
@@ -208,8 +210,11 @@ impl Hud {
         step: f32,
     ) -> [f32; 4] {
         if self.tally.0 != stage.world.revision() || stage.world.revision() == 0 {
-            let count = |status| stage.world.entities().filter(|entity| entity.status == status).count();
+            // A fault and its calls are counted as faults, not among the things that fail.
+            let thing = |entity: &&diorama_model::Entity| entity.kind != FAULT && entity.kind != FRAME;
+            let count = |status| stage.world.entities().filter(thing).filter(|entity| entity.status == status).count();
             self.tally = (stage.world.revision(), count(Status::Error), count(Status::Warn), stage.stray());
+            self.faults = stage.world.entities().filter(|entity| entity.kind == FAULT).count();
         }
         let told = |state: &SourceState| match state {
             SourceState::Connecting => ("connecting".to_string(), ink(COMING, 1.0)),
@@ -239,6 +244,10 @@ impl Hud {
         parts.push((format!("   {} things", stage.world.len()), ink(QUIET, 1.0)));
         if self.tally.1 > 0 {
             parts.push((format!("   {} failing", self.tally.1), ink(FAILED, 1.0)));
+        }
+        if self.faults > 0 {
+            let what = if self.faults == 1 { "fault" } else { "faults" };
+            parts.push((format!("   {} {what}", self.faults), ink(FAILED, 1.0)));
         }
         if self.tally.2 > 0 {
             parts.push((format!("   {} unwell", self.tally.2), ink(UNWELL, 1.0)));
@@ -345,8 +354,31 @@ impl Hud {
         part(&mut rows, "IN", None, above, false);
         let said: Vec<Row> = entity.attrs.iter().flat_map(|(name, value)| pairs(name, value, columns)).collect();
         part(&mut rows, "ATTRIBUTES", None, said, false);
-        let held: Vec<Row> = stage.world.children(key).map(|child| link(child, "")).collect();
-        part(&mut rows, "INSIDE", Some(held.len()), held, true);
+        let mut held: Vec<Row> = stage.world.children(key).map(|child| link(child, "")).collect();
+        if entity.kind == FAULT {
+            // A stack is read from the call that threw down to the one that began it.
+            held.reverse();
+            part(&mut rows, "STACK", Some(held.len()), held, true);
+        } else {
+            part(&mut rows, "INSIDE", Some(held.len()), held, true);
+            // Every fault under it, however deep: what was thrown, where, and in which thing.
+            let mut found: Vec<&diorama_model::Entity> = Vec::new();
+            let mut pending: Vec<&diorama_model::Entity> = stage.world.children(key).collect();
+            while let Some(under) = pending.pop() {
+                match under.kind == FAULT {
+                    true => found.push(under),
+                    false => pending.extend(stage.world.children(&under.key)),
+                }
+            }
+            found.sort_by(|one, other| one.key.cmp(&other.key));
+            let told = |fault: &&diorama_model::Entity| {
+                let spot = fault.attrs.get("at").and_then(|at| at.split(" in ").next()).unwrap_or("");
+                let holder = stage.world.parent(&fault.key).map_or("", |holder| holder.label());
+                Row::Link(format!("{} · {spot}", fault.label()), holder.to_string(), fault.key.clone(), fault.status)
+            };
+            let faults: Vec<Row> = found.iter().map(told).collect();
+            part(&mut rows, "FAULTS", Some(faults.len()), faults, true);
+        }
         let linked: Vec<Row> = stage
             .world
             .relations_of(key)
@@ -356,7 +388,10 @@ impl Hud {
             })
             .collect();
         part(&mut rows, "LINKS", Some(linked.len()), linked, true);
-        if let Some((steps, way)) = stage.reached(key) {
+        // A fault and its calls are not part of how a world is built: nothing is said of the way
+        // in to them or of what guards them.
+        let built = entity.kind != FAULT && entity.kind != FRAME;
+        if let Some((steps, way)) = stage.reached(key).filter(|_| built) {
             // Every step but the thing itself: for a thing that is reached through what it
             // holds, that is the whole way, down to the one it holds.
             let steps_in: Vec<Row> = way
@@ -367,8 +402,10 @@ impl Hud {
                 .collect();
             part(&mut rows, "FROM OUTSIDE", Some(steps as usize), steps_in, false);
         }
-        let guards: Vec<Row> =
-            stage.guards(key).iter().filter_map(|on| stage.world.get(on)).map(|on| link(on, "")).collect();
+        let guards: Vec<Row> = match built {
+            true => stage.guards(key).iter().filter_map(|on| stage.world.get(on)).map(|on| link(on, "")).collect(),
+            false => Vec::new(),
+        };
         if !guards.is_empty() {
             part(&mut rows, "GUARDED BY", Some(guards.len()), guards, false);
         } else if stage.keeps(key) && stage.reached(key).is_some() {
@@ -670,6 +707,40 @@ mod tests {
         assert!(
             !said(&hud, &stage, "net/people").iter().any(|row| row.contains("GUARD")),
             "what is outside has neither"
+        );
+    }
+
+    #[test]
+    fn a_fault_is_listed_under_what_holds_it_and_its_stack_is_read_from_the_throw_down() {
+        use diorama_model::{Delta, Entity, fault_kinds, faults};
+        let printed = "boom\njava.lang.IllegalStateException: no connection to the store\n\
+\tat com.example.app.OrderService.reserve(OrderService.java:88)\n\
+\tat com.example.app.OrderController.add(OrderController.java:41)\n\
+\tat org.springframework.web.servlet.FrameworkServlet.service(FrameworkServlet.java:885)\n";
+        let mut stage = Stage::new();
+        stage.world.apply_all(fault_kinds().map(Delta::Kind));
+        stage.world.apply(Delta::Put(Entity::new("rack", "thing")));
+        stage.world.apply(Delta::Put(Entity::new("rack/pod", "thing").named("pod-1").inside("rack")));
+        stage.world.apply_all(faults(printed).remove(0).deltas("rack/pod", "fault", None));
+        stage.update(1.0, glam::Vec3::new(0.0, 50.0, 50.0));
+        let hud = Hud::default();
+        let rack = said(&hud, &stage, "rack");
+        let at = rack.iter().position(|row| row == "- FAULTS · 1").expect("a fault two levels down is listed");
+        assert_eq!(rack[at + 1], "IllegalStateException · OrderService.java:88", "what was thrown, and where");
+        let fault = said(&hud, &stage, "rack/pod/fault");
+        assert!(
+            !fault.iter().any(|row| row.contains("GUARD") || row.contains("FROM OUTSIDE")),
+            "a fault is not a place"
+        );
+        let at = fault.iter().position(|row| row == "- STACK · 3").expect("a fault lists its calls as a stack");
+        assert_eq!(fault[at + 1], "com.example.app.OrderService.reserve", "the call that threw is read first");
+        assert_eq!(fault[at + 3], "org.springframework.web.servlet.FrameworkServlet.service");
+        assert!(!fault.iter().any(|row| row.contains("INSIDE") || row.contains("FAULTS")), "{fault:?}");
+        assert!(fault.contains(&"message=no connection to the store".to_string()));
+        let call = said(&hud, &stage, "rack/pod/fault/f02");
+        assert!(
+            call.contains(&"file=OrderService.java".to_string()) && call.contains(&"line=88".to_string()),
+            "{call:?}"
         );
     }
 }

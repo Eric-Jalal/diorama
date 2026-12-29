@@ -56,6 +56,8 @@ pub fn kinds(by: By) -> Vec<Delta> {
         Kind::new(INGRESS).shape(Shape::Gate).size(1.9, 1.7, 0.6).group_by(SPACE).plane(2).copies(Copies::Many),
     ];
     kinds.push(Kind::new(CALLS).line(Line::Cable).color(0x7FA8D9));
+    // What a container printed when it broke stands beside it in its pod.
+    kinds.extend(diorama_model::fault_kinds());
     let cluster = Kind::new(CLUSTER).shape(Shape::Hall).size(12.0, 0.4, 12.0).color(0x39404D).open_at(0.02);
     match by {
         By::Node => kinds.extend([

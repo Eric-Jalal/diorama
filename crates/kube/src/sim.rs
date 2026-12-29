@@ -72,6 +72,55 @@ const WORKLOADS: &[Workload] = &[
     work("kube-system", "kube-proxy", Form::Daemon, 0, &["kube-proxy"], &[]),
     served(work("ingress", "ingress-nginx", Form::Deployment, 0, &["controller"], &[]), 443, "", false),
 ];
+/// What a container that keeps crashing printed last, in the four ways a program prints a
+/// fault, and where in its tree its code lies. A workload has one of them by its place in the
+/// list: the simulated cluster breaks in every language.
+const TRACES: [(&str, &str); 4] = [
+    (
+        "src/main/java/com/example/app",
+        "12:00:02 ERROR c.e.app.OrderController - request failed\n\
+java.lang.IllegalStateException: no connection to the store\n\
+\tat com.example.app.OrderService.reserve(OrderService.java:88)\n\
+\tat com.example.app.OrderController.add(OrderController.java:41)\n\
+\tat java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:103)\n\
+\tat org.springframework.web.servlet.FrameworkServlet.service(FrameworkServlet.java:885)\n\
+Caused by: java.net.ConnectException: Connection refused: postgres.data.svc.cluster.local:5432\n\
+\tat java.base/sun.nio.ch.Net.pollConnect(Native Method)\n\
+\t... 14 more\n",
+    ),
+    (
+        "",
+        r#"Traceback (most recent call last):
+  File "/app/service/api.py", line 52, in post_entry
+    balance = accounts[entry.account]
+  File "/app/service/store.py", line 17, in __getitem__
+    return self.rows[key]
+KeyError: 'acc-991'
+"#,
+    ),
+    (
+        "",
+        "panic: runtime error: invalid memory address or nil pointer dereference\n\
+[signal SIGSEGV: segmentation violation code=0x1 addr=0x18 pc=0x4a2f1d]\n\
+\n\
+goroutine 34 [running]:\n\
+panic({0x6f1a20, 0x9c2a10})\n\
+\t/usr/local/go/src/runtime/panic.go:884 +0x213\n\
+main.(*Server).route(0x0, {0x7ffd1c2e, 0x9})\n\
+\t/src/cmd/server/route.go:42 +0x1d\n\
+main.main()\n\
+\t/src/cmd/server/main.go:17 +0x25\n",
+    ),
+    (
+        "",
+        r#"TypeError: Cannot read properties of undefined (reading 'id')
+    at getUser (/app/src/users.js:14:22)
+    at /app/src/server.js:40:5
+    at Layer.handle [as handle_request] (/app/node_modules/express/lib/router/layer.js:95:5)
+"#,
+    ),
+];
+
 const ZONES: [&str; 3] = ["europe-north1-a", "europe-north1-b", "europe-north1-c"];
 
 /// Who calls whom: a workload, one it calls, and how much of what it passes on goes there. A
@@ -475,6 +524,9 @@ impl Sim {
             };
             log += &format!("12:{:02}:{:02} {container} {text}\n", moment / 60 % 60, moment % 60);
         }
+        if owner.status == Status::Error {
+            log += TRACES[owner.workload % TRACES.len()].1;
+        }
         Some(Detail::default().text("Log", log))
     }
 
@@ -583,6 +635,26 @@ impl Sim {
         }
         if workload.init {
             out.push(Delta::Put(part("migrate", INIT, Status::Done, "Completed")));
+        }
+        // A pod that keeps crashing shows what its container printed: the fault, as a stack.
+        match pod.status {
+            Status::Error => {
+                let (tree, printed) = TRACES[pod.workload % TRACES.len()];
+                let source = format!(
+                    "https://git.example.com/{}/{}/blob/{:07x}/{tree}",
+                    workload.space,
+                    workload.name,
+                    0x3f2a91c + pod.workload
+                );
+                for fault in diorama_model::faults(printed) {
+                    let mut deltas = fault.deltas(key, "fault", Some(&source));
+                    if let Some(Delta::Put(thing)) = deltas.first_mut() {
+                        thing.attrs.insert("container".into(), workload.containers[0].to_string());
+                    }
+                    out.extend(deltas);
+                }
+            }
+            _ => out.push(Delta::Remove { key: format!("{key}/fault") }),
         }
         if self.by == By::Workload {
             out.push(Delta::Put(self.workload(pod.workload)));
