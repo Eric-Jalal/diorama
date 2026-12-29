@@ -62,3 +62,5 @@ the commit they were written against.
 - 2026-12-29: [single-points.md](single-points.md) written (decisions D91 to D95): single points of
   failure are worked out from the links and marked. Marked in place: the colour of a stray
   link in [networks.md](networks.md).
+- 2026-12-29: D96 and D97 added to [traffic.md](traffic.md): the simulated cluster has traffic
+  that swells and surges, and in it pressure reaches back from where it starts.

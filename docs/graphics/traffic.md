@@ -95,6 +95,36 @@ sum, because that much passes; its pressure is the greatest, because a line that
 choked link behind nine free ones would say all is well. An end that is a unit of a rack is
 drawn at the rack, as quiet links are, so that the faces of the racks stay clear.
 
+## A cluster to watch it on
+
+![The simulated cluster at rest: every line calm](../shots/57-traffic-calm.png)
+![Forty steps on, at the height of a surge for the shop: the database gets more than it can take](../shots/58-traffic-surge.png)
+
+```
+diorama --plain              # watch it: a surge for the shop comes every 72 seconds
+diorama --plain --warm 40    # or start at the height of one
+```
+
+**D96, 2026-12-29. The simulated cluster has traffic, worked out and not made up.**
+([`flows`](https://github.com/Eric-Jalal/diorama/blob/1f939d312a374dd64deb508884c67274ff8467b0/crates/kube/src/sim.rs#L352), [`CALLED`](https://github.com/Eric-Jalal/diorama/blob/1f939d312a374dd64deb508884c67274ff8467b0/crates/kube/src/sim.rs#L79), [`swell`](https://github.com/Eric-Jalal/diorama/blob/1f939d312a374dd64deb508884c67274ff8467b0/crates/kube/src/sim.rs#L331), [`SURGES`](https://github.com/Eric-Jalal/diorama/blob/1f939d312a374dd64deb508884c67274ff8467b0/crates/kube/src/sim.rs#L104))
+A picture of pressure needs pressure that comes from somewhere. So the simulator has a small
+model of it. What comes in for each host goes to the services behind it. A workload passes
+on what it can take, which is so much for each pod that is ready, shared among the services
+it calls: the web calls the API, the API the cart, the search, the database and the log;
+the payment gateway calls the ledger, the ledger the same database. A service hands what
+its workload takes to its ready pods. What comes in swells slowly, and every eighty steps
+for the shop and every hundred and ten for pay it rises to a multiple and falls again.
+
+**D97, 2026-12-29. In the simulator, pressure reaches back.** ([`BACK`](https://github.com/Eric-Jalal/diorama/blob/1f939d312a374dd64deb508884c67274ff8467b0/crates/kube/src/sim.rs#L125)) The
+pressure on a link is what arrives at its far end against what that can take; or, if it
+is more, seven tenths of the pressure the far end is itself under from what it calls. So a
+database that is choked reddens the line into it, makes the line into its caller orange, and
+the line into that caller's caller yellow: one sees where it starts and how far it reaches.
+This is the simulator's doing. The engine still shows only what a source says (see Open).
+
+What the model already shows that nobody wrote into it: a surge for the shop presses the
+payments ledger, which is calm itself, because the two call one database.
+
 ## Tests
 
 - In `crates/model/tests/world.rs`: what passes is kept with its link and is no revision; a
@@ -110,11 +140,18 @@ drawn at the rack, as quiet links are, so that the faces of the racks stay clear
   shut islands are one line with the sum of the rates and the harder pressure; with links
   hidden nothing passes on the screen.
 - In `crates/app/src/app.rs`: `p` walks to where the pressure is, hardest first.
+- In `crates/kube/tests/sim.rs`: at rest nothing in the simulated cluster is pressed; forty
+  steps on what comes in for the shop has more than doubled and the database gets more than
+  it can take; the pressure is hardest there and weaker a step back; the ledger, which calls
+  the same database, feels it, and what shares nothing with the shop stays calm; a service
+  hands its pods equal shares; and the surge passes.
 
 ## Open
 
 - 2026-12-29: nothing measures yet. The rates and pressures of the estate are written in
-  its file and do not change; no source reads a mesh, a metrics store or a cloud.
+  its file and do not change; no source reads a mesh, a metrics store or a cloud. **Since
+  2026-12-29, later the same day**, the simulated cluster has traffic that changes (D96); it
+  is still a model and not a measurement.
 - 2026-12-29: pressure does not travel by itself. A source must say that the line into a
   caller is pressed because the thing it calls is; the engine does not work that out.
 - 2026-12-29: a link that strays across a boundary keeps its warning and does not show what
