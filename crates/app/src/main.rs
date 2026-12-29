@@ -5,6 +5,8 @@ mod hud;
 mod lettering;
 mod shot;
 mod stage;
+#[cfg(test)]
+mod vision;
 mod window;
 
 use diorama_catalog::{Legend, Provider};

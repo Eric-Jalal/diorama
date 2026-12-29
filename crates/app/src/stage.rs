@@ -3,7 +3,13 @@ use diorama_layout::{Item, Layout, Lod, Scene};
 use diorama_model::{Arrange, Key, Line as Drawn, Shape, Single, Status, World, single_points};
 use diorama_render::{Board, Frame, Lies, Line, Painter, Script, Solid, hex, hung, linear, plate};
 
-const CALM: u32 = 0x35D07F;
+/// The colours of a lamp: well, moving toward being so, unwell, failing.
+pub const WELL: u32 = 0x35D07F;
+pub const MOVING: u32 = 0x4DA3FF;
+pub const UNWELL: u32 = 0xFFB020;
+pub const FAILING: u32 = 0xFF4433;
+/// The colour of what is chosen.
+pub const CHOSEN: u32 = 0xDDFD02;
 use glam::Vec3;
 use std::collections::{HashMap, HashSet};
 
@@ -106,8 +112,14 @@ pub struct Passing {
 
 /// The colour of what is wrong with how a world is built, as against how it runs: a link nobody
 /// declared, a thing there is only one of. Health is the lamps, load is the heat of the lines,
-/// and this is the third.
-pub const BUILT: u32 = 0xFF3DCB;
+/// and this is the third: a cold colour beside the warm ones of load. It is the bright colour
+/// that stays furthest from every colour a line may have for an eye without one kind of cone
+/// (see `vision`), which the magenta it was first was not.
+pub const BUILT: u32 = 0x44EEDD;
+
+/// The colours of a link by its pressure: from each pressure up, a colour and how bright.
+pub const HEAT: [(f32, u32, f32); 4] =
+    [(0.5, 0x6FA8DC, 1.3), (PRESSED, 0xFFD23F, 2.0), (0.9, 0xFF8A1F, 2.7), (1.0, 0xFF3B2F, 3.4)];
 
 /// From this pressure up a link counts as pressed: where its colour has left calm for good.
 pub const PRESSED: f32 = 0.75;
@@ -116,7 +128,7 @@ pub const PRESSED: f32 = 0.75;
 /// quarters, orange at nine tenths, red at all it can take; and brighter the hotter, so that
 /// what is pressed is what glows.
 pub fn heat(pressure: f32) -> [f32; 3] {
-    let stops = [(0.5, 0x6FA8DC, 1.3), (PRESSED, 0xFFD23F, 2.0), (0.9, 0xFF8A1F, 2.7), (1.0, 0xFF3B2F, 3.4)];
+    let stops = HEAT;
     let light = |(_, colour, bright): (f32, u32, f32)| Vec3::from(hex(colour)) * bright;
     let after = stops.iter().position(|stop| pressure < stop.0).unwrap_or(stops.len());
     match after {
@@ -131,9 +143,9 @@ pub fn heat(pressure: f32) -> [f32; 3] {
 
 pub fn tint(status: Status) -> Option<[f32; 3]> {
     match status {
-        Status::Error => Some(hex(0xFF4433)),
-        Status::Warn => Some(hex(0xFFB020)),
-        Status::Progressing => Some(hex(0x4DA3FF)),
+        Status::Error => Some(hex(FAILING)),
+        Status::Warn => Some(hex(UNWELL)),
+        Status::Progressing => Some(hex(MOVING)),
         Status::Unknown | Status::Done | Status::Ok => None,
     }
 }
@@ -376,7 +388,7 @@ impl Stage {
                 };
                 (faded(color, 1.0), pulse, stain * deep)
             }
-            None if item.status == Status::Ok => (faded(hex(CALM), 0.4), 0.0, 0.0),
+            None if item.status == Status::Ok => (faded(hex(WELL), 0.4), 0.0, 0.0),
             None => ([0.0; 4], 0.0, 0.0),
         }
     }
@@ -486,7 +498,7 @@ impl Stage {
             let body = linear(item.color);
             let bright = 0.5 / body.iter().copied().fold(0.08, f32::max);
             let chip =
-                if self.marked(item).0 { hex(0xDDFD02) } else { body.map(|part| (part * bright.max(1.0)).min(1.0)) };
+                if self.marked(item).0 { hex(CHOSEN) } else { body.map(|part| (part * bright.max(1.0)).min(1.0)) };
             let bend = plate.bend(center, size, unit);
             let inks = Inks {
                 name: [0.93, 0.95, 0.97, alpha],
@@ -655,7 +667,7 @@ impl Stage {
             if !chosen && !pointed {
                 continue;
             }
-            let color = if chosen { faded(hex(0xDDFD02).map(|part| part * 2.6), 1.0) } else { [1.0, 1.0, 1.0, 0.55] };
+            let color = if chosen { faded(hex(CHOSEN).map(|part| part * 2.6), 1.0) } else { [1.0, 1.0, 1.0, 0.55] };
             let width = if chosen { 2.4 } else { 1.4 } * sight.scale;
             let (center, size) = self.seen(shown);
             let grown = size + Vec3::splat(0.04 * size.min_element());
@@ -745,7 +757,7 @@ impl Stage {
 
     fn lines(&self, frame: &mut Frame, sight: &Sight) {
         let quiet = faded(hex(0x8C9AB5), 0.22);
-        let bright = faded(hex(0xDDFD02).map(|part| part * 2.4), 0.95);
+        let bright = faded(hex(CHOSEN).map(|part| part * 2.4), 0.95);
         let alarm = faded(hex(BUILT).map(|part| part * 2.6), 0.97);
         let mut drawn = HashSet::new();
         let mut lit = Vec::new();
@@ -1027,7 +1039,7 @@ impl Stage {
             let name: String = item.label.chars().take(40).collect();
             let text = format!("{} · {name}", item.kind);
             let (ink, paper) = match chosen {
-                true => ([0.0, 0.0, 0.0, 1.0], faded(hex(0xDDFD02), 0.95)),
+                true => ([0.0, 0.0, 0.0, 1.0], faded(hex(CHOSEN), 0.95)),
                 false => (faded(hex(0xF2F4F7), 1.0), faded(hex(0x0C0E12), 0.86)),
             };
             painter.tag(self.pin_of(shown, sight.eye), 9.0 * sight.scale, &text, size, ink, paper);
