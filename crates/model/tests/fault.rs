@@ -302,3 +302,84 @@ fn what_a_fault_was_wrapped_by_is_no_fault_of_its_own() {
     assert_eq!(found.iter().map(Fault::name).collect::<Vec<_>>(), ["SQLTransientConnectionException"]);
     assert!(!announces("Wrapped by: java.lang.IllegalStateException: no connection to the store"));
 }
+
+#[test]
+fn a_fault_is_named_by_the_name_that_announces_it_wherever_that_stands() {
+    let read = |announced: &str| {
+        let found =
+            faults(&format!("{announced}\n\tat com.shop.cart.CartService.reserve(CartService.java:88)\ndone\n"));
+        (found[0].kind.clone(), found[0].message.clone())
+    };
+    let named = |kind: &str, message: &str| (kind.to_string(), message.to_string());
+    assert_eq!(read("java.lang.IllegalStateException: no stock"), named("java.lang.IllegalStateException", "no stock"));
+    assert_eq!(read("java.lang.StackOverflowError"), named("java.lang.StackOverflowError", ""));
+    // A logger wrote before it, colons and all: the name is still the name.
+    assert_eq!(
+        read("12:00:02 ERROR c.s.Cart - request failed, id: 6d9c: java.io.IOException: closed"),
+        named("java.io.IOException", "closed")
+    );
+    // Node puts a code in brackets between the name and the message.
+    assert_eq!(
+        read("TypeError [ERR_INVALID_ARG_TYPE]: The \"path\" argument must be of type string"),
+        named("TypeError", "The \"path\" argument must be of type string")
+    );
+    assert_eq!(
+        read("Exception in thread \"main\" java.lang.NullPointerException"),
+        named("java.lang.NullPointerException", "")
+    );
+    // A line with no such name is read as a name, a colon and a message, as before.
+    assert_eq!(read("Exception in thread \"main\" com.shop.Boom: it broke"), named("com.shop.Boom", "it broke"));
+    assert_eq!(read("com.shop.OrderRejected: no stock"), named("com.shop.OrderRejected", "no stock"));
+}
+
+#[test]
+fn a_call_that_names_its_archive_is_a_call() {
+    // Log4j, and Logback when asked, say after each call which archive it is from.
+    let printed = "java.lang.IllegalStateException: no connection to the store\n\
+        \tat com.shop.cart.CartService.reserve(CartService.java:88) ~[classes/:na]\n\
+        \tat org.springframework.web.method.support.InvocableHandlerMethod.doInvoke(InvocableHandlerMethod.java:255) ~[spring-web-6.1.2.jar:6.1.2]\n\
+        \tat java.base/java.lang.Thread.run(Thread.java:1583) [?:?]\n\
+        done\n";
+    let found = faults(printed);
+    assert_eq!(found.len(), 1);
+    let calls: Vec<(&str, &str, u32)> =
+        found[0].frames.iter().map(|call| (call.function.as_str(), call.file.as_str(), call.line)).collect();
+    assert_eq!(calls[0], ("com.shop.cart.CartService.reserve", "CartService.java", 88));
+    assert_eq!(calls[1].2, 255);
+    assert_eq!(calls[2], ("java.base/java.lang.Thread.run", "Thread.java", 1583));
+    // What Node writes in brackets within a call is another thing and stays.
+    let node = faults(
+        "Error: boom\n    at Layer.handle [as handle_request] (/app/node_modules/express/lib/router/layer.js:95:5)\nx\n",
+    );
+    assert_eq!(node[0].frames[0].function, "Layer.handle [as handle_request]");
+}
+
+#[test]
+fn a_bare_name_is_held_however_often_its_line_was_wrapped() {
+    // A program that logs JSON writes the line ends of its calls as a backslash and a
+    // letter; a runtime that wraps that line writes them as two backslashes and a letter.
+    let once = r#"{"msg":"request failed","err":{"stack":"Error\n    at f (/app/a.js:1:2)"}}"#;
+    let twice = r#"{"log":"{\"msg\":\"request failed\",\"err\":{\"stack\":\"Error\\n    at f (/app/a.js:1:2)\"}}\n","stream":"stdout"}"#;
+    let thrice =
+        r#"{"log":"{\"log\":\"{\\\"stack\\\":\\\"java.lang.NullPointerException\\\\n\\\\tat a.B.c(B.java:1)\\\"}\"}"}"#;
+    assert!(holds(once) && holds(twice) && holds(thrice));
+    // And a name that ends its text, in quotes that are themselves written with a backslash.
+    assert!(holds(r#"{"log":"{\"error.type\":\"java.io.IOException\"}"}"#));
+    assert!(!holds(r#"{"log":"{\"msg\":\"no Exception was raised\"}"}"#));
+    assert!(!holds("the Errors of others") && !holds("Errorn"), "a letter alone is no line end");
+}
+
+#[test]
+fn the_name_of_what_was_thrown_is_part_of_a_sign_digits_and_all() {
+    // Two exceptions of a package with a digit in its name, with nothing else to tell them by.
+    assert_ne!(sign("com.acme.api.v2.OrderNotFoundException"), sign("com.acme.api.v2.PaymentDeclinedException"));
+    assert_ne!(
+        sign("org.neo4j.driver.exceptions.ServiceUnavailableException: Connection to the database terminated"),
+        sign("org.neo4j.driver.exceptions.SessionExpiredException: Connection to the database terminated")
+    );
+    // What is beside the name and holds a digit is still left out.
+    assert_eq!(
+        sign("12:00:02 com.acme.api.v2.OrderNotFoundException: order 5521"),
+        sign("12:07:45 com.acme.api.v2.OrderNotFoundException: order 18")
+    );
+}

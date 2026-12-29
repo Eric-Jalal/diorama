@@ -55,6 +55,11 @@ fn the_pattern_loki_is_given_finds_what_announces_and_nothing_else() {
             r#"{"log":"java.lang.StackOverflowError\n","stream":"stderr"}"#,
             r#"{"message":"failed","error.type":"java.io.IOException"}"#,
             r#"{"msg":"no Exception was raised","level":30}"#,
+            r#"{"log":"{\"msg\":\"request failed\",\"err\":{\"stack\":\"Error\\n    at f (/app/a.js:1:2)\"}}\n","stream":"stdout"}"#,
+            r#"{"log":"{\"error.type\":\"java.io.IOException\"}"}"#,
+            r#"{"log":"{\"msg\":\"no Exception was raised\"}"}"#,
+            "the Errors of others",
+            "Errorn",
         ]
         .map(String::from),
     );

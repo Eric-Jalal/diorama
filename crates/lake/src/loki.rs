@@ -49,11 +49,12 @@ fn literal(text: &str) -> String {
 /// The pattern that finds what announces a fault, as Loki reads patterns: a name that ends
 /// as what is thrown is named, followed as such a name is printed, or one of the phrases.
 /// The end of a line may be the end of the entry, a line end within it, or, in a line that
-/// came wrapped in JSON, a backslash and a letter or a quote.
+/// came wrapped in JSON once or more, backslashes and a letter, or a quote with or without
+/// backslashes before it.
 pub fn pattern() -> String {
     let names: Vec<String> = THROWN.iter().map(|name| literal(name)).collect();
     let phrases: Vec<String> = PHRASES.iter().map(|phrase| literal(phrase)).collect();
-    format!(r#"({})(:| \[|\\[nr]|"|\s*\n|\s*$)|{}"#, names.join("|"), phrases.join("|"))
+    format!(r#"({})(:| \[|\\+[nr]|\\*"|\s*\n|\s*$)|{}"#, names.join("|"), phrases.join("|"))
 }
 
 /// The pattern of an entry that announces nothing whatever it holds: it begins set in from
