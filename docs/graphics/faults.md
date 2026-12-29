@@ -38,7 +38,8 @@ With those two and a file and a line, a call has an address.
 **D122, 2026-12-29. A fault is read out of what the program printed.**
 ([`faults`](https://github.com/Eric-Jalal/diorama/blob/a27f371cb55712298e0c9c6f876becf2f394770f/crates/model/src/fault.rs#L122)) Four ways of printing one are understood: Java's, Python's,
 Go's and Node's. From each: what was thrown, its message, the calls it broke in, and what
-it was caused by where the program said. One printed again, thrown as the same thing at
+it was caused by where the program said. (Since 2026-12-29 a log is read a line at a time
+and no longer as one whole: D133 in [volume](../research/volume.md).) One printed again, thrown as the same thing at
 the same place, is counted and not listed twice. A call is only a call if it is set in from
 the margin and has a place: a sentence that begins with "at" is not one.
 

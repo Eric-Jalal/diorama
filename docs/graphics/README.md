@@ -94,3 +94,7 @@ the commit they were written against.
 - 2026-12-29: [proof.md](proof.md) written (decisions D127 to D132): a link is a claim checked on
   five rungs (declared, resolves, served, allowed, seen) by reading only; a check is the
   eighth kind of change; a broken link is red with a cross, and the card lists the rungs.
+- 2026-12-29: D133 to D138 are in [../research/volume.md](../research/volume.md): logs are read once,
+  a line at a time, faults are counted and told at a pace, and a number that changes is not
+  a change of the world's shape, so nothing is laid out again for it. Marked in place: the
+  whole-log reading in [faults.md](faults.md).
