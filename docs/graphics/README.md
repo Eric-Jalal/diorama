@@ -74,3 +74,5 @@ the commit they were written against.
   outside is worked out in steps, ways in are marked, and the way to a chosen thing is shown.
 - 2026-12-29: [card.md](card.md) written (decisions D105 to D108): every part of the card folds
   under its head, and a long list unfolds to its whole length and back.
+- 2026-12-29: D109 added to [reach.md](reach.md): a thing that holds reached things is as near
+  to outside as the nearest of them.
