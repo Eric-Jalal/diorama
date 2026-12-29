@@ -4,6 +4,7 @@
 //! seen again as its count alone, and no more often than ten times a second. How much is
 //! printed decides how long the reading takes, and nothing else.
 
+use crate::unwrapped;
 use diorama_model::{Delta, Ledger, Port, Reader, Source, SourceState};
 use std::collections::{BTreeSet, HashMap};
 use std::io::{BufRead, BufReader};
@@ -144,11 +145,13 @@ impl Source for Logs {
             if whole {
                 let text = String::from_utf8_lossy(&line);
                 let text = text.trim_end_matches(['\n', '\r']);
+                // A line may come wrapped, by a runtime, a shipper or the program's own logger:
+                // the sieve is given what was printed.
                 match &self.thing {
-                    Some(thing) => sieve.take(thing, text),
+                    Some(thing) => unwrapped(text, &mut |line| sieve.take(thing, line)),
                     None => {
                         if let Some((thing, text)) = text.split_once('\t') {
-                            sieve.take(thing, text);
+                            unwrapped(text, &mut |line| sieve.take(thing, line));
                         }
                     }
                 }

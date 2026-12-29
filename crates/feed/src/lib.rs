@@ -2,11 +2,13 @@ mod fixed;
 mod lines;
 mod logs;
 mod pipe;
+mod wrapped;
 
 pub use fixed::Fixed;
 pub use lines::Lines;
 pub use logs::{Logs, Sieve};
 pub use pipe::Pipe;
+pub use wrapped::{unwrap_lines, unwrapped};
 
 use diorama_model::{Delta, Event};
 
