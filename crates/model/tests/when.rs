@@ -65,4 +65,8 @@ fn a_tally_says_when_it_ends_and_what_there_was_in_all() {
     };
     assert_eq!(tally.to(), 1_798_545_645_000);
     assert_eq!(tally.all(), [2, 4, 1]);
+    // A source may be any program: what it says of itself is not believed past reason.
+    let wild = Tally { from: i64::MAX - 5, step: i64::MAX, steps: u32::MAX, ..Tally::default() };
+    assert_eq!((wild.to(), wild.len(), wild.all().len()), (i64::MAX, Tally::STEPS, Tally::STEPS));
+    assert!(Tally::default().is_empty() && !wild.is_empty());
 }

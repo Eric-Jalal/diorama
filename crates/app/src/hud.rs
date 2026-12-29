@@ -81,7 +81,7 @@ enum Fold {
 /// is chosen has its own counts if it is one of the things found (a fault: the times it was
 /// seen); else it has the counts of all it holds (a namespace: the lines of its pods).
 pub fn counts(tally: &Tally, stage: &Stage) -> (Vec<u64>, Vec<u64>) {
-    let steps = tally.steps as usize;
+    let steps = tally.len();
     let (mut all, mut chosen) = (vec![0u64; steps], vec![0u64; steps]);
     let selected = stage.selected.as_deref();
     let found = |key: &str| tally.found.iter().find(|(found, _)| found == key);
@@ -105,11 +105,12 @@ pub fn counts(tally: &Tally, stage: &Stage) -> (Vec<u64>, Vec<u64>) {
 /// that would pass now is the stretch that ends now, and moves on with it.
 pub fn moved(tally: &Tally, way: i8, now: i64) -> (i64, Option<i64>) {
     let (from, to) = tally.stretch;
-    let span = (to - from).max(1000);
-    let (from, to) = (from + i64::from(way) * span / 2, to + i64::from(way) * span / 2);
+    let span = to.saturating_sub(from).max(1000);
+    let by = i64::from(way).saturating_mul(span / 2);
+    let (from, to) = (from.saturating_add(by), to.saturating_add(by));
     match way <= 0 || to < now {
         true if way != 0 => (from, Some(to)),
-        _ => (now - span, None),
+        _ => (now.saturating_sub(span), None),
     }
 }
 
@@ -255,8 +256,8 @@ impl Hud {
         let wide = pointer.screen[0];
         let (high, small) = (step * 2.2, 0.82);
         let mut foot = foot;
-        for (source, tally) in feeds.tallies.iter().filter(|(_, tally)| tally.steps > 0).take(2) {
-            let steps = tally.steps as usize;
+        for (source, tally) in feeds.tallies.iter().filter(|(_, tally)| !tally.is_empty()).take(2) {
+            let steps = tally.len();
             let bar = ((wide * 0.42 - 2.0 * pad) / steps as f32).clamp(2.0 * unit, 8.0 * unit).floor();
             let (inner, tall) = (bar * steps as f32, pad + step * 2.0 + high);
             let area = [14.0 * unit, foot - tall, inner + 2.0 * pad, tall];
@@ -272,13 +273,13 @@ impl Hud {
             let columns = (inner / (painter.font.advance * small)) as usize;
             let head = match under {
                 Some(at) => {
-                    let begins = tally.from + tally.step * at as i64;
+                    let begins = tally.from.saturating_add(tally.step.saturating_mul(at as i64));
                     let of_chosen = if stage.selected.is_some() {
                         format!(", {} of what is chosen", chosen[at])
                     } else {
                         String::new()
                     };
-                    format!("{} to {}: {}{of_chosen}", clock(begins), clock(begins + tally.step), all[at])
+                    format!("{} to {}: {}{of_chosen}", clock(begins), clock(begins.saturating_add(tally.step)), all[at])
                 }
                 None => format!("{source} · {} · {}", tally.what, tally.note),
             };
