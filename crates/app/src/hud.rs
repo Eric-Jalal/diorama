@@ -113,13 +113,17 @@ impl Hud {
         let step = (painter.font.line * 1.12).round();
         let [wide, tall] = pointer.screen;
 
-        self.title(painter, stage, feeds, [margin, margin], pad, step);
+        let title = self.title(painter, stage, feeds, [margin, margin], pad, step);
         painter.text(margin, tall - margin - step, note, 0.85, ink(0x626A78, 1.0));
 
         let mut room = wide;
         if let Some(key) = stage.selected.clone() {
             let width = (46.0 * painter.font.advance + 2.0 * pad).min(wide * 0.46);
-            let area = [wide - width - margin, margin, width, tall - 2.0 * margin];
+            // The title grows with what it has to count; where it would run under the card, the
+            // card starts below it.
+            let left = wide - width - margin;
+            let top = if title[0] + title[2] > left - margin { title[1] + title[3] + margin / 2.0 } else { margin };
+            let area = [left, top, width, tall - top - margin];
             room = area[0];
             self.card(painter, stage, pointer, &key, area, pad, step);
         }
@@ -128,7 +132,16 @@ impl Hud {
         }
     }
 
-    fn title(&mut self, painter: &mut Painter, stage: &Stage, feeds: &Feeds, at: [f32; 2], pad: f32, step: f32) {
+    /// Paints the title and says where it lies.
+    fn title(
+        &mut self,
+        painter: &mut Painter,
+        stage: &Stage,
+        feeds: &Feeds,
+        at: [f32; 2],
+        pad: f32,
+        step: f32,
+    ) -> [f32; 4] {
         if self.tally.0 != stage.world.revision() || stage.world.revision() == 0 {
             let count = |status| stage.world.entities().filter(|entity| entity.status == status).count();
             self.tally = (stage.world.revision(), count(Status::Error), count(Status::Warn), stage.stray());
@@ -173,6 +186,11 @@ impl Hud {
             let what = if singles == 1 { "single point" } else { "single points" };
             parts.push((format!("   {singles} {what}"), ink(0x5CEBDF, 1.0)));
         }
+        let doors = stage.ways_in().len();
+        if doors > 0 {
+            let what = if doors == 1 { "way in" } else { "ways in" };
+            parts.push((format!("   {doors} {what}"), ink(0x5CEBDF, 1.0)));
+        }
         let pressed = stage.pressed();
         if pressed > 0 {
             parts.push((format!("   {pressed} pressed"), ink(0xFF8A1F, 1.0)));
@@ -185,6 +203,7 @@ impl Hud {
         for (text, color) in parts {
             x = painter.text(x, at[1] + pad / 2.0, &text, 1.0, color);
         }
+        area
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -269,6 +288,12 @@ impl Hud {
             if total > SHOWN {
                 rows.push(Row::Text(format!("… {} more", total - SHOWN)));
             }
+        }
+        if let Some((steps, way)) = stage.reached(key) {
+            let what = if steps == 1 { "step" } else { "steps" };
+            rows.extend([Row::Gap, Row::Head(format!("FROM OUTSIDE · {steps} {what}"))]);
+            let before = way.len().saturating_sub(1);
+            rows.extend(way.iter().take(before).filter_map(|on| stage.world.get(on)).map(|on| link(on, "→ ")));
         }
         if let Some(single) = stage.single(key) {
             let total = single.cut.len();

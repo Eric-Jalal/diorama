@@ -1,6 +1,6 @@
 use crate::lettering::{Inks, letter, line, most, room};
 use diorama_layout::{Item, Layout, Lod, Scene};
-use diorama_model::{Arrange, Key, Line as Drawn, Shape, Single, Status, World, single_points};
+use diorama_model::{Arrange, Key, Line as Drawn, Reach, Shape, Single, Status, World, reach, single_points};
 use diorama_render::{Board, Frame, Lies, Line, Painter, Script, Solid, hex, hung, linear, plate};
 
 /// The colours of a lamp: well, moving toward being so, unwell, failing.
@@ -99,6 +99,8 @@ pub struct Stage {
     pulsed: u64,
     /// The single points of failure of the world as it was last laid out.
     singles: Vec<Single>,
+    /// What can be reached from outside in that world, and in how many steps.
+    reach: Reach,
 }
 
 /// What passes along one drawn line: the links it stands for have their rates added and the
@@ -207,6 +209,7 @@ impl Stage {
             busiest: 0.0,
             pulsed: 0,
             singles: Vec::new(),
+            reach: Reach::default(),
         }
     }
 
@@ -215,6 +218,7 @@ impl Stage {
         if self.layout.revision() != self.world.revision() && self.stale > 0.08 {
             self.layout = Layout::build(&self.world);
             self.singles = single_points(&self.world);
+            self.reach = reach(&self.world);
             self.stale = 0.0;
             self.dirty = true;
             let world = &self.world;
@@ -274,6 +278,21 @@ impl Stage {
     /// What would be lost with a thing, if it is a single point of failure.
     pub fn single(&self, key: &str) -> Option<&Single> {
         self.singles.iter().find(|single| single.key == key)
+    }
+
+    /// How few steps from outside a thing is, and the way in to it.
+    pub fn reached(&self, key: &str) -> Option<(u32, Vec<Key>)> {
+        self.reach.steps(key).map(|steps| (steps, self.reach.way(key)))
+    }
+
+    /// The ways in: every thing one step from outside. What keeps something worth taking comes
+    /// first, then the rest by name.
+    pub fn ways_in(&self) -> Vec<Key> {
+        let keeps = |key: &Key| self.world.get(key).is_some_and(|thing| self.world.kind(&thing.kind).shape.keeps());
+        let mut doors: Vec<&Key> =
+            self.reach.reached().into_iter().filter(|(_, steps)| *steps == 1).map(|(key, _)| key).collect();
+        doors.sort_by_key(|key| (!keeps(key), (*key).clone()));
+        doors.into_iter().cloned().collect()
     }
 
     /// The keys of the things pressure gathers at, the hardest pressed first.
@@ -763,6 +782,7 @@ impl Stage {
         let mut lit = Vec::new();
         self.traffic(frame, sight);
         self.alone(frame, sight);
+        self.outside(frame, sight);
         for edge in &self.scene.edges {
             let chosen = [edge.from, edge.to]
                 .iter()
@@ -956,6 +976,56 @@ impl Stage {
                 let style = Line { color: faded(light, 0.8), width: 1.5 * sight.scale, ..Default::default() };
                 Stage::ring(frame, middle, reach * 1.32, style);
             }
+        }
+    }
+
+    /// Marks the ways in: a ring of dots, which do not move, round the foot of each thing that
+    /// is one step from outside, outside the ring of a single point. A thing that is shut with
+    /// ways in inside it has a fainter one. And for the thing that is chosen, the way in to it:
+    /// each step from outside drawn in the same colour, its dashes running inward.
+    fn outside(&self, frame: &mut Frame, sight: &Sight) {
+        if self.edges == Edges::Hidden {
+            return;
+        }
+        let light = hex(BUILT).map(|part| part * 2.4);
+        let mut marks: HashMap<usize, bool> = HashMap::new();
+        for key in self.ways_in() {
+            let Some(item) = self.layout.find(&key) else {
+                continue;
+            };
+            let shown = self.scene.shown(&self.layout, item);
+            *marks.entry(shown).or_default() |= shown == item;
+        }
+        for (item, itself) in marks {
+            let Some(shown) = self.scene.index(item).and_then(|slot| self.shown.get(slot)) else {
+                continue;
+            };
+            let (center, size) = self.seen(shown);
+            let middle = center - Vec3::Y * (size.y / 2.0 - 0.04);
+            let dash = 0.011 * middle.distance(sight.eye);
+            let color = faded(light, if itself { 0.95 } else { 0.5 });
+            let style = Line { color, width: 2.6 * sight.scale, dash, ..Default::default() };
+            Stage::ring(frame, middle, foot(self.layout.item(item), size) * 1.68, style);
+        }
+        let way = self.selected.as_ref().and_then(|key| self.reached(key)).map_or(Vec::new(), |(_, way)| way);
+        for step in way.windows(2) {
+            let ends = (self.layout.find(&step[0]), self.layout.find(&step[1]));
+            let (Some(from), Some(to)) = ends else {
+                continue;
+            };
+            let (from, to) = (self.scene.shown(&self.layout, from), self.scene.shown(&self.layout, to));
+            let Some((start, end)) = self.ends(from, to).filter(|_| from != to) else {
+                continue;
+            };
+            let dash = 0.035 * ((start.0 + end.0) / 2.0).distance(sight.eye);
+            let style = Line {
+                color: faded(light, 0.97),
+                width: 3.4 * sight.scale,
+                dash,
+                speed: dash * 1.4,
+                ..Default::default()
+            };
+            Stage::cable(frame, start, end, style);
         }
     }
 
@@ -1463,5 +1533,60 @@ mod tests {
         let frame = seen(&mut stage, middle + Vec3::new(0.0, 0.7, 0.7) * reach * 5.0, middle);
         assert!(built(&frame, 0.95).is_empty(), "none of them is in sight");
         assert_eq!(built(&frame, 0.5).len(), 48, "the island that holds them has one ring for all three");
+    }
+
+    #[test]
+    fn a_way_in_has_a_ring_of_dots_and_choosing_a_thing_draws_the_way_in_to_it() {
+        use diorama_model::{Line as How, Relation};
+        let mut stage = Stage::new();
+        stage.world.apply_all([
+            Delta::Kind(
+                Kind::new("internet").shape(Shape::Plaza).arrange(Arrange::Pack).size(6.0, 0.4, 6.0).open_at(1e-4),
+            ),
+            Delta::Kind(
+                Kind::new("island").shape(Shape::Isle).arrange(Arrange::Pack).size(6.0, 0.4, 6.0).open_at(1e-4),
+            ),
+            Delta::Kind(Kind::new("host").size(1.2, 1.0, 1.2)),
+            Delta::Kind(Kind::new("store").shape(Shape::Drum).size(1.2, 1.2, 1.2)),
+            Delta::Kind(Kind::new("calls").line(How::Cable)),
+        ]);
+        for (key, kind) in [("net", "internet"), ("net/people", "host"), ("in", "island"), ("in/front", "host")] {
+            let thing = Entity::new(key, kind);
+            let thing = if let Some((above, _)) = key.rsplit_once('/') { thing.inside(above) } else { thing };
+            stage.world.apply(Delta::Put(thing));
+        }
+        for (key, kind) in [("in/app", "host"), ("in/db", "store"), ("in/open", "store")] {
+            stage.world.apply(Delta::Put(Entity::new(key, kind).inside("in")));
+        }
+        for (from, to) in
+            [("net/people", "in/front"), ("in/front", "in/app"), ("in/app", "in/db"), ("net/people", "in/open")]
+        {
+            stage.world.apply(Delta::Link(Relation::new(from, to, "calls")));
+        }
+        stage.update(1.0, Vec3::new(0.0, 500.0, 500.0));
+        assert_eq!(stage.ways_in(), ["in/open".to_string(), "in/front".to_string()], "the store first, then the rest");
+        assert_eq!(stage.reached("in/db").map(|(steps, way)| (steps, way.len())), Some((3, 4)));
+        assert!(stage.reached("net/people").is_none(), "what is outside is not reached");
+
+        let (middle, reach) = stage.place("in").unwrap();
+        let eye = middle + Vec3::new(0.0, 0.7, 0.7) * reach * 6.0;
+        let frame = seen(&mut stage, eye, middle);
+        let rings = built(&frame, 0.95);
+        let dots: Vec<&Line> = rings.iter().filter(|piece| piece.speed == 0.0 && piece.dash > 0.0).collect();
+        assert_eq!(dots.len(), 2 * 48, "a ring of dots that do not move round each way in");
+        assert!(built(&frame, 0.97).is_empty(), "nothing is chosen: no way in is drawn");
+
+        stage.selected = Some("in/db".to_string());
+        let chosen = seen(&mut stage, eye, middle);
+        let way = built(&chosen, 0.97);
+        assert!(way.len() >= 3 * 12, "three steps, each a cable: {}", way.len());
+        assert!(way.iter().all(|piece| piece.speed > 0.0), "whose dashes run inward");
+        let (people, _) = stage.place("net/people").unwrap();
+        let (store, _) = stage.place("in/db").unwrap();
+        let nearest = |to: Vec3| way.iter().map(|piece| Vec3::from(piece.start).distance(to)).fold(f32::MAX, f32::min);
+        assert!(
+            nearest(people) < 1.5 && way.iter().any(|piece| Vec3::from(piece.end).distance(store) < 1.5),
+            "from outside to the thing"
+        );
     }
 }

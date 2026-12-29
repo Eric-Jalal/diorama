@@ -211,6 +211,15 @@ impl Shape {
         self.ground()
     }
 
+    /// Whether the shape is that of a thing that keeps what is worth taking: a store of data,
+    /// or a secret. A drum is one, and so is every token that is round; and a padlock.
+    pub const fn keeps(self) -> bool {
+        matches!(
+            self,
+            Shape::Drum | Shape::Chip | Shape::Bucket | Shape::Disk | Shape::Silo | Shape::Shelf | Shape::Lock
+        )
+    }
+
     /// How thick round ground is drawn when it is shut, in units.
     pub const LID: f32 = 1.6;
 

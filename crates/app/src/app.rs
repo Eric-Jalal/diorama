@@ -6,7 +6,7 @@ use diorama_model::{Key, Request, Source};
 use diorama_render::{Eye, Font, Frame, Light, Painter, Script};
 use glam::Vec3;
 
-const HINT: &str = "drag orbit · right-drag pan · scroll zoom · click select · double-click dive · / search · n next trouble · p next pressure · s next single point · e edges · esc back";
+const HINT: &str = "drag orbit · right-drag pan · scroll zoom · click select · double-click dive · / search · n next trouble · p next pressure · s next single point · x next way in · e edges · esc back";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Press {
@@ -245,6 +245,10 @@ impl App {
             }
             Press::Letter('n') => self.trouble(),
             Press::Letter('p') => self.pressure(),
+            Press::Letter('x') => {
+                let keys = self.stage.ways_in();
+                self.walk(&keys);
+            }
             Press::Letter('s') => {
                 let keys: Vec<Key> = self.stage.singles().iter().map(|single| single.key.clone()).collect();
                 self.walk(&keys);
@@ -615,5 +619,22 @@ mod tests {
             app.press(Press::Letter('s'));
             assert_eq!(app.stage.selected.as_ref(), Some(expected));
         }
+    }
+
+    #[test]
+    fn x_walks_the_ways_in() {
+        let mut app = app(0);
+        let doors = app.stage.ways_in();
+        assert_eq!(doors.len(), 3, "the simulated cluster has no outside, so its ingresses are the ways in");
+        let ingress = keys(&app, diorama_kube::INGRESS);
+        assert!(doors.iter().all(|door| ingress.contains(door)));
+        app.press(Press::Letter('x'));
+        assert_eq!(app.stage.selected.as_ref(), Some(&doors[0]));
+        let pod = keys(&app, POD).remove(0);
+        let (steps, way) = app.stage.reached(&pod).unwrap();
+        assert!(
+            steps >= 3 && way.first().is_some_and(|first| ingress.contains(first)),
+            "a pod is reached through an ingress: {way:?}"
+        );
     }
 }
