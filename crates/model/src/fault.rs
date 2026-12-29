@@ -132,7 +132,7 @@ pub const PHRASES: [&str; 3] = ["Exception in thread", "Traceback (most recent c
 
 /// What a line begins with when it goes on with a fault that was announced before it: what
 /// the fault was caused by, or, where the cause is printed first, what it was wrapped by.
-const CONTINUES: [&str; 2] = ["Caused by: ", "Wrapped by: "];
+pub const CONTINUES: [&str; 2] = ["Caused by: ", "Wrapped by: "];
 
 /// Whether text holds what announces a fault, anywhere in it: one of the phrases, or a name
 /// that ends as what is thrown is named and is followed as such a name is when it is

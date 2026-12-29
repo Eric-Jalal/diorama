@@ -1,0 +1,273 @@
+mod common;
+
+use common::loki::FakeLoki;
+use common::*;
+use diorama_lake::{
+    Budget, Lake, Loki, MILLI, Nanos, Narrow, SECOND, Slice, Template, Window, loki_pattern, loki_within,
+};
+use diorama_model::{faults, holds};
+use regex::Regex;
+
+const SELECT: &str = r#"{namespace=~".+"}"#;
+
+fn key() -> Template {
+    Template::read("k8s/demo/pod/{namespace}/{pod}").unwrap()
+}
+
+/// The pods of a made-up cluster, as (namespace, pod, service).
+const PODS: [(&str, &str, &str); 3] =
+    [("shop", "cart-1", "cart"), ("shop", "ledger-1", "ledger"), ("pay", "gateway-1", "gateway")];
+
+/// Prints lines to a pod's stream, a few milliseconds apart. With `beside`, the pod's name is
+/// not a label Loki indexed but something written beside each line, as newer shippers do.
+fn print(loki: &mut FakeLoki, dice: &mut Dice, pod: usize, beside: bool, lines: &[String], from: Nanos) -> Nanos {
+    let (namespace, name, service) = PODS[pod];
+    let mut at = from;
+    for line in lines {
+        at += (1 + dice.roll(4)) as Nanos * MILLI;
+        match beside {
+            true => loki.print(&[("namespace", namespace), ("service_name", service)], &[("pod", name)], at, line),
+            false => loki.print(&[("namespace", namespace), ("pod", name), ("container", "app")], &[], at, line),
+        }
+    }
+    at
+}
+
+fn reader(loki: FakeLoki) -> Loki<FakeLoki> {
+    Loki::new(loki, "http://loki.test:3100/", SELECT, key(), Vec::new())
+}
+
+#[test]
+fn the_pattern_loki_is_given_finds_what_announces_and_nothing_else() {
+    let pattern = Regex::new(&loki_pattern()).expect("a pattern Loki's kind of engine reads");
+    let mut dice = Dice(8);
+    let mut lines = log(&mut dice, 5000, &[JAVA, OTHER, PYTHON, RAISED, GO, NODE], 20);
+    lines.extend(
+        [
+            "java.lang.StackOverflowError",
+            "java.lang.StackOverflowError  ",
+            "AssertionError [ERR_ASSERTION]: the values are not equal",
+            "Exception in thread \"main\" com.shop.Boom",
+            "loaded ErrorBoundary and ExceptionMapper",
+            "errors=0 ERROR_COUNT=0 onError registered",
+            "request failed\njava.lang.StackOverflowError\n\tat a.B.c(B.java:1)",
+            r#"{"msg":"request failed","err":{"stack":"Error\n    at f (/app/a.js:1:2)"}}"#,
+            r#"{"log":"java.lang.StackOverflowError\n","stream":"stderr"}"#,
+            r#"{"message":"failed","error.type":"java.io.IOException"}"#,
+            r#"{"msg":"no Exception was raised","level":30}"#,
+        ]
+        .map(String::from),
+    );
+    let (mut held, mut plain) = (0, 0);
+    for line in &lines {
+        assert_eq!(pattern.is_match(line), holds(line), "{line}");
+        held += holds(line) as usize;
+        plain += !holds(line) as usize;
+    }
+    assert!(held > 300 && plain > 3000, "{held} lines hold it and {plain} do not");
+    // And what Loki keeps back: what announces nothing whatever it holds.
+    let within = Regex::new(&loki_within()).unwrap();
+    assert_eq!(loki_within(), "^([ \\t]|Caused by: |Wrapped by: )");
+    for line in &lines {
+        assert_eq!(pattern.is_match(line) && !within.is_match(line), diorama_model::announces(line), "{line}");
+    }
+}
+
+#[test]
+fn asked_through_loki_a_lake_gives_the_faults_that_reading_all_of_it_gives() {
+    for seed in 1..=6 {
+        let mut dice = Dice(seed * 13);
+        let mut loki = FakeLoki::default();
+        // Every other Loki has the pod's name beside the line and not among the labels;
+        // every third will not say which labels it indexed.
+        let beside = seed % 2 == 0;
+        loki.says_labels = seed % 3 != 0;
+        let mut whole = Vec::new();
+        let mut end = START;
+        for pod in 0..PODS.len() {
+            let lines = log(&mut dice, 12_000, &[JAVA, OTHER, PYTHON, RAISED, GO, NODE], 900);
+            end = end.max(print(&mut loki, &mut dice, pod, beside, &lines, START));
+            whole.push(told(faults(&lines.join("\n"))));
+        }
+        let held = loki.held();
+        let mut narrow = Narrow::new(reader(loki), Window::Between(START, end + SECOND)).lagging(0);
+        settle(&mut narrow, end + 2 * SECOND);
+        for (pod, all) in whole.iter().enumerate() {
+            let key = format!("k8s/demo/pod/{}/{}", PODS[pod].0, PODS[pod].1);
+            assert!(!all.is_empty());
+            assert_eq!(&told(narrow.faults(&key)), all, "{key}, seed {seed}");
+        }
+        let spent = narrow.lake().spent();
+        let handed = narrow.lake_mut().wire().handed;
+        assert!(handed * 20 < held as u64, "{handed} of {held} lines came over, seed {seed}");
+        assert!(spent.looked > 0 && spent.received > 0 && spent.asked > 2, "{spent:?}");
+    }
+}
+
+#[test]
+fn followed_through_loki_as_it_is_printed_a_lake_gives_what_reading_all_of_it_gives() {
+    let mut dice = Dice(31);
+    let logs: Vec<Vec<String>> =
+        (0..PODS.len()).map(|_| log(&mut dice, 5000, &[JAVA, OTHER, PYTHON, RAISED, GO, NODE], 250)).collect();
+    let mut printed: Vec<(Nanos, usize, &String)> = Vec::new();
+    for (pod, lines) in logs.iter().enumerate() {
+        let mut at = START;
+        for line in lines {
+            at += (1 + dice.roll(23)) as Nanos * MILLI;
+            printed.push((at, pod, line));
+        }
+    }
+    printed.sort_by_key(|(at, ..)| *at);
+    let end = printed.last().unwrap().0;
+    let budget = Budget { bodies: 3, ..Budget::default() };
+    let mut narrow = Narrow::new(reader(FakeLoki::default()).with(budget), Window::Last(3600 * SECOND));
+    let (mut next, mut now) = (0, START);
+    while now < end + 30 * SECOND {
+        now += 2 * SECOND;
+        while next < printed.len() && printed[next].0 <= now {
+            let (at, pod, line) = printed[next];
+            let (namespace, name, _) = PODS[pod];
+            let labels = [("namespace", namespace), ("pod", name), ("container", "app")];
+            narrow.lake_mut().wire().print(&labels, &[], at, line);
+            next += 1;
+        }
+        assert!(narrow.round(now).unwrap().failed.is_none());
+    }
+    settle(&mut narrow, now);
+    for (pod, lines) in logs.iter().enumerate() {
+        let key = format!("k8s/demo/pod/{}/{}", PODS[pod].0, PODS[pod].1);
+        assert_eq!(told(narrow.faults(&key)), told(faults(&lines.join("\n"))), "{key}");
+    }
+}
+
+#[test]
+fn what_loki_is_asked_is_a_count_the_lines_that_announce_and_one_stream_from_a_moment() {
+    let mut loki = FakeLoki::default();
+    let stack: Vec<String> = JAVA.lines().chain(["INFO carried on"]).map(String::from).collect();
+    print(&mut loki, &mut Dice(1), 0, false, &stack, START + SECOND);
+    print(&mut loki, &mut Dice(1), 2, true, &stack, START + 2 * SECOND);
+    let headers = vec![("X-Scope-OrgID".to_string(), "team-a".to_string())];
+    loki.tenant = Some("team-a".into());
+    let mut reader = Loki::new(loki, "http://loki.test:3100/", SELECT, key(), headers);
+    let slice = Slice { from: START, to: START + 60 * SECOND };
+
+    let heads = reader.heads(slice, 100, true).unwrap();
+    assert_eq!(heads.heads.len(), 2, "the two lines that announce; the causes and the calls stay with Loki");
+    assert!(
+        !heads.more && heads.heads[0].at < heads.heads[1].at,
+        "the oldest first, whichever way they were asked for"
+    );
+    assert_eq!(heads.heads[0].key, "k8s/demo/pod/shop/cart-1");
+    assert_eq!(
+        heads.heads[1].key, "k8s/demo/pod/pay/gateway-1",
+        "a name written beside the line makes a key as a label does"
+    );
+    let lines = format!("{SELECT} |~ `{}` !~ `{}`", loki_pattern(), loki_within());
+    assert_eq!(reader.wire().queries(), std::slice::from_ref(&lines));
+    let call = &reader.wire().calls[0];
+    assert!(call.url.starts_with("http://loki.test:3100/loki/api/v1/query_range?query=%7Bnamespace"), "{}", call.url);
+    assert!(
+        call.url.ends_with(&format!("&start={START}&end={}&limit=100&direction=backward", START + 60 * SECOND)),
+        "{}",
+        call.url
+    );
+    assert_eq!(
+        (call.method, call.headers.as_slice()),
+        ("GET", &[("X-Scope-OrgID".to_string(), "team-a".to_string())][..])
+    );
+
+    let counted = reader.count(slice, 10 * SECOND).unwrap().unwrap();
+    assert_eq!(
+        counted.of,
+        [("k8s/demo/pod/pay/gateway-1".to_string(), START, 1), ("k8s/demo/pod/shop/cart-1".to_string(), START, 1)]
+    );
+    assert_eq!(reader.wire().queries()[1], format!("sum by (namespace, pod) (count_over_time({lines} [10s]))"));
+
+    let bodies = reader.bodies(&heads.heads, 64, START + 62 * SECOND);
+    let first = bodies[0].as_ref().unwrap();
+    assert_eq!(first.len(), 8, "every line of the stream from the head on, not only those that match");
+    assert_eq!(
+        (first[0].at, first[0].text.as_str()),
+        (heads.heads[0].at, "java.lang.IllegalStateException: no connection to the store")
+    );
+    assert_eq!(bodies[1].as_ref().unwrap().len(), 8);
+    let queries = reader.wire().queries();
+    // Loki is asked once what its streams are indexed under. That picks the stream; what
+    // is written beside the line and tells one pod from another is filtered by.
+    assert_eq!(queries.len(), 4, "{queries:?}");
+    assert_eq!(queries[2], r#"{container="app", namespace="shop", pod="cart-1"}"#);
+    assert_eq!(queries[3], r#"{namespace="pay", service_name="gateway"} | pod="gateway-1""#);
+    let urls: Vec<String> = reader.wire().calls.iter().map(|call| call.url.clone()).collect();
+    let series: Vec<&String> = urls.iter().filter(|url| url.contains("/series?")).collect();
+    assert_eq!(series.len(), 1);
+    assert!(series[0].contains("match%5B%5D=%7Bnamespace%3D~%22.%2B%22%7D&start="), "{}", series[0]);
+    assert_eq!(reader.spent().asked, 5);
+}
+
+#[test]
+fn a_count_asked_for_in_pieces_is_the_count_asked_for_at_once() {
+    let mut dice = Dice(17);
+    let mut loki = FakeLoki::default();
+    let mut end = START;
+    for pod in 0..PODS.len() {
+        let lines = log(&mut dice, 3000, &[JAVA, NODE, PYTHON], 40);
+        end = end.max(print(&mut loki, &mut dice, pod, false, &lines, START + 3 * SECOND));
+    }
+    let mut reader = reader(loki);
+    let end = (end / SECOND + 2) * SECOND;
+    for step in [SECOND, 5 * SECOND, 10 * SECOND, 60 * SECOND] {
+        let mut at_once = reader.count(Slice { from: START, to: end }, step).unwrap().unwrap().of;
+        at_once.sort();
+        assert!(at_once.iter().map(|(_, _, count)| count).sum::<u64>() > 100);
+        // As a store is followed: a few seconds at a time, cut anywhere.
+        let mut in_pieces: std::collections::BTreeMap<(String, Nanos), u64> = Default::default();
+        let mut from = START;
+        while from < end {
+            let to = (from + (1 + dice.roll(7)) as Nanos * SECOND).min(end);
+            for (key, at, count) in reader.count(Slice { from, to }, step).unwrap().unwrap().of {
+                assert_eq!(at % step, 0, "a count is of a step that begins on a multiple of its length");
+                *in_pieces.entry((key, at)).or_default() += count;
+            }
+            from = to;
+        }
+        let in_pieces: Vec<(String, Nanos, u64)> =
+            in_pieces.into_iter().map(|((key, at), count)| (key, at, count)).collect();
+        assert_eq!(in_pieces, at_once, "in steps of {} s", step / SECOND);
+    }
+}
+
+#[test]
+fn what_loki_refuses_is_said_and_what_it_cannot_count_is_counted_here() {
+    let mut loki = FakeLoki { tenant: Some("team-a".into()), ..FakeLoki::default() };
+    let stack: Vec<String> = JAVA.lines().chain(["INFO carried on"]).map(String::from).collect();
+    for pod in 0..PODS.len() {
+        print(&mut loki, &mut Dice(1), pod, false, &stack, START + SECOND);
+    }
+    // Asked without the tenant's name, Loki refuses, and why is said as Loki says it.
+    let mut unnamed = reader(loki);
+    let slice = Slice { from: START, to: START + 60 * SECOND };
+    assert_eq!(unnamed.heads(slice, 100, true).unwrap_err(), "loki answered 401: no org id");
+    // A Loki that will count no more than two series apart: it is not asked to count again.
+    let mut loki = FakeLoki { series: 2, ..FakeLoki::default() };
+    for pod in 0..PODS.len() {
+        print(&mut loki, &mut Dice(1), pod, false, &stack, START + SECOND);
+    }
+    let mut narrow = Narrow::new(reader(loki), Window::Between(START, START + 60 * SECOND)).lagging(0);
+    let round = narrow.round(START + 120 * SECOND).unwrap();
+    let tally = round.tally.unwrap();
+    assert_eq!(narrow.seen().faults, 3, "the faults are read all the same");
+    let of_pods: u32 = tally.of.iter().filter(|(key, _)| !key.contains("fault-")).flat_map(|(_, counts)| counts).sum();
+    assert_eq!(of_pods, 3, "and the heads that came are counted in Loki's place");
+    let counts = narrow.lake_mut().wire().queries().iter().filter(|query| query.starts_with("sum by")).count();
+    narrow.round(START + 121 * SECOND).unwrap();
+    let after = narrow.lake_mut().wire().queries().iter().filter(|query| query.starts_with("sum by")).count();
+    assert_eq!(counts, after, "it is not asked for a count again");
+    // More is asked for than Loki gives at once: Loki says so, and so is it said here.
+    let mut small = reader(FakeLoki { most: 50, ..FakeLoki::default() });
+    assert!(
+        small
+            .heads(slice, 100, true)
+            .unwrap_err()
+            .starts_with("loki answered 400: max entries limit per query exceeded")
+    );
+}

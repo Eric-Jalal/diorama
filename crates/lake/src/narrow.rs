@@ -30,8 +30,13 @@ impl Window {
     pub fn bounds(self, now: Nanos, lag: Nanos) -> Slice {
         let ready = (now - lag).div_euclid(SECOND) * SECOND;
         match self {
-            Window::Last(span) => Slice { from: ready - span, to: ready },
-            Window::Between(from, to) => Slice { from, to: to.min(ready).max(from) },
+            Window::Last(span) => Slice { from: ready - span.div_euclid(SECOND) * SECOND, to: ready },
+            // A stretch that stands still begins and ends on whole seconds too, and takes in
+            // the seconds it touches: stores count by the second.
+            Window::Between(from, to) => {
+                let (from, to) = (from.div_euclid(SECOND) * SECOND, (to + SECOND - 1).div_euclid(SECOND) * SECOND);
+                Slice { from, to: to.min(ready).max(from) }
+            }
         }
     }
 

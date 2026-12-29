@@ -4,11 +4,19 @@
 //! that follow one. How much there is in the lake decides what the store has to do, and not
 //! what comes over the wire.
 
+mod ask;
+mod http;
+mod loki;
 mod memory;
 mod narrow;
+mod sigv4;
 
+pub use ask::Template;
+pub use http::{Answer, Call, Http, Wire, refused};
+pub use loki::{Loki, pattern as loki_pattern, within as loki_within};
 pub use memory::Memory;
 pub use narrow::{Narrow, Round, Seen, Window};
+pub use sigv4::{Keys, sign, signing_key};
 
 /// A moment, in nanoseconds since the beginning of 1970.
 pub type Nanos = i64;
