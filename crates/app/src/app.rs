@@ -426,7 +426,12 @@ mod tests {
     #[test]
     fn a_tie_to_a_node_is_drawn_only_when_one_of_its_ends_is_chosen() {
         let mut app = app(0);
-        let dashed = |app: &App| links(app).iter().filter(|line| line.dash > 0.0).count();
+        // A tie that is drawn is drawn as a link of what is chosen: in its bright colour.
+        let lit = diorama_render::hex(0xDDFD02).map(|part| part * 2.4);
+        let bright = move |line: &&diorama_render::Line| {
+            line.color[..3].iter().zip(lit).all(|(one, other)| (one - other).abs() < 1e-4)
+        };
+        let dashed = move |app: &App| app.frame.lines.iter().filter(bright).count();
         let ties = app.stage.world.relations().filter(|tie| tie.kind == diorama_kube::RUNS).count();
         assert!(ties > 30, "every pod is tied to the node it runs on: {ties}");
         assert_eq!(dashed(&app), 0, "and none of the ties is drawn");

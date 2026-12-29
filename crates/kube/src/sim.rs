@@ -1,8 +1,8 @@
 use crate::{
-    By, CLUSTER, CONTAINER, DAEMONSET, DEPLOYMENT, INGRESS, INIT, Keys, MACHINES, NAMESPACE, NODE, PENDING, POD,
+    By, CALLS, CLUSTER, CONTAINER, DAEMONSET, DEPLOYMENT, INGRESS, INIT, Keys, MACHINES, NAMESPACE, NODE, PENDING, POD,
     ROUTES, RUNS, SERVICE, SIDECAR, STATEFULSET, kinds,
 };
-use diorama_model::{Delta, Detail, Entity, Key, Port, Relation, Request, Source, SourceState, Status};
+use diorama_model::{Delta, Detail, Entity, Flow, Key, Port, Relation, Request, Source, SourceState, Status};
 use std::collections::BTreeMap;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
@@ -73,6 +73,56 @@ const WORKLOADS: &[Workload] = &[
     served(work("ingress", "ingress-nginx", Form::Deployment, 0, &["controller"], &[]), 443, "", false),
 ];
 const ZONES: [&str; 3] = ["europe-north1-a", "europe-north1-b", "europe-north1-c"];
+
+/// Who calls whom: a workload, one it calls, and how much of what it passes on goes there. A
+/// caller stands before what it calls in the list of workloads.
+const CALLED: &[(&str, &str, f32)] = &[
+    ("web", "api", 1.0),
+    ("api", "cart", 0.4),
+    ("api", "search", 0.3),
+    ("api", "postgres", 0.9),
+    ("api", "kafka", 0.2),
+    ("cart", "redis", 1.0),
+    ("gateway", "ledger", 1.0),
+    ("ledger", "postgres", 1.0),
+    ("ledger", "kafka", 0.6),
+];
+
+/// A host, what comes in for it, and the workloads behind it with the share each gets.
+type Arrival = (&'static str, f32, &'static [(&'static str, f32)]);
+
+/// What comes in from outside for a host in a second, for each step of the cluster's size, and
+/// how it is shared among the workloads behind the host.
+const ARRIVES: &[Arrival] = &[
+    ("shop.example.com", 80.0, &[("web", 0.6), ("api", 0.4)]),
+    ("pay.example.com", 20.0, &[("gateway", 1.0)]),
+    ("ops.example.com", 2.0, &[("grafana", 1.0)]),
+];
+
+/// A surge of what comes in for a host: it returns every so many steps, starts so many steps
+/// into each round, lasts so many, and at its height multiplies what comes in by so much.
+const SURGES: &[(&str, u64, u64, u64, f32)] =
+    &[("shop.example.com", 80, 25, 30, 2.4), ("pay.example.com", 110, 70, 24, 3.0)];
+
+/// How much one pod of a workload takes in a second.
+fn takes(workload: &str) -> f32 {
+    match workload {
+        "web" => 120.0,
+        "api" => 110.0,
+        "cart" => 140.0,
+        "search" => 90.0,
+        "gateway" => 50.0,
+        "ledger" => 60.0,
+        "postgres" => 150.0,
+        "redis" => 300.0,
+        "kafka" => 200.0,
+        _ => 40.0,
+    }
+}
+
+/// How much of the pressure on what a workload calls is felt by what calls the workload: a
+/// queue that forms at the far end reaches back, weaker each step.
+const BACK: f32 = 0.7;
 
 struct Rng(u64);
 
@@ -266,6 +316,97 @@ impl Sim {
                 out.push(Delta::Link(Relation::new(&key, self.keys.service(workload.space, workload.name), ROUTES)));
             }
         }
+        out.extend(self.flows());
+        out
+    }
+
+    /// The key of the service of a workload, by the workload's name.
+    fn serving(&self, name: &str) -> Option<(usize, Key)> {
+        let index = WORKLOADS.iter().position(|workload| workload.name == name)?;
+        Some((index, self.keys.service(WORKLOADS[index].space, name)))
+    }
+
+    /// How much more than usual comes in for a host at this step: a slow swell, and now and
+    /// then a surge that rises and falls.
+    fn swell(&self, host: &str) -> f32 {
+        let turn = self.tick as f32 / 45.0 * std::f32::consts::TAU;
+        let swell = 1.0 + 0.2 * (turn + host.len() as f32).sin();
+        let surge =
+            SURGES.iter().filter(|surge| surge.0 == host).fold(1.0, |most: f32, &(_, every, from, long, times)| {
+                let into = (self.tick % every) as f32 - from as f32;
+                let height = if into > 0.0 && into < long as f32 {
+                    (into / long as f32 * std::f32::consts::PI).sin().powi(2)
+                } else {
+                    0.0
+                };
+                most.max(1.0 + (times - 1.0) * height)
+            });
+        swell * surge
+    }
+
+    /// What passes through the cluster at this step. What comes in for each host goes to the
+    /// services behind it; a workload passes on what it can take, shared among what it calls;
+    /// a service hands what its workload takes to the pods that are ready. The pressure on a
+    /// link is what arrives at its far end against what that can take, or, if it is more, most
+    /// of the pressure the far end itself is under from what it calls.
+    pub fn flows(&self) -> Vec<Delta> {
+        let size = (self.nodes.len() / 2).max(1) as f32;
+        let ready =
+            |index: usize| self.pods.iter().filter(move |(_, pod)| pod.workload == index && pod.status == Status::Ok);
+        let room: Vec<f32> = WORKLOADS
+            .iter()
+            .enumerate()
+            .map(|(index, workload)| (ready(index).count() as f32 * takes(workload.name)).max(1.0))
+            .collect();
+        let mut arrives = vec![0.0f32; WORKLOADS.len()];
+        let mut links: Vec<(Relation, f32, usize)> = Vec::new();
+        for &(host, base, shares) in ARRIVES {
+            let Some(first) = WORKLOADS.iter().find(|workload| workload.host == host) else {
+                continue;
+            };
+            let ingress = self.keys.ingress(first.space, host.split('.').next().unwrap_or(host));
+            let rate = base * size * self.swell(host);
+            for &(name, share) in shares {
+                if let Some((index, service)) = self.serving(name) {
+                    arrives[index] += rate * share;
+                    links.push((Relation::new(&ingress, service, ROUTES), rate * share, index));
+                }
+            }
+        }
+        for (index, workload) in WORKLOADS.iter().enumerate() {
+            let passes = arrives[index].min(room[index]);
+            for &(_, called, share) in CALLED.iter().filter(|call| call.0 == workload.name) {
+                if let (Some((_, from)), Some((to, service))) = (self.serving(workload.name), self.serving(called)) {
+                    arrives[to] += passes * share;
+                    links.push((Relation::new(from, service, CALLS), passes * share, to));
+                }
+            }
+        }
+        let own: Vec<f32> = arrives.iter().zip(&room).map(|(arrives, room)| arrives / room).collect();
+        let mut felt = own.clone();
+        for (index, workload) in WORKLOADS.iter().enumerate().rev() {
+            for &(_, called, _) in CALLED.iter().filter(|call| call.0 == workload.name) {
+                if let Some((to, _)) = self.serving(called) {
+                    felt[index] = felt[index].max(BACK * felt[to]);
+                }
+            }
+        }
+        let round = |value: f32, to: f32| (value * to).round() / to;
+        let mut out: Vec<Delta> = links
+            .into_iter()
+            .map(|(link, rate, to)| {
+                Delta::Flow(Flow::new(&link, round(rate, 10.0)).pressed(round(felt[to].min(2.0), 100.0)))
+            })
+            .collect();
+        for (index, workload) in WORKLOADS.iter().enumerate().filter(|(_, workload)| workload.port > 0) {
+            let pods: Vec<&Key> = ready(index).map(|(key, _)| key).collect();
+            let service = self.keys.service(workload.space, workload.name);
+            let each = arrives[index].min(room[index]) / pods.len().max(1) as f32;
+            for pod in pods {
+                let link = Relation::new(&service, pod, ROUTES);
+                out.push(Delta::Flow(Flow::new(&link, round(each, 10.0)).pressed(round(own[index].min(2.0), 100.0))));
+            }
+        }
         out
     }
 
@@ -300,6 +441,7 @@ impl Sim {
             42..45 => self.trouble(&mut out),
             _ => {}
         }
+        out.extend(self.flows());
         out
     }
 

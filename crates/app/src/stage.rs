@@ -830,6 +830,9 @@ impl Stage {
         if self.edges == Edges::Hidden {
             return;
         }
+        // With only the links of what is chosen shown, only what passes to and from it is.
+        let only = self.edges == Edges::Chosen;
+        let mut gathers: HashMap<usize, f32> = HashMap::new();
         for (&(from, to, wire), passing) in &self.passing {
             let wire = self.layout.wire(wire);
             if wire.line == Drawn::Thread && self.layout.item(from).zone != self.layout.item(to).zone {
@@ -844,6 +847,13 @@ impl Stage {
             };
             let chosen =
                 [from, to].iter().any(|&end| self.within(end, &self.selected) || self.within(end, &self.hovered));
+            if only && !chosen {
+                continue;
+            }
+            if passing.rate > 0.0 && passing.pressure >= PRESSED {
+                let held = gathers.entry(to).or_default();
+                *held = held.max(passing.pressure);
+            }
             let share = if self.busiest > 0.0 { (passing.rate / self.busiest).sqrt() } else { 0.0 };
             let pressed = passing.pressure.clamp(0.0, 1.0);
             let moving = passing.rate > 0.0;
@@ -876,7 +886,7 @@ impl Stage {
         }
         // Where the pressure is: a ring in its colour round the foot of the thing at the far
         // end of each pressed line, so that the place is found from where the lines are thin.
-        for (item, pressure) in self.points() {
+        for (item, pressure) in gathers {
             let Some(shown) = self.scene.index(item).and_then(|slot| self.shown.get(slot)) else {
                 continue;
             };
