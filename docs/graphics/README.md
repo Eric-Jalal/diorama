@@ -21,6 +21,7 @@ the commit they were written against.
 | What can be reached from outside: steps, ways in, and the way to a chosen thing | [reach.md](reach.md) |
 | The card of a chosen thing: parts that fold, lists that unfold | [card.md](card.md) |
 | Views: the city (dense, by what belongs to what) and the country (wide, only networks enclose) | [views.md](views.md) |
+| Faults: an exception read out of a log, as a stack beside what broke, down to the line | [faults.md](faults.md) |
 | What each provider's things are for: the catalogue of Kubernetes, Argo CD, AWS and Google Cloud | [resources.md](resources.md) |
 
 ## Change log
@@ -86,3 +87,6 @@ the commit they were written against.
 - 2026-12-29: [views.md](views.md) written (decisions D116 to D121): one world, two layouts. The
   layout there was is the city; the country is wide, only a network encloses in it, and a
   connection between networks is a wall with a gate.
+- 2026-12-29: [faults.md](faults.md) written (decisions D122 to D126): what a program printed when
+  it broke is read (Java, Python, Go, Node) and stands as a stack beside the container, the
+  call that threw on top; the card reads down to the file and the line.

@@ -50,6 +50,12 @@ namespace is open ground, and a connection between networks is a wall with a gat
 
 ![The country: a cluster as one sphere, its workloads standing apart](docs/shots/68-country-cluster.png)
 
+What a program printed when it broke is read out of its log and stands beside the container as
+a small stack: one plate for each call, the call that threw on top. Its card reads down to the
+file and the line.
+
+![A crashing pod opened, with its fault as a stack and the stack read on the card](docs/shots/71-fault.png)
+
 Of all the ways in to a thing, what they all pass guards it: one control there cuts them all.
 
 ![A database chosen: its two guards listed, one of them ringed](docs/shots/66-guards.png)
