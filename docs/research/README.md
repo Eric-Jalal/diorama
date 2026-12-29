@@ -19,7 +19,7 @@ It breaks down into these, each with where it stands.
 | Q2 | Can one see where pressure is, and where it starts? | drawn and tested on a model of traffic; nothing measured from a real system | [traffic](../graphics/traffic.md) |
 | Q3 | Can one see what fails alone, and what it takes with it? | worked out from links; every link is taken to be needed | [single points](../graphics/single-points.md) |
 | Q4 | Do the colours that carry meaning hold for every kind of colour vision? | measured; one colour changed, seven weak pairs known | [colour-vision.md](colour-vision.md) |
-| Q5 | Can one see what can be reached from outside, and by which way? | not begun | |
+| Q5 | Can one see what can be reached from outside, and by which way? | ~~not begun~~ since 2026-12-29: steps from outside, ways in and the way to a thing, from links alone; no flaws, ports or permissions | [reach](../graphics/reach.md) |
 | Q6 | Does every level of zoom read, and can what is shown unfold and fold? | names, signs and opening by distance are in; lists do not unfold yet | [names](../graphics/names.md), [islands](../graphics/islands.md) |
 | Q7 | Is it better in a headset than on a screen, and by how much? | not tried: no headset here | [vision-pro](../vision-pro.md) |
 
@@ -59,3 +59,4 @@ Three ways of testing are in use, and one is missing:
 ## Studies
 
 - 2026-12-29: [colour-vision.md](colour-vision.md), Q4.
+- 2026-12-29: [../graphics/reach.md](../graphics/reach.md), Q5.
