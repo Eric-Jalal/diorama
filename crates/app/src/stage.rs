@@ -300,10 +300,25 @@ impl Stage {
         nearest.map(|(steps, under)| (steps, self.reach.way(under)))
     }
 
+    /// Whether a thing keeps what is worth taking: a store of data, or a secret.
+    pub fn keeps(&self, key: &str) -> bool {
+        self.world.get(key).is_some_and(|thing| self.world.kind(&thing.kind).shape.keeps())
+    }
+
+    /// The things that stand on every way in to a thing, the outermost first.
+    pub fn guards(&self, key: &str) -> Vec<Key> {
+        self.reach.guards(key)
+    }
+
+    /// The stores and secrets that can be reached only through a thing.
+    pub fn guarded(&self, key: &str) -> Vec<Key> {
+        self.reach.behind(key).into_iter().filter(|behind| self.keeps(behind)).cloned().collect()
+    }
+
     /// The ways in: every thing one step from outside. What keeps something worth taking comes
     /// first, then the rest by name.
     pub fn ways_in(&self) -> Vec<Key> {
-        let keeps = |key: &Key| self.world.get(key).is_some_and(|thing| self.world.kind(&thing.kind).shape.keeps());
+        let keeps = |key: &Key| self.keeps(key);
         let mut doors: Vec<&Key> =
             self.reach.reached().into_iter().filter(|(_, steps)| *steps == 1).map(|(key, _)| key).collect();
         doors.sort_by_key(|key| (!keeps(key), (*key).clone()));
@@ -1042,6 +1057,29 @@ impl Stage {
             };
             Stage::cable(frame, start, end, style);
         }
+        // And what stands on every way in to it: a double ring round each of its guards.
+        let guards = self.selected.as_ref().map_or(Vec::new(), |key| self.guards(key));
+        let found = guards.iter().filter_map(|key| self.layout.find(key));
+        let mut ringed: Vec<usize> = found.map(|item| self.scene.shown(&self.layout, item)).collect();
+        ringed.sort_unstable();
+        ringed.dedup();
+        for item in ringed {
+            let Some(shown) = self.scene.index(item).and_then(|slot| self.shown.get(slot)) else {
+                continue;
+            };
+            let (center, size) = self.seen(shown);
+            let middle = center - Vec3::Y * (size.y / 2.0 - 0.04);
+            let reach = foot(self.layout.item(item), size);
+            // Round a thing the rings lie outside those of a single point and a way in; round
+            // ground they lie just off its rim.
+            let on = self.world.get(&self.layout.item(item).key);
+            let ground = on.is_some_and(|on| self.world.kind(&on.kind).shape.ground());
+            let rings = if ground { [1.03, 1.07] } else { [1.86, 1.98] };
+            let style = Line { color: faded(light, 0.88), width: 1.5 * sight.scale, ..Default::default() };
+            for ring in rings {
+                Stage::ring(frame, middle, reach * ring, style);
+            }
+        }
     }
 
     /// The things pressure gathers at: the far end of every pressed line that is drawn, each
@@ -1603,5 +1641,12 @@ mod tests {
             nearest(people) < 1.5 && way.iter().any(|piece| Vec3::from(piece.end).distance(store) < 1.5),
             "from outside to the thing"
         );
+
+        assert_eq!(stage.guards("in/db"), ["in/front".to_string(), "in/app".to_string()], "the outermost first");
+        assert_eq!(stage.guarded("in/front"), ["in/db".to_string()], "the open store is not behind it");
+        assert_eq!(built(&chosen, 0.88).len(), 2 * 2 * 48, "a double ring round each of its two guards");
+        assert!(built(&frame, 0.88).is_empty(), "and none while nothing is chosen");
+        stage.selected = Some("in/open".to_string());
+        assert!(built(&seen(&mut stage, eye, middle), 0.88).is_empty(), "a store with no guard has no such ring");
     }
 }
