@@ -17,6 +17,7 @@ the commit they were written against.
 | Shapes for what things do: a store, a queue, a secret, a person, and fourteen more | [roles.md](roles.md) |
 | Tokens: how the shapes for what things do are drawn now, and what was looked at first | [tokens.md](tokens.md) |
 | Traffic and pressure: what passes along a link, how hard it presses, and where the pressure gathers | [traffic.md](traffic.md) |
+| Single points of failure: what fails alone, how it is found, and what would be lost with it | [single-points.md](single-points.md) |
 | What each provider's things are for: the catalogue of Kubernetes, Argo CD, AWS and Google Cloud | [resources.md](resources.md) |
 
 ## Change log
@@ -58,3 +59,6 @@ the commit they were written against.
   purposes in [resources.md](resources.md), whose frames show the first drawing.
 - 2026-12-29: [traffic.md](traffic.md) written (decisions D85 to D90): a link may carry a rate and
   a pressure, drawn as width, pulses and colour, with a ring where the pressure gathers.
+- 2026-12-29: [single-points.md](single-points.md) written (decisions D91 to D95): single points of
+  failure are worked out from the links and marked. Marked in place: the colour of a stray
+  link in [networks.md](networks.md).

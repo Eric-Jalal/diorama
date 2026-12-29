@@ -78,7 +78,8 @@ kind gets threads, as before.
 around it ([`zone`](https://github.com/Eric-Jalal/diorama/blob/b82cf98088815aa68d304029fa7d0cf5846ea8e3/crates/layout/src/layout.rs#L35)). A link whose kind says how it is
 drawn is a connection somebody decided on: the interconnect, the VPN, the cable to the load
 balancer. A thread whose two ends stand on different ground is one nobody declared. It is
-drawn in orange-red dashes whether or not routes are shown, and the title counts them. In the
+drawn in ~~orange-red~~ dashes (**since 2026-12-29** in the colour of what is wrong with how a world
+is built, a magenta: [single-points.md](single-points.md), D93) whether or not routes are shown, and the title counts them. In the
 example there is one, on purpose: anyone on the internet reaches the database of the dev
 network.
 

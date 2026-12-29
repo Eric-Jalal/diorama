@@ -118,7 +118,9 @@ drawn at the rack, as quiet links are, so that the faces of the racks stay clear
 - 2026-12-29: pressure does not travel by itself. A source must say that the line into a
   caller is pressed because the thing it calls is; the engine does not work that out.
 - 2026-12-29: a link that strays across a boundary keeps its warning and does not show what
-  passes along it. Its red is near the red of a pressed line.
+  passes along it. ~~Its red is near the red of a pressed line.~~ **Resolved 2026-12-29**: it
+  has the colour of what is wrong with how a world is built
+  ([single-points.md](single-points.md), D93).
 - 2026-12-29: one colour for a line says nothing of errors or of how long an answer takes;
   a source has to fold those into the pressure it gives.
 - 2026-12-29: the panel of a chosen thing does not yet list what passes in and out of it.

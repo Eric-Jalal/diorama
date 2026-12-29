@@ -175,6 +175,18 @@ fn the_lines_the_documents_show_are_lines_the_engine_reads() {
         assert!(matches!(read(line), Line::Delta(diorama_model::Delta::Flow(_))), "not a flow: {line}");
     }
 
+    let single = std::fs::read_to_string(root.join("docs/graphics/single-points.md")).unwrap();
+    let said: Vec<&str> = single.lines().filter(|line| line.starts_with(r#"{"op":"#)).collect();
+    assert_eq!(said.len(), 3, "how many there are is shown on two kinds and one thing");
+    let mut counted = World::new();
+    for line in said {
+        let Line::Delta(delta) = read(line) else { panic!("the guide shows a line that is not a change: {line}") };
+        counted.apply(delta);
+    }
+    assert_eq!(counted.kind("deployment").copies, diorama_model::Copies::Members);
+    assert_eq!(counted.kind("object store").copies, diorama_model::Copies::Many);
+    assert_eq!(counted.get("db").and_then(|db| db.attrs.get("copies")).map(String::as_str), Some("2"));
+
     let shapes = std::fs::read_to_string(root.join("docs/graphics/shapes.md")).unwrap();
     let kinds: Vec<&str> = shapes.lines().filter(|line| line.starts_with(r#"{"op":"#)).collect();
     assert_eq!(kinds.len(), 3, "the shapes are shown on three kinds");
