@@ -34,6 +34,11 @@ a ring marks the thing the pressure gathers at.
 
 ![Traffic and pressure in the estate](docs/shots/53-traffic.png)
 
+A thing there is only one of, on which others rest, is found from the links and marked with a
+ring of dashes. Choosing it shows what would be lost with it.
+
+![A single point chosen: what would be lost is ringed and listed](docs/shots/56-single-point-chosen.png)
+
 ## Run
 
 ```
@@ -65,6 +70,7 @@ named; it never uses whichever one happens to be current.
 | `/` | search |
 | `n` | next thing that is failing or unwell |
 | `p` | next place where pressure gathers, hardest first |
+| `s` | next single point of failure, the one with the most to lose first |
 | `e` | routes: all, selected, none |
 | `f`, `h` | frame the selection, home |
 

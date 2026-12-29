@@ -166,7 +166,12 @@ impl Hud {
         }
         if self.tally.3 > 0 {
             let what = if self.tally.3 == 1 { "stray link" } else { "stray links" };
-            parts.push((format!("   {} {what}", self.tally.3), ink(0xFF7A3D, 1.0)));
+            parts.push((format!("   {} {what}", self.tally.3), ink(0xFF5FD6, 1.0)));
+        }
+        let singles = stage.singles().len();
+        if singles > 0 {
+            let what = if singles == 1 { "single point" } else { "single points" };
+            parts.push((format!("   {singles} {what}"), ink(0xFF5FD6, 1.0)));
         }
         let pressed = stage.pressed();
         if pressed > 0 {
@@ -261,6 +266,16 @@ impl Hud {
             let total = linked.len();
             rows.extend([Row::Gap, Row::Head(format!("LINKS · {total}"))]);
             rows.extend(linked.into_iter().take(SHOWN));
+            if total > SHOWN {
+                rows.push(Row::Text(format!("… {} more", total - SHOWN)));
+            }
+        }
+        if let Some(single) = stage.single(key) {
+            let total = single.cut.len();
+            rows.extend([Row::Gap, Row::Head(format!("IF IT FAILS · {total}"))]);
+            rows.extend(
+                single.cut.iter().filter_map(|lost| stage.world.get(lost)).take(SHOWN).map(|lost| link(lost, "")),
+            );
             if total > SHOWN {
                 rows.push(Row::Text(format!("… {} more", total - SHOWN)));
             }

@@ -1,5 +1,5 @@
 use diorama_catalog::{ENTRIES, Family, Is, Provider, entry, kinds, legend};
-use diorama_model::{Arrange, Delta, Shape, World};
+use diorama_model::{Arrange, Copies, Delta, Shape, World};
 use std::collections::{HashMap, HashSet};
 
 #[test]
@@ -221,5 +221,33 @@ fn the_example_estates_say_what_there_is_and_the_catalogue_how_it_is_drawn() {
             let group = world.get(member.parent.as_ref().unwrap()).unwrap();
             assert_eq!(entry(&group.kind).unwrap().is, Is::Group, "{} is one of a group", member.key);
         }
+    }
+}
+
+#[test]
+fn a_kind_says_how_many_there_are_of_it() {
+    let copies = |id: &str| entry(id).unwrap().kind().copies;
+    for one in ["AWS::EC2::NatGateway", "AWS::RDS::DBInstance", "AWS::EC2::Instance", "AWS::ElastiCache::CacheCluster"]
+    {
+        assert_eq!(copies(one), Copies::One, "{one}: when it fails nothing stands in");
+    }
+    for one in ["AWS::EC2::Volume", "AWS::Redshift::Cluster", "sqladmin.googleapis.com/Instance", "k8s/node"] {
+        assert_eq!(copies(one), Copies::One, "{one}");
+    }
+    for many in ["AWS::S3::Bucket", "AWS::EC2::InternetGateway", "AWS::DynamoDB::Table", "AWS::Lambda::Function"] {
+        assert_eq!(copies(many), Copies::Many, "{many}: its provider keeps it in several places");
+    }
+    for many in ["AWS::SQS::Queue", "AWS::IAM::Role", "k8s/secret", "k8s/service", "storage.googleapis.com/Bucket"] {
+        assert_eq!(copies(many), Copies::Many, "{many}");
+    }
+    for entry in ENTRIES {
+        let said = entry.kind().copies;
+        assert_eq!(
+            said == Copies::Members,
+            entry.is == Is::Group,
+            "{}: a group, and only a group, is its members",
+            entry.id
+        );
+        assert_eq!(said, entry.copies());
     }
 }

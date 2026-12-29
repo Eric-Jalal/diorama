@@ -269,6 +269,26 @@ pub enum Line {
     Tie,
 }
 
+/// How many of a thing of this kind there are to do its work: what a failure of one of them
+/// takes away.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Copies {
+    /// One: when it fails, nothing stands in for it.
+    #[default]
+    One,
+    /// As many as it has members: a group, whose members stand in for each other.
+    Members,
+    /// Many, kept by whoever runs it: nothing of its own to fail alone.
+    Many,
+}
+
+impl Copies {
+    fn is_one(&self) -> bool {
+        *self == Copies::One
+    }
+}
+
 /// How a kind sets out what is inside it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -309,6 +329,10 @@ pub struct Kind {
     pub order: i32,
     #[serde(default)]
     pub open_at: f32,
+    /// How many of a thing of this kind there are. A thing may say otherwise of itself, in an
+    /// attribute `copies`: a number, or `many`.
+    #[serde(default, skip_serializing_if = "Copies::is_one")]
+    pub copies: Copies,
 }
 
 fn unit() -> [f32; 3] {
@@ -331,6 +355,7 @@ impl Kind {
             plane: 0,
             order: 0,
             open_at: 0.0,
+            copies: Copies::One,
         }
     }
 
@@ -391,6 +416,11 @@ impl Kind {
 
     pub fn open_at(mut self, open_at: f32) -> Self {
         self.open_at = open_at;
+        self
+    }
+
+    pub fn copies(mut self, copies: Copies) -> Self {
+        self.copies = copies;
         self
     }
 }

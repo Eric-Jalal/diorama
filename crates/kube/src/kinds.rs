@@ -1,4 +1,4 @@
-use diorama_model::{Arrange, Delta, Kind, Line, Shape};
+use diorama_model::{Arrange, Copies, Delta, Kind, Line, Shape};
 
 pub const CLUSTER: &str = "cluster";
 pub const NAMESPACE: &str = "namespace";
@@ -51,8 +51,8 @@ pub fn kinds(by: By) -> Vec<Delta> {
         Kind::new(CONTAINER).shape(Shape::Crate).size(0.82, 0.36, 0.96).group_by(SPACE),
         Kind::new(SIDECAR).shape(Shape::Clip).size(0.44, 0.27, 0.72).color(0x8E96A8).order(1),
         Kind::new(INIT).shape(Shape::Card).size(0.15, 0.3, 0.6).color(0x6C7384).order(2),
-        Kind::new(SERVICE).shape(Shape::Hub).size(1.5, 0.55, 1.5).group_by(SPACE).plane(1),
-        Kind::new(INGRESS).shape(Shape::Gate).size(1.9, 1.7, 0.6).group_by(SPACE).plane(2),
+        Kind::new(SERVICE).shape(Shape::Hub).size(1.5, 0.55, 1.5).group_by(SPACE).plane(1).copies(Copies::Many),
+        Kind::new(INGRESS).shape(Shape::Gate).size(1.9, 1.7, 0.6).group_by(SPACE).plane(2).copies(Copies::Many),
     ];
     let cluster = Kind::new(CLUSTER).shape(Shape::Hall).size(12.0, 0.4, 12.0).color(0x39404D).open_at(0.02);
     match by {
@@ -65,7 +65,15 @@ pub fn kinds(by: By) -> Vec<Delta> {
                 .color(0x566074)
                 .order(1)
                 .open_at(0.03),
-            Kind::new(PENDING).size(3.0, 0.3, 3.0).color(0x6A5A36),
+            Kind::new(PENDING).size(3.0, 0.3, 3.0).color(0x6A5A36).copies(Copies::Many),
+            // Set out by node, nothing says which pods stand in for each other: a pod is not
+            // taken for the only one of its kind.
+            Kind::new(POD)
+                .shape(Shape::Unit)
+                .arrange(Arrange::Row)
+                .size(1.3, 0.5, 1.15)
+                .group_by(SPACE)
+                .copies(Copies::Many),
         ]),
         By::Workload => {
             let rack = |name: &str| {
@@ -75,6 +83,7 @@ pub fn kinds(by: By) -> Vec<Delta> {
                     .size(2.1, 1.3, 2.0)
                     .color(0x566074)
                     .open_at(0.012)
+                    .copies(Copies::Members)
             };
             kinds.extend(WORKLOADS.map(rack));
             kinds.extend([

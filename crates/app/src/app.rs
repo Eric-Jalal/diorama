@@ -6,7 +6,7 @@ use diorama_model::{Key, Request, Source};
 use diorama_render::{Eye, Font, Frame, Light, Painter, Script};
 use glam::Vec3;
 
-const HINT: &str = "drag orbit · right-drag pan · scroll zoom · click select · double-click dive · / search · n next trouble · p next pressure · e edges · esc back";
+const HINT: &str = "drag orbit · right-drag pan · scroll zoom · click select · double-click dive · / search · n next trouble · p next pressure · s next single point · e edges · esc back";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Press {
@@ -245,6 +245,10 @@ impl App {
             }
             Press::Letter('n') => self.trouble(),
             Press::Letter('p') => self.pressure(),
+            Press::Letter('s') => {
+                let keys: Vec<Key> = self.stage.singles().iter().map(|single| single.key.clone()).collect();
+                self.walk(&keys);
+            }
             Press::Letter('+' | '=') => self.camera.zoom(0.8, None),
             Press::Letter('-') => self.camera.zoom(1.25, None),
             Press::Enter => {
@@ -409,10 +413,20 @@ mod tests {
         assert!(app.stage.selected.is_none());
     }
 
+    /// The lines of the last frame that are links: all but the rings that mark what there is
+    /// only one of.
+    fn links(app: &App) -> Vec<diorama_render::Line> {
+        let mark = diorama_render::hex(crate::stage::BUILT).map(|part| part * 2.4);
+        let marks = |line: &&diorama_render::Line| {
+            line.color[..3].iter().zip(mark).all(|(one, other)| (one - other).abs() < 1e-4)
+        };
+        app.frame.lines.iter().filter(|line| !marks(line)).copied().collect()
+    }
+
     #[test]
     fn a_tie_to_a_node_is_drawn_only_when_one_of_its_ends_is_chosen() {
         let mut app = app(0);
-        let dashed = |app: &App| app.frame.lines.iter().filter(|line| line.dash > 0.0).count();
+        let dashed = |app: &App| links(app).iter().filter(|line| line.dash > 0.0).count();
         let ties = app.stage.world.relations().filter(|tie| tie.kind == diorama_kube::RUNS).count();
         assert!(ties > 30, "every pod is tied to the node it runs on: {ties}");
         assert_eq!(dashed(&app), 0, "and none of the ties is drawn");
@@ -549,15 +563,15 @@ mod tests {
         app.press(Press::Letter('-'));
         run(&mut app, 30);
         assert!(app.camera.position().distance(before) > 1.0);
-        let lines = app.frame.lines.len();
+        let lines = links(&app).len();
         assert!(lines > 0);
         app.press(Press::Letter('e'));
         run(&mut app, 2);
-        assert_eq!(app.frame.lines.len(), 0, "with nothing chosen, only chosen edges means none");
+        assert_eq!(links(&app).len(), 0, "with nothing chosen, only chosen edges means none");
         app.press(Press::Letter('e'));
         app.press(Press::Letter('e'));
         run(&mut app, 2);
-        assert_eq!(app.frame.lines.len(), lines);
+        assert_eq!(links(&app).len(), lines);
         app.press(Press::Letter('h'));
         run(&mut app, 90);
         assert!(app.camera.position().distance(before) < 1.5);
@@ -578,6 +592,22 @@ mod tests {
         assert_eq!(app.stage.pressed(), 2);
         for expected in [&nodes[2], &nodes[1], &nodes[2]] {
             app.press(Press::Letter('p'));
+            assert_eq!(app.stage.selected.as_ref(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn s_walks_the_single_points_and_the_card_says_what_each_would_take_with_it() {
+        let mut app = app(0);
+        let singles: Vec<Key> = app.stage.singles().iter().map(|single| single.key.clone()).collect();
+        assert!(singles.len() >= 2, "the simulated cluster has things that fail alone");
+        let most = app.stage.singles()[0].cut.len();
+        assert!(
+            app.stage.singles().iter().all(|single| single.cut.len() <= most),
+            "the one with the most to lose first"
+        );
+        for expected in [&singles[0], &singles[1]] {
+            app.press(Press::Letter('s'));
             assert_eq!(app.stage.selected.as_ref(), Some(expected));
         }
     }
