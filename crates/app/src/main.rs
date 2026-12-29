@@ -101,6 +101,10 @@ diorama: a cluster mapped into space
                                takes the settings of --shot, and draws no file unless --shot is given
 ";
 
+/// The last moment, and the longest length of time, that is taken: in milliseconds since
+/// 1970, the first day of 2200. Stores count time in nanoseconds, which run out in 2262.
+const FARTHEST: i64 = 7_258_118_400_000;
+
 /// Which kind of store of logs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Keeps {
@@ -389,11 +393,13 @@ fn plan(mut words: impl Iterator<Item = String>) -> Result<Option<Plan>, String>
             }
             "--since" => {
                 let said: String = number(&word, words.next())?;
-                plan.since = Some(length(&said).ok_or("--since is a length of time, as 15m, 2h or 1d")?);
+                let long = length(&said).filter(|long| *long <= FARTHEST);
+                plan.since = Some(long.ok_or("--since is a length of time, as 15m, 2h or 1d")?);
             }
             "--from" | "--to" => {
                 let said: String = number(&word, words.next())?;
-                let at = moment(&said).ok_or(format!("{word} is a moment, as 2026-12-29T10:00:00Z"))?;
+                let at = moment(&said).filter(|at| (0..=FARTHEST).contains(at));
+                let at = at.ok_or(format!("{word} is a moment, as 2026-12-29T10:00:00Z"))?;
                 match word.as_str() {
                     "--from" => plan.between.0 = Some(at),
                     _ => plan.between.1 = Some(at),
@@ -637,6 +643,11 @@ mod tests {
             wrong("--loki http://a --since 1h --from 2026-12-29T10:00:00Z --to 2026-12-29T11:00:00Z")
                 .contains("not both")
         );
+        // A moment or a length that does not fit the clock of a store is refused, not wrapped round;
+        // and so is a day its month does not have.
+        assert!(wrong("--loki http://a --from 2026-12-29T10:00:00Z --to 2300-01-01T00:00:00Z").contains("is a moment"));
+        assert!(wrong("--loki http://a --since 110000d").contains("length of time"));
+        assert!(wrong("--loki http://a --from 2026-02-30T10:00:00Z --to 2026-03-01T00:00:00Z").contains("is a moment"));
         let still = super::plan(words("--plain --loki http://a --from 2026-12-29T10:00:00Z --to 2026-12-29T11:00:00Z"));
         let still = still.unwrap().unwrap();
         assert_eq!(still.window(), Window::Between(1_798_538_400_000_000_000, 1_798_542_000_000_000_000));

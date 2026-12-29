@@ -18,9 +18,12 @@ pub struct Follow<L: Lake + Send + 'static> {
 /// The stretch a question asks for: from a moment to another, or with no end, as long a
 /// stretch as lies between that moment and now, moving on with time.
 fn asked(from: i64, to: Option<i64>, now: Nanos) -> Window {
+    // What is asked may come from any program: a moment that does not fit is taken as far as
+    // it goes.
+    let from = from.saturating_mul(MILLI);
     match to {
-        Some(to) => Window::Between(from * MILLI, to.max(from) * MILLI),
-        None => Window::Last((now - from * MILLI).max(SECOND)),
+        Some(to) => Window::Between(from, to.saturating_mul(MILLI).max(from)),
+        None => Window::Last(now.saturating_sub(from).max(SECOND)),
     }
 }
 

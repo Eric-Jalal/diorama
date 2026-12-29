@@ -110,8 +110,11 @@ pub fn moment(text: &str) -> Option<i64> {
             if zone.starts_with('-') { -minutes } else { minutes }
         }
     };
+    // A day the month does not have is no day: the thirtieth of February is not the second
+    // of March.
     let sound = (1..=12).contains(&month)
         && (1..=31).contains(&of_month)
+        && date(day(year, month, of_month)) == (year, month, of_month)
         && (0..24).contains(&hour)
         && (0..60).contains(&minute)
         && (0.0..61.0).contains(&seconds);
