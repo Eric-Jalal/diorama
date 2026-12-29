@@ -79,3 +79,6 @@ the commit they were written against.
 - 2026-12-29: D110 to D112 are in [../research/legibility.md](../research/legibility.md): panels
   are solid, every ink on them holds four and a half to one, and a row under the pointer
   gains less light. Marked in place: the limit in [card.md](card.md).
+- 2026-12-29: D113 to D115 added to [reach.md](reach.md): what stands on every way in to a thing
+  guards it; the guards of a chosen thing are ringed and listed. Marked in place: the limit
+  that said this was not worked out.

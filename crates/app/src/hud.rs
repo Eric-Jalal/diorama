@@ -366,6 +366,18 @@ impl Hud {
                 .collect();
             part(&mut rows, "FROM OUTSIDE", Some(steps as usize), steps_in, false);
         }
+        let guards: Vec<Row> =
+            stage.guards(key).iter().filter_map(|on| stage.world.get(on)).map(|on| link(on, "")).collect();
+        if !guards.is_empty() {
+            part(&mut rows, "GUARDED BY", Some(guards.len()), guards, false);
+        } else if stage.keeps(key) && stage.reached(key).is_some() {
+            // Of a store it is worth saying that nothing guards it.
+            let none = vec![Row::Text("no one thing stands on every way in".to_string())];
+            part(&mut rows, "GUARDED BY", Some(0), none, false);
+        }
+        let guarded: Vec<Row> =
+            stage.guarded(key).iter().filter_map(|on| stage.world.get(on)).map(|on| link(on, "")).collect();
+        part(&mut rows, "GUARDS", Some(guarded.len()), guarded, true);
         if let Some(single) = stage.single(key) {
             let lost: Vec<Row> =
                 single.cut.iter().filter_map(|lost| stage.world.get(lost)).map(|lost| link(lost, "")).collect();
@@ -622,5 +634,41 @@ mod tests {
         let leaked = contrast(hex(0x626A78), through);
         assert!((1.5..1.7).contains(&leaked), "and with white showing through the panel: {leaked:.2}");
         assert!(contrast(hex(FAILED), through) < 3.0, "where red fell under three to one");
+    }
+
+    #[test]
+    fn the_card_says_what_guards_a_thing_and_what_it_guards() {
+        use diorama_model::{Arrange, Delta, Entity, Kind, Relation, Shape};
+        let mut stage = Stage::new();
+        stage.world.apply_all([
+            Delta::Kind(Kind::new("internet").shape(Shape::Plaza).arrange(Arrange::Pack).open_at(1e-4)),
+            Delta::Kind(Kind::new("store").shape(Shape::Drum)),
+        ]);
+        for (key, kind) in
+            [("net", "internet"), ("front", "thing"), ("app", "thing"), ("db", "store"), ("open", "store")]
+        {
+            stage.world.apply(Delta::Put(Entity::new(key, kind)));
+        }
+        stage.world.apply(Delta::Put(Entity::new("net/people", "thing").inside("net")));
+        for (from, to) in [("net/people", "front"), ("front", "app"), ("app", "db"), ("net/people", "open")] {
+            stage.world.apply(Delta::Link(Relation::new(from, to, "calls")));
+        }
+        stage.update(1.0, glam::Vec3::new(0.0, 50.0, 50.0));
+        let hud = Hud::default();
+        let store = said(&hud, &stage, "db");
+        assert!(store.contains(&"- FROM OUTSIDE · 3".to_string()), "{store:?}");
+        let at = store.iter().position(|row| row == "- GUARDED BY · 2").expect("the store says what guards it");
+        assert_eq!(store[at + 1..at + 3], ["front".to_string(), "app".to_string()], "the outermost first");
+        let front = said(&hud, &stage, "front");
+        let at = front.iter().position(|row| row == "- GUARDS · 1").expect("the front says what it guards");
+        assert_eq!(front[at + 1], "db");
+        assert!(!front.iter().any(|row| row.contains("GUARDED BY")), "nothing stands before the front");
+        let open = said(&hud, &stage, "open");
+        let at = open.iter().position(|row| row == "- GUARDED BY · 0").expect("a store says so when nothing guards it");
+        assert_eq!(open[at + 1], "no one thing stands on every way in");
+        assert!(
+            !said(&hud, &stage, "net/people").iter().any(|row| row.contains("GUARD")),
+            "what is outside has neither"
+        );
     }
 }

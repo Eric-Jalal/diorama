@@ -120,3 +120,64 @@ fn ground_that_trusts_nobody_is_outside_and_a_world_with_no_outside_starts_at_it
     assert!(Shape::Drum.keeps() && Shape::Bucket.keeps() && Shape::Lock.keeps());
     assert!(!Shape::Gate.keeps() && !Shape::Belt.keeps() && !Shape::Server.keeps());
 }
+
+#[test]
+fn what_stands_on_every_way_in_guards_what_is_behind_it() {
+    let world = shop();
+    let found = reach(&world);
+    assert_eq!(found.guards("vpc/private/db"), ["vpc/public/lb", "vpc/private/api"], "the outermost first");
+    assert_eq!(found.guards("vpc/private/api/1"), ["vpc/public/lb", "vpc/private/api"], "a member is behind its group");
+    assert!(found.guards("vpc/public/lb").is_empty(), "what the outside calls has nothing before it");
+    assert!(found.guards("net/people").is_empty() && found.guards("vpc").is_empty());
+    let behind: Vec<&str> = found.behind("vpc/public/lb").into_iter().map(String::as_str).collect();
+    assert_eq!(behind, ["vpc/private/api", "vpc/private/api/1", "vpc/private/db", "vpc/private/key"]);
+    let behind: Vec<&str> = found.behind("vpc/private/api").into_iter().map(String::as_str).collect();
+    assert_eq!(behind, ["vpc/private/api/1", "vpc/private/db", "vpc/private/key"]);
+    assert!(found.behind("vpc/private/db").is_empty());
+}
+
+#[test]
+fn a_second_way_in_leaves_only_what_both_ways_share() {
+    // A second balancer that calls the same group: the group still stands on every way to
+    // the store, neither balancer does.
+    let mut world = shop();
+    put(&mut world, "vpc/public/lb2", "thing");
+    link(&mut world, "net/people", "vpc/public/lb2", "calls");
+    link(&mut world, "vpc/public/lb2", "vpc/private/api", "calls");
+    let found = reach(&world);
+    assert_eq!(found.guards("vpc/private/db"), ["vpc/private/api"]);
+    assert!(found.behind("vpc/public/lb").is_empty() && found.behind("vpc/public/lb2").is_empty());
+
+    // A way that is longer still counts: guards are over all ways, not the shortest.
+    put(&mut world, "vpc/private/job", "thing");
+    link(&mut world, "vpc/public/lb2", "vpc/private/job", "calls");
+    link(&mut world, "vpc/private/job", "vpc/private/db", "calls");
+    let found = reach(&world);
+    assert_eq!(found.steps("vpc/private/db"), Some(3));
+    assert!(found.guards("vpc/private/db").is_empty(), "the job is a way round the group");
+    assert_eq!(found.guards("vpc/private/key"), ["vpc/private/api"], "but not to the key");
+
+    // And a link straight from outside leaves a store with no guard at all.
+    let mut world = shop();
+    link(&mut world, "net/people", "vpc/private/db", "reaches");
+    assert!(reach(&world).guards("vpc/private/db").is_empty());
+}
+
+#[test]
+fn a_gate_is_a_guard_and_a_loop_does_not_confuse_the_count() {
+    let mut cluster = World::new();
+    cluster.apply_all([
+        Delta::Kind(Kind::new("door").shape(Shape::Gate)),
+        Delta::Kind(Kind::new("thing")),
+        Delta::Kind(Kind::new("store").shape(Shape::Drum)),
+    ]);
+    for (key, kind) in [("in", "door"), ("a", "thing"), ("b", "thing"), ("db", "store")] {
+        cluster.apply(Delta::Put(Entity::new(key, kind)));
+    }
+    for (from, to) in [("in", "a"), ("a", "b"), ("b", "a"), ("b", "db")] {
+        cluster.apply(Delta::Link(Relation::new(from, to, "calls")));
+    }
+    let found = reach(&cluster);
+    assert_eq!(found.guards("db"), ["in", "a", "b"], "a world with no outside is guarded from its gate on");
+    assert_eq!(found.guards("a"), ["in"], "the way back from b does not make b a guard of a");
+}

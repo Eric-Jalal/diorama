@@ -18,6 +18,9 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 pub struct Reach {
     steps: BTreeMap<Key, u32>,
     via: BTreeMap<Key, Key>,
+    /// For each thing reached, the nearest thing that stands on every way in to it, where
+    /// there is one that is not itself outside.
+    guard: BTreeMap<Key, Key>,
 }
 
 impl Reach {
@@ -38,6 +41,34 @@ impl Reach {
         }
         way.reverse();
         way
+    }
+
+    /// The things that stand on every way in to a thing, the outermost first: unless each of
+    /// them is got through, it cannot be reached. None, where two ways in share nothing.
+    pub fn guards(&self, key: &str) -> Vec<Key> {
+        let mut all = Vec::new();
+        let mut at = key;
+        while let Some(guard) = self.guard.get(at) {
+            all.push(guard.clone());
+            at = guard;
+        }
+        all.reverse();
+        all
+    }
+
+    /// All that can be reached only through a thing: what it stands guard before.
+    pub fn behind(&self, key: &str) -> Vec<&Key> {
+        let through = |from: &Key| {
+            let mut at = from;
+            while let Some(guard) = self.guard.get(at) {
+                if guard == key {
+                    return true;
+                }
+                at = guard;
+            }
+            false
+        };
+        self.guard.keys().filter(|from| through(from)).collect()
     }
 
     /// Everything that can be reached, the nearest to outside first.
@@ -86,16 +117,14 @@ pub fn reach(world: &World) -> Reach {
     let mut steps: Vec<Option<u32>> = vec![None; count];
     let mut via: Vec<Option<usize>> = vec![None; count];
     let mut next: VecDeque<usize> = VecDeque::new();
-    if outside.iter().any(|out| *out) {
-        for at in (0..count).filter(|&at| outside[at]) {
-            steps[at] = Some(0);
-            next.push_back(at);
-        }
-    } else {
-        for at in (0..count).filter(|&at| shape(at) == Shape::Gate && !linked_to[at]) {
-            steps[at] = Some(1);
-            next.push_back(at);
-        }
+    let from_outside = outside.iter().any(|out| *out);
+    let starts: Vec<usize> = match from_outside {
+        true => (0..count).filter(|&at| outside[at]).collect(),
+        false => (0..count).filter(|&at| shape(at) == Shape::Gate && !linked_to[at]).collect(),
+    };
+    for &at in &starts {
+        steps[at] = Some(if from_outside { 0 } else { 1 });
+        next.push_back(at);
     }
     // Steps cost one or nothing, so a thing reached at no cost goes to the front of the line.
     while let Some(at) = next.pop_front() {
@@ -115,14 +144,87 @@ pub fn reach(world: &World) -> Reach {
             }
         }
     }
+    // Every step that can be taken, from a start that leads to all the things steps begin at:
+    // on these the guards are worked out, over all ways and not the shortest alone.
+    let mut out: Vec<Vec<usize>> = (0..count)
+        .map(|at| children[at].iter().chain(&links[at]).copied().filter(|&to| !outside[to]).collect())
+        .collect();
+    out.push(starts);
+    let nearest = nearest(&out);
     let mut found = Reach::default();
     for at in (0..count).filter(|&at| !outside[at]) {
-        if let Some(count) = steps[at] {
-            found.steps.insert(things[at].key.clone(), count);
+        if let Some(far) = steps[at] {
+            found.steps.insert(things[at].key.clone(), far);
             if let Some(before) = via[at] {
                 found.via.insert(things[at].key.clone(), things[before].key.clone());
+            }
+            if let Some(guard) = nearest[at].filter(|&guard| guard < things.len() && !outside[guard]) {
+                found.guard.insert(things[at].key.clone(), things[guard].key.clone());
             }
         }
     }
     found
+}
+
+/// For each place in a graph of steps, the nearest place every way to it passes: its
+/// immediate dominator, counted from the last place in the list, which is where all ways
+/// begin. Worked out as Cooper, Harvey and Kennedy do: places are numbered in the order a
+/// walk leaves them, and each takes the meeting point of those that lead to it, again and
+/// again until nothing changes.
+fn nearest(out: &[Vec<usize>]) -> Vec<Option<usize>> {
+    let root = out.len() - 1;
+    let mut left: Vec<usize> = Vec::new();
+    let mut seen = vec![false; out.len()];
+    let mut walk: Vec<(usize, usize)> = vec![(root, 0)];
+    seen[root] = true;
+    while let Some(top) = walk.last_mut() {
+        match out[top.0].get(top.1).copied() {
+            Some(to) => {
+                top.1 += 1;
+                if !std::mem::replace(&mut seen[to], true) {
+                    walk.push((to, 0));
+                }
+            }
+            None => {
+                left.push(top.0);
+                walk.pop();
+            }
+        }
+    }
+    let mut number = vec![0; out.len()];
+    for (order, &at) in left.iter().enumerate() {
+        number[at] = order;
+    }
+    let mut leads: Vec<Vec<usize>> = vec![Vec::new(); out.len()];
+    for &at in &left {
+        for &to in &out[at] {
+            leads[to].push(at);
+        }
+    }
+    let mut nearest: Vec<Option<usize>> = vec![None; out.len()];
+    nearest[root] = Some(root);
+    let meet = |nearest: &[Option<usize>], mut one: usize, mut other: usize| {
+        while one != other {
+            while number[one] < number[other] {
+                one = nearest[one].unwrap_or(root);
+            }
+            while number[other] < number[one] {
+                other = nearest[other].unwrap_or(root);
+            }
+        }
+        one
+    };
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &at in left.iter().rev().skip(1) {
+            let known = leads[at].iter().copied().filter(|&from| nearest[from].is_some());
+            let met = known.reduce(|one, other| meet(&nearest, one, other));
+            if met != nearest[at] {
+                nearest[at] = met;
+                changed = true;
+            }
+        }
+    }
+    nearest
 }

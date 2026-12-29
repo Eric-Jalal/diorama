@@ -44,6 +44,10 @@ has a ring of dots; choosing any thing shows the way in to it.
 
 ![The way in to a database, three steps, drawn and listed](docs/shots/62-way-in-chosen.png)
 
+Of all the ways in to a thing, what they all pass guards it: one control there cuts them all.
+
+![A database chosen: its two guards listed, one of them ringed](docs/shots/66-guards.png)
+
 ## Run
 
 ```
