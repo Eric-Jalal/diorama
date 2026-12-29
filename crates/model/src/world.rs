@@ -240,13 +240,21 @@ impl World {
         found.into_iter().take(limit).map(|(_, _, entity)| entity).collect()
     }
 
-    pub fn toward(&self, wanted: &World) -> Vec<Delta> {
+    pub fn toward<'a>(&'a self, wanted: &'a World) -> Vec<Delta> {
         let mut deltas: Vec<Delta> =
             wanted.kinds().filter(|kind| self.kinds.get(&kind.name) != Some(*kind)).cloned().map(Delta::Kind).collect();
-        let gone = self.entities.keys().filter(|key| !wanted.entities.contains_key(*key));
+        // What waits for its holder is told as what stands is: the world that hears it may
+        // have the holder, from another source, where this one has not.
+        let waits = |world: &'a World| -> BTreeMap<&'a Key, &'a Entity> {
+            world.waiting.values().flat_map(|held| held.iter()).collect()
+        };
+        let (mine, theirs) = (waits(self), waits(wanted));
+        let here = self.entities.keys().chain(mine.keys().copied());
+        let gone = here.filter(|key| !wanted.entities.contains_key(*key) && !theirs.contains_key(*key));
         deltas.extend(gone.map(|key| Delta::remove(key.clone())));
-        let changed = wanted.entities.values().filter(|entity| self.entities.get(&entity.key) != Some(*entity));
-        deltas.extend(changed.cloned().map(Delta::Put));
+        let known = |key: &Key| self.entities.get(key).or(mine.get(key).copied());
+        let there = wanted.entities.values().chain(theirs.values().copied());
+        deltas.extend(there.filter(|entity| known(&entity.key) != Some(*entity)).cloned().map(Delta::Put));
         deltas.extend(self.relations.difference(&wanted.relations).cloned().map(Delta::Unlink));
         deltas.extend(wanted.relations.difference(&self.relations).cloned().map(Delta::Link));
         let moved = wanted.traffic.iter().filter(|(relation, traffic)| self.traffic.get(*relation) != Some(*traffic));

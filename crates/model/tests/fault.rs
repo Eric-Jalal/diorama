@@ -383,3 +383,29 @@ fn the_name_of_what_was_thrown_is_part_of_a_sign_digits_and_all() {
         sign("12:07:45 com.acme.api.v2.OrderNotFoundException: order 18")
     );
 }
+
+#[test]
+fn a_fault_that_waits_is_told_on_to_a_world_that_may_have_its_holder() {
+    // A source that describes a world as a whole, as a file does, builds it for itself and
+    // tells what changed. A fault in it of a thing that another source describes waits
+    // there; the world that hears of it has the thing.
+    let fault: Fault = faults(JAVA).remove(0);
+    let mut written = World::new();
+    written.apply_all(fault.deltas("pod", "fault", None));
+    assert_eq!((written.len(), written.waiting()), (0, 1));
+    let told = World::new().toward(&written);
+    assert_eq!(told.len(), 5, "the fault and its four calls are told, though they wait");
+    let mut shown = World::new();
+    shown.apply(Delta::Put(diorama_model::Entity::new("pod", "thing")));
+    shown.apply_all(told);
+    assert_eq!(
+        (shown.get("pod/fault").map(|fault| fault.kind.as_str()), shown.children("pod/fault").count()),
+        (Some(FAULT), 4)
+    );
+    // Told again unchanged, nothing is told; taken out of what is written, it is taken back.
+    assert!(written.toward(&written).is_empty());
+    let before = written.toward(&World::new());
+    assert!(before.iter().any(|delta| matches!(delta, Delta::Remove { key } if key == "pod/fault")), "{before:?}");
+    shown.apply_all(before);
+    assert!(shown.get("pod/fault").is_none() && shown.get("pod").is_some());
+}
