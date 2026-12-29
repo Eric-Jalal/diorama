@@ -206,6 +206,11 @@ impl Layout {
         &self.wires[index]
     }
 
+    /// The index of the way links of a kind are drawn, if there is a link of that kind.
+    pub fn wire_of(&self, kind: &str) -> Option<usize> {
+        self.wires.iter().position(|wire| wire.kind == kind)
+    }
+
     pub fn near(&self, index: usize) -> &[usize] {
         &self.near[index]
     }

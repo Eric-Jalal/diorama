@@ -1,4 +1,4 @@
-use crate::{Delta, Entity, FALLBACK, Key, Kind, Relation};
+use crate::{Delta, Entity, FALLBACK, Flow, Key, Kind, Relation, Traffic};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
@@ -7,7 +7,9 @@ pub struct World {
     entities: BTreeMap<Key, Entity>,
     children: BTreeMap<Key, BTreeSet<Key>>,
     relations: BTreeSet<Relation>,
+    traffic: BTreeMap<Relation, Traffic>,
     revision: u64,
+    pulse: u64,
 }
 
 impl World {
@@ -17,6 +19,12 @@ impl World {
 
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Counts the changes to what passes along links. Such a change moves nothing, so it does
+    /// not count as a revision.
+    pub fn pulse(&self) -> u64 {
+        self.pulse
     }
 
     pub fn len(&self) -> usize {
@@ -34,10 +42,29 @@ impl World {
             Delta::Remove { key } => self.remove(&key),
             Delta::Link(relation) => self.relations.insert(relation),
             Delta::Unlink(relation) => self.relations.remove(&relation),
+            Delta::Flow(flow) => return self.flow(flow),
             Delta::Clear { prefix } => self.clear(&prefix),
         };
-        self.revision += changed as u64;
+        if changed {
+            self.revision += 1;
+            // What passes along a link is kept as long as the link is, as a link is kept though
+            // an end of it is not there yet: another source may bring it.
+            let before = self.traffic.len();
+            let relations = &self.relations;
+            self.traffic.retain(|relation, _| relations.contains(relation));
+            self.pulse += (before != self.traffic.len()) as u64;
+        }
         changed
+    }
+
+    fn flow(&mut self, flow: Flow) -> bool {
+        let relation = flow.relation();
+        let traffic = Traffic { rate: flow.rate.max(0.0), pressure: flow.pressure.map(|pressure| pressure.max(0.0)) };
+        let linked = self.relations.insert(relation.clone());
+        self.revision += linked as u64;
+        let moved = self.traffic.insert(relation, traffic) != Some(traffic);
+        self.pulse += moved as u64;
+        linked || moved
     }
 
     pub fn apply_all(&mut self, deltas: impl IntoIterator<Item = Delta>) -> bool {
@@ -90,6 +117,20 @@ impl World {
         self.relations.iter()
     }
 
+    /// What passes along a link, where a source has said.
+    pub fn traffic(&self, relation: &Relation) -> Option<Traffic> {
+        self.traffic.get(relation).copied()
+    }
+
+    /// Every link that something is known to pass along, with how much and how hard it presses:
+    /// the pressure its source gave, or else the load of its far end, or else none.
+    pub fn flows(&self) -> impl Iterator<Item = (&Relation, f32, f32)> {
+        self.traffic.iter().map(|(relation, traffic)| {
+            let far = || self.entities.get(&relation.to).and_then(|entity| entity.load);
+            (relation, traffic.rate, traffic.pressure.or_else(far).unwrap_or(0.0))
+        })
+    }
+
     pub fn relations_of(&self, key: &str) -> impl Iterator<Item = &Relation> {
         self.relations.iter().filter(move |relation| relation.touches(key))
     }
@@ -121,6 +162,10 @@ impl World {
         deltas.extend(changed.cloned().map(Delta::Put));
         deltas.extend(self.relations.difference(&wanted.relations).cloned().map(Delta::Unlink));
         deltas.extend(wanted.relations.difference(&self.relations).cloned().map(Delta::Link));
+        let moved = wanted.traffic.iter().filter(|(relation, traffic)| self.traffic.get(*relation) != Some(*traffic));
+        deltas.extend(moved.map(|(relation, traffic)| {
+            Delta::Flow(Flow { pressure: traffic.pressure, ..Flow::new(relation, traffic.rate) })
+        }));
         deltas
     }
 

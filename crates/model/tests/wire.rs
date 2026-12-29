@@ -213,3 +213,20 @@ fn a_kind_may_say_what_is_written_on_its_things() {
     let labelled = serde_json::to_string(&Delta::Kind(Kind::new("x").label("a thing"))).unwrap();
     assert!(labelled.contains(r#""label":"a thing""#), "{labelled}");
 }
+
+#[test]
+fn what_passes_along_a_link_is_a_line_of_json() {
+    let flow = line(r#"{"op":"flow","from":"lb","to":"api","kind":"https","rate":420,"pressure":0.8}"#);
+    let Delta::Flow(read) = &flow else { panic!("not a flow") };
+    assert_eq!((read.from.as_str(), read.to.as_str(), read.kind.as_str()), ("lb", "api", "https"));
+    assert_eq!((read.rate, read.pressure), (420.0, Some(0.8)));
+    let bare = line(r#"{"op":"flow","from":"lb","to":"api","kind":"https","rate":7}"#);
+    let Delta::Flow(bare) = &bare else { panic!("not a flow") };
+    assert_eq!(bare.pressure, None, "the pressure may be left out");
+    let written = serde_json::to_string(&Delta::Flow(bare.clone())).unwrap();
+    assert!(written.contains(r#""op":"flow""#) && !written.contains("pressure"), "{written}");
+    assert!(
+        serde_json::from_str::<Delta>(r#"{"op":"flow","from":"lb","to":"api","kind":"https"}"#).is_err(),
+        "a rate is owed"
+    );
+}
