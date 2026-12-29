@@ -2,6 +2,7 @@
 //! comparing of what was found with what reading everything finds.
 #![allow(dead_code)]
 
+pub mod elastic;
 pub mod loki;
 pub mod served;
 

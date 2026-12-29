@@ -1,0 +1,383 @@
+//! Elasticsearch, asked for no more than matters. Elasticsearch has every word of a text
+//! indexed, cut at word boundaries and written small: a search for a word is answered from
+//! the index and not by going through lines. It cannot be asked where a line begins or what
+//! follows a word, so it gives every line that holds one, and the rest is sorted out here.
+//! What is asked: a count by field and by step of time (an aggregation), the lines that hold
+//! what may announce a fault, and what one container printed from a moment on.
+
+use crate::ask::{Template, brief, encoded};
+use crate::http::{Answer, Call, Wire};
+use crate::{Budget, Counted, Entry, Head, Heads, Lake, MILLI, Nanos, SECOND, Slice, Spent};
+use diorama_model::{PHRASES, THROWN};
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+
+/// How a shipper names things in what it sends to Elasticsearch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fields {
+    /// The field of the moment a line was printed.
+    pub time: String,
+    /// The fields a line may be said under, and those the calls of a fault may be under.
+    pub said: Vec<String>,
+    pub calls: Vec<String>,
+    /// For each name a key may use: the field it is read from, and the field it is counted
+    /// and picked by, which has to be one that is kept whole and not cut into words.
+    pub names: Vec<(String, String, String)>,
+    /// The fields that tell one container's lines from another's, beside those of the key.
+    pub telling: Vec<(String, String)>,
+    /// The field of a line's place in its file, where a shipper wrote one: it puts the lines
+    /// of one moment in order.
+    pub order: String,
+}
+
+impl Fields {
+    /// As Filebeat and Elastic Agent name things, by the Elastic Common Schema.
+    pub fn ecs() -> Fields {
+        let name = |name: &str, field: &str| (name.to_string(), field.to_string(), field.to_string());
+        Fields {
+            time: "@timestamp".into(),
+            said: vec!["message".into()],
+            calls: vec!["error.stack_trace".into()],
+            names: vec![
+                name("namespace", "kubernetes.namespace"),
+                name("pod", "kubernetes.pod.name"),
+                name("container", "kubernetes.container.name"),
+            ],
+            telling: vec![("kubernetes.container.name".into(), "kubernetes.container.name".into())],
+            order: "log.offset".into(),
+        }
+    }
+
+    /// As Fluent Bit and Fluentd name things with their Kubernetes filter, in an index whose
+    /// fields Elasticsearch mapped by itself: each text has a twin that is kept whole.
+    pub fn fluent() -> Fields {
+        let name = |name: &str, field: &str| (name.to_string(), field.to_string(), format!("{field}.keyword"));
+        Fields {
+            time: "@timestamp".into(),
+            said: vec!["log".into(), "message".into()],
+            calls: vec!["stack_trace".into(), "error.stack_trace".into()],
+            names: vec![
+                name("namespace", "kubernetes.namespace_name"),
+                name("pod", "kubernetes.pod_name"),
+                name("container", "kubernetes.container_name"),
+            ],
+            telling: vec![("kubernetes.container_name".into(), "kubernetes.container_name.keyword".into())],
+            order: "log.offset".into(),
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Fields> {
+        match name {
+            "ecs" => Some(Fields::ecs()),
+            "fluent" => Some(Fields::fluent()),
+            _ => None,
+        }
+    }
+
+    /// The field a name of the key is read from, and the one it is counted by. A name that
+    /// is none of the known ones is taken to be a field itself.
+    fn of(&self, name: &str) -> (String, String) {
+        let known = self.names.iter().find(|(known, ..)| known == name);
+        known.map_or((name.to_string(), name.to_string()), |(_, read, counted)| (read.clone(), counted.clone()))
+    }
+}
+
+/// The value under a field of what was stored: under its name as written, or key by key
+/// where the name has dots.
+fn at<'a>(source: &'a Value, field: &str) -> Option<&'a Value> {
+    if let Some(found) = source.get(field) {
+        return Some(found);
+    }
+    let (first, rest) = field.split_once('.')?;
+    at(source.get(first)?, rest)
+}
+
+pub struct Elastic<W: Wire> {
+    wire: W,
+    base: String,
+    headers: Vec<(String, String)>,
+    /// Which indices: a pattern, or several with commas between.
+    target: String,
+    key: Template,
+    fields: Fields,
+    /// Fields that must have a value, as a namespace that alone is read.
+    only: Vec<(String, String)>,
+    budget: Budget,
+    asked: u64,
+}
+
+impl<W: Wire> Elastic<W> {
+    /// How many pages of counts are asked for at most in one counting.
+    const PAGES: usize = 10;
+
+    pub fn new(
+        wire: W,
+        address: &str,
+        target: &str,
+        key: Template,
+        fields: Fields,
+        headers: Vec<(String, String)>,
+    ) -> Self {
+        let base = address.trim_end_matches('/').to_string();
+        let mut headers = headers;
+        headers.push(("Content-Type".into(), "application/json".into()));
+        Elastic {
+            wire,
+            base,
+            headers,
+            target: target.trim().to_string(),
+            key,
+            fields,
+            only: Vec::new(),
+            budget: Budget::default(),
+            asked: 0,
+        }
+    }
+
+    pub fn with(mut self, budget: Budget) -> Self {
+        self.budget = budget;
+        self
+    }
+
+    /// Reads only what has this value in a field of the key, as one namespace.
+    pub fn only(mut self, name: &str, value: &str) -> Self {
+        self.only.push((self.fields.of(name).1, value.to_string()));
+        self
+    }
+
+    /// The wire it asks over.
+    pub fn wire(&mut self) -> &mut W {
+        &mut self.wire
+    }
+
+    /// What picks the lines that may announce a fault: a word that holds a thrown name's
+    /// ending, in any of the fields a line is said under; a phrase; or a field that carries
+    /// the calls of a fault, which only a fault has.
+    pub fn announcing(&self) -> Value {
+        let mut any: Vec<Value> = Vec::new();
+        for field in &self.fields.said {
+            for name in THROWN {
+                let within = format!("*{}*", name.to_lowercase());
+                any.push(json!({"wildcard": {field: {"value": within, "case_insensitive": true}}}));
+            }
+            // A phrase that holds such a name is found by the name already.
+            for phrase in PHRASES.iter().filter(|phrase| !THROWN.iter().any(|name| phrase.contains(name))) {
+                any.push(json!({"match_phrase": {field: phrase.trim()}}));
+            }
+        }
+        for field in &self.fields.calls {
+            any.push(json!({"exists": {"field": field}}));
+        }
+        json!({"bool": {"should": any, "minimum_should_match": 1}})
+    }
+
+    /// The moments of a stretch as Elasticsearch is given them: milliseconds since 1970.
+    fn stretch(&self, from: Nanos, to: Nanos) -> Value {
+        let (from, to) = (from.div_euclid(MILLI), (to + MILLI - 1).div_euclid(MILLI));
+        json!({"range": {&self.fields.time: {"gte": from, "lt": to, "format": "epoch_millis"}}})
+    }
+
+    fn picked(&self) -> Vec<Value> {
+        self.only.iter().map(|(field, value)| json!({"term": {field: value}})).collect()
+    }
+
+    /// The order lines are put in: by their moment, to the nanosecond where it is kept so,
+    /// then by their place in the file, then as they were stored.
+    fn order(&self, newest: bool) -> Value {
+        let way = if newest { "desc" } else { "asc" };
+        json!([
+            {&self.fields.time: {"order": way, "numeric_type": "date_nanos"}},
+            {&self.fields.order: {"order": way, "unmapped_type": "long"}},
+            {"_doc": {"order": way}}
+        ])
+    }
+
+    fn search(&self, body: Value) -> Call {
+        let target: String =
+            self.target.split(',').map(|part| encoded(part.trim()).replace("%2A", "*")).collect::<Vec<_>>().join(",");
+        let url = format!("{}/{target}/_search?ignore_unavailable=true&allow_no_indices=true", self.base);
+        Call::post(url, body.to_string()).with(&self.headers)
+    }
+
+    /// Sends searches and reads each answer. An answer that is not whole is no answer: a
+    /// search that ran out of time or lost a shard would be taken for all there is.
+    fn ask(&mut self, calls: Vec<Call>) -> Vec<Result<Value, String>> {
+        self.asked += calls.len() as u64;
+        self.wire.send(calls).into_iter().map(read).collect()
+    }
+
+    /// The fields of a stored line that are brought over.
+    fn wanted(&self, with_key: bool) -> Vec<String> {
+        let mut fields: Vec<String> = self.fields.said.iter().chain(&self.fields.calls).cloned().collect();
+        if with_key {
+            fields.extend(self.key.names().iter().map(|name| self.fields.of(name).0));
+            fields.extend(self.fields.telling.iter().map(|(read, _)| read.clone()));
+        }
+        fields
+    }
+
+    /// One stored line as an entry: its moment, and what it says as a line of JSON that
+    /// holds the message and the calls, which is unwrapped as any wrapped line is.
+    fn entry(&self, hit: &Value) -> Option<Entry> {
+        let at = hit["sort"][0].as_i64()?;
+        let mut said = Map::new();
+        for field in self.fields.said.iter().chain(&self.fields.calls) {
+            if let Some(value) = at_field(&hit["_source"], field) {
+                said.insert(field.clone(), value.clone());
+            }
+        }
+        (!said.is_empty()).then(|| Entry { at, text: Value::Object(said).to_string() })
+    }
+}
+
+fn at_field<'a>(source: &'a Value, field: &str) -> Option<&'a Value> {
+    at(source, field).filter(|value| !value.is_null())
+}
+
+fn read(answer: Result<Answer, String>) -> Result<Value, String> {
+    let answer = answer.map_err(|error| format!("elasticsearch: {error}"))?;
+    let said: Value = serde_json::from_str(&answer.body).unwrap_or(Value::Null);
+    if answer.status != 200 {
+        let why = match (said["error"]["type"].as_str(), said["error"]["reason"].as_str()) {
+            (Some(kind), Some(reason)) => format!("{kind}: {}", brief(reason)),
+            _ => brief(&answer.body),
+        };
+        return Err(format!("elasticsearch answered {}: {why}", answer.status));
+    }
+    if said.is_null() {
+        return Err("elasticsearch's answer is not JSON".into());
+    }
+    if said["timed_out"] == true {
+        return Err("elasticsearch ran out of time and answered in part".into());
+    }
+    match said["_shards"]["failed"].as_u64() {
+        Some(failed) if failed > 0 => Err(format!("elasticsearch answered in part: {failed} shards failed")),
+        _ => Ok(said),
+    }
+}
+
+impl<W: Wire> Lake for Elastic<W> {
+    fn name(&self) -> String {
+        "elasticsearch".into()
+    }
+
+    fn count(&mut self, slice: Slice, step: Nanos) -> Result<Option<Counted>, String> {
+        let names: Vec<String> = self.key.names().into_iter().map(String::from).collect();
+        let mut sources: Vec<Value> = Vec::new();
+        for (place, name) in names.iter().enumerate() {
+            sources.push(json!({format!("n{place}"): {"terms": {"field": self.fields.of(name).1}}}));
+        }
+        let every = format!("{}s", step / SECOND);
+        sources.push(json!({"at": {"date_histogram": {"field": &self.fields.time, "fixed_interval": every}}}));
+        let mut filter = vec![self.stretch(slice.from, slice.to), self.announcing()];
+        filter.extend(self.picked());
+        let mut of = Vec::new();
+        let mut after: Option<Value> = None;
+        for _ in 0..Self::PAGES {
+            let mut composite = json!({"size": 1000, "sources": sources});
+            if let Some(after) = after.take() {
+                composite["after"] = after;
+            }
+            let body = json!({
+                "size": 0,
+                "track_total_hits": false,
+                "timeout": "20s",
+                "query": {"bool": {"filter": filter}},
+                "aggs": {"lines": {"composite": composite}}
+            });
+            let call = self.search(body);
+            let said = self.ask(vec![call]).pop().unwrap_or_else(|| Err("elasticsearch was not asked".into()))?;
+            let lines = &said["aggregations"]["lines"];
+            for bucket in lines["buckets"].as_array().into_iter().flatten() {
+                let named = |name: &str| {
+                    let place = names.iter().position(|known| *known == name)?;
+                    let value = &bucket["key"][format!("n{place}")];
+                    value.as_str().map(String::from).or_else(|| value.as_i64().map(|number| number.to_string()))
+                };
+                let (key, at, count) =
+                    (self.key.fill(&named), bucket["key"]["at"].as_i64(), bucket["doc_count"].as_u64());
+                if let (Some(key), Some(at), Some(count)) = (key, at, count) {
+                    of.push((key, at * MILLI, count));
+                }
+            }
+            after = lines.get("after_key").filter(|key| !key.is_null()).cloned();
+            if after.is_none() {
+                return Ok(Some(Counted { of, whole: true }));
+            }
+        }
+        // More things and steps have lines than were paged through: there are at least these.
+        Ok(Some(Counted { of, whole: false }))
+    }
+
+    fn heads(&mut self, slice: Slice, most: usize, newest: bool) -> Result<Heads, String> {
+        let mut filter = vec![self.stretch(slice.from, slice.to), self.announcing()];
+        filter.extend(self.picked());
+        let body = json!({
+            "size": most,
+            "track_total_hits": false,
+            "timeout": "20s",
+            "_source": self.wanted(true),
+            "sort": self.order(newest),
+            "query": {"bool": {"filter": filter}}
+        });
+        let call = self.search(body);
+        let said = self.ask(vec![call]).pop().unwrap_or_else(|| Err("elasticsearch was not asked".into()))?;
+        let hits = said["hits"]["hits"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        let mut heads = Vec::new();
+        for hit in hits {
+            let source = &hit["_source"];
+            let text_of = |field: &str| at_field(source, field).and_then(Value::as_str).map(String::from);
+            let key = self.key.fill(&|name| text_of(&self.fields.of(name).0));
+            let (Some(entry), Some(key)) = (self.entry(hit), key) else {
+                continue;
+            };
+            // What tells this container's lines from another's, by the fields that pick.
+            let mut stream: BTreeMap<String, String> = BTreeMap::new();
+            for name in self.key.names() {
+                let (read, picked) = self.fields.of(name);
+                stream.extend(text_of(&read).map(|value| (picked, value)));
+            }
+            for (read, picked) in &self.fields.telling {
+                stream.extend(text_of(read).map(|value| (picked.clone(), value)));
+            }
+            let stream = serde_json::to_string(&stream).unwrap_or_default();
+            heads.push(Head { stream, key, at: entry.at, text: entry.text });
+        }
+        heads.sort_by_key(|head| head.at);
+        Ok(Heads { heads, more: hits.len() >= most })
+    }
+
+    fn bodies(&mut self, of: &[Head], most: usize, until: Nanos) -> Vec<Result<Vec<Entry>, String>> {
+        let mut calls = Vec::new();
+        for head in of {
+            let stream: BTreeMap<String, String> = serde_json::from_str(&head.stream).unwrap_or_default();
+            let mut filter = vec![self.stretch(head.at.div_euclid(MILLI) * MILLI, until.max(head.at + MILLI))];
+            filter.extend(stream.iter().map(|(field, value)| json!({"term": {field: value}})));
+            let body = json!({
+                "size": most,
+                "track_total_hits": false,
+                "timeout": "20s",
+                "_source": self.wanted(false),
+                "sort": self.order(false),
+                "query": {"bool": {"filter": filter}}
+            });
+            calls.push(self.search(body));
+        }
+        if calls.is_empty() {
+            return Vec::new();
+        }
+        let answers = self.ask(calls);
+        let lines = |said: Value| -> Vec<Entry> {
+            said["hits"]["hits"].as_array().into_iter().flatten().filter_map(|hit| self.entry(hit)).collect()
+        };
+        answers.into_iter().map(|answer| answer.map(lines)).collect()
+    }
+
+    fn budget(&self) -> Budget {
+        self.budget
+    }
+
+    fn spent(&self) -> Spent {
+        Spent { asked: self.asked, received: self.wire.received(), looked: 0 }
+    }
+}

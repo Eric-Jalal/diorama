@@ -1,0 +1,315 @@
+mod common;
+
+use common::elastic::{FakeElastic, words};
+use common::*;
+use diorama_lake::{Budget, Elastic, Fields, Lake, MILLI, Nanos, Narrow, SECOND, Slice, Template, Window};
+use diorama_model::faults;
+use serde_json::json;
+
+/// The pods of a made-up cluster, as (namespace, pod, container).
+const PODS: [(&str, &str, &str); 3] =
+    [("shop", "cart-1", "app"), ("shop", "ledger-1", "app"), ("pay", "gateway-1", "app")];
+
+fn key() -> Template {
+    Template::read("k8s/demo/pod/{namespace}/{pod}").unwrap()
+}
+
+fn name(pod: usize) -> String {
+    format!("k8s/demo/pod/{}/{}", PODS[pod].0, PODS[pod].1)
+}
+
+fn reader(store: FakeElastic, fields: Fields) -> Elastic<FakeElastic> {
+    Elastic::new(store, "http://es.test:9200/", "logs-*, logstash-*", key(), fields, Vec::new())
+}
+
+#[test]
+fn a_text_is_indexed_as_words_and_a_thrown_name_is_one_word() {
+    assert_eq!(
+        words("java.lang.IllegalStateException: no connection to the store"),
+        ["java.lang.illegalstateexception", "no", "connection", "to", "the", "store"]
+    );
+    assert_eq!(words("Traceback (most recent call last):"), ["traceback", "most", "recent", "call", "last"]);
+    assert_eq!(words("12:00:02 ERROR c.s.Cart - failed"), ["12", "00", "02", "error", "c.s.cart", "failed"]);
+    assert_eq!(words("panic: runtime error"), ["panic", "runtime", "error"]);
+}
+
+#[test]
+fn asked_through_elasticsearch_a_lake_gives_the_faults_that_reading_all_of_it_gives() {
+    for seed in 1..=6 {
+        let mut dice = Dice(seed * 19);
+        let mut store = FakeElastic::default();
+        // Every other store was fed by Fluent Bit and not by Filebeat; every third keeps
+        // time to the millisecond only, so that a whole fault may lie in one moment.
+        let fluent = seed % 2 == 0;
+        store.nanos = seed % 3 != 0;
+        let mut whole = Vec::new();
+        let mut end = START;
+        for (pod, names) in PODS.iter().enumerate() {
+            let lines = log(&mut dice, 8000, &[JAVA, OTHER, PYTHON, RAISED, GO, NODE], 700);
+            let mut at = START + pod as Nanos * 7;
+            for (offset, line) in lines.iter().enumerate() {
+                at += dice.roll(3) as Nanos * MILLI + 250_000;
+                match fluent {
+                    true => store.fluent(*names, at, line),
+                    false => store.ecs(*names, at, line, offset as u64 * 80),
+                }
+            }
+            end = end.max(at);
+            whole.push(told(faults(&lines.join("\n"))));
+        }
+        let held = store.held();
+        let fields = if fluent { Fields::fluent() } else { Fields::ecs() };
+        let mut narrow = Narrow::new(reader(store, fields), Window::Between(START, end + SECOND)).lagging(0);
+        settle(&mut narrow, end + 2 * SECOND);
+        for (pod, all) in whole.iter().enumerate() {
+            assert!(!all.is_empty());
+            assert_eq!(&told(narrow.faults(&name(pod))), all, "{}, seed {seed}", name(pod));
+        }
+        let handed = narrow.lake_mut().wire().handed;
+        assert!(handed * 10 < held as u64, "{handed} of {held} lines came over, seed {seed}");
+    }
+}
+
+#[test]
+fn followed_through_elasticsearch_as_it_is_printed_a_lake_gives_what_reading_all_of_it_gives() {
+    let mut dice = Dice(61);
+    let logs: Vec<Vec<String>> =
+        (0..PODS.len()).map(|_| log(&mut dice, 4000, &[JAVA, OTHER, PYTHON, RAISED, GO, NODE], 250)).collect();
+    let mut printed: Vec<(Nanos, usize, usize, &String)> = Vec::new();
+    for (pod, lines) in logs.iter().enumerate() {
+        let mut at = START;
+        for (offset, line) in lines.iter().enumerate() {
+            at += (1 + dice.roll(23)) as Nanos * MILLI;
+            printed.push((at, pod, offset, line));
+        }
+    }
+    printed.sort_by_key(|(at, ..)| *at);
+    let end = printed.last().unwrap().0;
+    let budget = Budget { bodies: 3, ..Budget::default() };
+    let mut narrow =
+        Narrow::new(reader(FakeElastic::default(), Fields::ecs()).with(budget), Window::Last(3600 * SECOND));
+    let (mut next, mut now) = (0, START);
+    while now < end + 30 * SECOND {
+        now += 2 * SECOND;
+        while next < printed.len() && printed[next].0 <= now {
+            let (at, pod, offset, line) = printed[next];
+            narrow.lake_mut().wire().ecs(PODS[pod], at, line, offset as u64 * 80);
+            next += 1;
+        }
+        assert!(narrow.round(now).unwrap().failed.is_none());
+    }
+    settle(&mut narrow, now);
+    for (pod, lines) in logs.iter().enumerate() {
+        assert_eq!(told(narrow.faults(&name(pod))), told(faults(&lines.join("\n"))), "{}", name(pod));
+    }
+}
+
+#[test]
+fn an_event_that_carries_its_calls_is_found_by_that_and_read_as_it_is() {
+    let mut store = FakeElastic::default();
+    for second in 0..4 {
+        // A logger that writes by the Elastic Common Schema: the message says nothing of a
+        // fault, the calls are one text under error.stack_trace.
+        let error = json!({"type": "java.lang.IllegalStateException", "message": "no connection to the store", "stack_trace": OTHER});
+        store.event(
+            PODS[0],
+            START + second * SECOND,
+            json!({"message": "request failed", "log.level": "ERROR", "error": error}),
+        );
+        store.event(PODS[0], START + second * SECOND + MILLI, json!({"message": "carried on", "log.level": "INFO"}));
+    }
+    let mut narrow = Narrow::new(reader(store, Fields::ecs()), Window::Between(START, START + 60 * SECOND)).lagging(0);
+    settle(&mut narrow, START + 120 * SECOND);
+    let found = narrow.faults(&name(0));
+    assert_eq!(
+        (found.len(), found[0].name(), found[0].times, found[0].frames.len()),
+        (1, "IllegalArgumentException", 4, 2)
+    );
+    let store = narrow.lake_mut().wire();
+    assert_eq!(
+        (store.handed, store.calls.len()),
+        (4, 2),
+        "the four events, in one search; and a count; nothing read on from"
+    );
+}
+
+#[test]
+fn what_elasticsearch_is_asked_is_a_search_by_words_a_count_by_fields_and_one_container_from_a_moment() {
+    let mut store = FakeElastic { proof: Some("ApiKey abc".into()), ..FakeElastic::default() };
+    for (offset, line) in JAVA.lines().chain(["INFO carried on"]).enumerate() {
+        store.ecs(PODS[0], START + SECOND + offset as Nanos * MILLI, line, offset as u64 * 80);
+        store.ecs(PODS[2], START + SECOND + offset as Nanos * MILLI, "GET /healthz 200 1ms", offset as u64 * 80);
+    }
+    let proof = vec![("Authorization".to_string(), "ApiKey abc".to_string())];
+    let mut reader = Elastic::new(store, "http://es.test:9200/", "logs-*, filebeat-*", key(), Fields::ecs(), proof)
+        .only("namespace", "shop");
+    let slice = Slice { from: START, to: START + 60 * SECOND };
+    let heads = reader.heads(slice, 100, true).unwrap();
+    // An index of words gives every line with the word in it, written small or large: the
+    // line of the logger that says ERROR, the one that announces, and the cause. Loki would
+    // have kept the first and the last back. What announces nothing is dropped here.
+    assert_eq!(heads.heads.len(), 3);
+    assert_eq!((heads.heads[1].key.as_str(), heads.more), ("k8s/demo/pod/shop/cart-1", false));
+    assert_eq!(heads.heads[1].text, r#"{"message":"java.lang.IllegalStateException: no connection to the store"}"#);
+    assert_eq!(heads.heads[1].at, START + SECOND + MILLI, "the moment, to the nanosecond");
+    let call = reader.wire().calls[0].clone();
+    assert_eq!(call.method, "POST");
+    assert_eq!(call.url, "http://es.test:9200/logs-*,filebeat-*/_search?ignore_unavailable=true&allow_no_indices=true");
+    assert_eq!(
+        call.headers,
+        [
+            ("Authorization".to_string(), "ApiKey abc".to_string()),
+            ("Content-Type".to_string(), "application/json".to_string())
+        ]
+    );
+    let announcing = json!({"bool": {"minimum_should_match": 1, "should": [
+        {"wildcard": {"message": {"value": "*exception*", "case_insensitive": true}}},
+        {"wildcard": {"message": {"value": "*error*", "case_insensitive": true}}},
+        {"match_phrase": {"message": "Traceback (most recent call last):"}},
+        {"match_phrase": {"message": "panic:"}},
+        {"exists": {"field": "error.stack_trace"}}
+    ]}});
+    assert_eq!(reader.announcing(), announcing);
+    let (from, to) = (START / MILLI, (START + 60 * SECOND) / MILLI);
+    let filter = json!([
+        {"range": {"@timestamp": {"gte": from, "lt": to, "format": "epoch_millis"}}},
+        announcing,
+        {"term": {"kubernetes.namespace": "shop"}}
+    ]);
+    let asked = reader.wire().searches();
+    assert_eq!(
+        asked[0],
+        json!({
+            "size": 100,
+            "track_total_hits": false,
+            "timeout": "20s",
+            "_source": ["message", "error.stack_trace", "kubernetes.namespace", "kubernetes.pod.name", "kubernetes.container.name"],
+            "sort": [
+                {"@timestamp": {"order": "desc", "numeric_type": "date_nanos"}},
+                {"log.offset": {"order": "desc", "unmapped_type": "long"}},
+                {"_doc": {"order": "desc"}}
+            ],
+            "query": {"bool": {"filter": filter}}
+        })
+    );
+
+    let counted = reader.count(slice, 10 * SECOND).unwrap().unwrap();
+    assert_eq!(
+        (counted.of.as_slice(), counted.whole),
+        (&[("k8s/demo/pod/shop/cart-1".to_string(), START, 3)][..], true)
+    );
+    assert_eq!(
+        reader.wire().searches()[1],
+        json!({
+            "size": 0,
+            "track_total_hits": false,
+            "timeout": "20s",
+            "query": {"bool": {"filter": filter}},
+            "aggs": {"lines": {"composite": {"size": 1000, "sources": [
+                {"n0": {"terms": {"field": "kubernetes.namespace"}}},
+                {"n1": {"terms": {"field": "kubernetes.pod.name"}}},
+                {"at": {"date_histogram": {"field": "@timestamp", "fixed_interval": "10s"}}}
+            ]}}}
+        })
+    );
+
+    let bodies = reader.bodies(&heads.heads[1..2], 64, START + 62 * SECOND);
+    let body = bodies[0].as_ref().unwrap();
+    assert_eq!(body.len(), 8, "every line of the container from the head on, not only those that match");
+    assert_eq!(body[1].text, r#"{"message":"\tat com.shop.cart.CartService.reserve(CartService.java:88)"}"#);
+    assert_eq!(
+        reader.wire().searches()[2],
+        json!({
+            "size": 64,
+            "track_total_hits": false,
+            "timeout": "20s",
+            "_source": ["message", "error.stack_trace"],
+            "sort": [
+                {"@timestamp": {"order": "asc", "numeric_type": "date_nanos"}},
+                {"log.offset": {"order": "asc", "unmapped_type": "long"}},
+                {"_doc": {"order": "asc"}}
+            ],
+            "query": {"bool": {"filter": [
+                {"range": {"@timestamp": {"gte": from + 1001, "lt": to + 2000, "format": "epoch_millis"}}},
+                {"term": {"kubernetes.container.name": "app"}},
+                {"term": {"kubernetes.namespace": "shop"}},
+                {"term": {"kubernetes.pod.name": "cart-1"}}
+            ]}}
+        })
+    );
+    assert_eq!(reader.spent().asked, 3);
+}
+
+#[test]
+fn a_count_asked_for_in_pieces_and_in_pages_is_the_count_asked_for_at_once() {
+    let mut dice = Dice(23);
+    let mut store = FakeElastic::default();
+    let mut end = START;
+    for names in PODS {
+        let lines = log(&mut dice, 5000, &[JAVA, NODE, PYTHON], 12);
+        let mut at = START + 3 * SECOND;
+        for (offset, line) in lines.iter().enumerate() {
+            at += (200 + dice.roll(400)) as Nanos * MILLI;
+            store.ecs(names, at, line, offset as u64 * 80);
+        }
+        end = end.max(at);
+    }
+    let mut reader = reader(store, Fields::ecs());
+    let end = (end / SECOND + 2) * SECOND;
+    // In steps of a second there are more pairs of a pod and a step than one page holds.
+    for step in [SECOND, 10 * SECOND] {
+        let before = reader.wire().calls.len();
+        let mut at_once = reader.count(Slice { from: START, to: end }, step).unwrap().unwrap();
+        assert!(at_once.whole);
+        at_once.of.sort();
+        let pages = reader.wire().calls.len() - before;
+        assert_eq!(pages > 1, step == SECOND, "{} pairs in {pages} pages", at_once.of.len());
+        let mut in_pieces: std::collections::BTreeMap<(String, Nanos), u64> = Default::default();
+        let mut from = START;
+        while from < end {
+            let to = (from + (20 + dice.roll(100)) as Nanos * SECOND).min(end);
+            for (key, at, count) in reader.count(Slice { from, to }, step).unwrap().unwrap().of {
+                *in_pieces.entry((key, at)).or_default() += count;
+            }
+            from = to;
+        }
+        let in_pieces: Vec<(String, Nanos, u64)> =
+            in_pieces.into_iter().map(|((key, at), count)| (key, at, count)).collect();
+        assert_eq!(in_pieces, at_once.of, "in steps of {} s", step / SECOND);
+    }
+}
+
+#[test]
+fn what_elasticsearch_refuses_or_answers_in_part_is_said_and_taken_for_no_answer() {
+    let slice = Slice { from: START, to: START + 60 * SECOND };
+    let mut unproved =
+        reader(FakeElastic { proof: Some("ApiKey abc".into()), ..FakeElastic::default() }, Fields::ecs());
+    assert_eq!(
+        unproved.heads(slice, 100, true).unwrap_err(),
+        "elasticsearch answered 401: security_exception: missing authentication credentials for REST request [/_search]"
+    );
+    let mut strict = reader(FakeElastic { expensive: false, ..FakeElastic::default() }, Fields::ecs());
+    strict.wire().ecs(PODS[0], START + SECOND, "java.lang.IllegalStateException: boom", 0);
+    let refused = strict.heads(slice, 100, true).unwrap_err();
+    assert!(
+        refused.starts_with("elasticsearch answered 400: search_phase_execution_exception: [wildcard] queries cannot"),
+        "{refused}"
+    );
+    let mut small = reader(FakeElastic { window: 50, ..FakeElastic::default() }, Fields::ecs());
+    assert!(small.heads(slice, 100, true).unwrap_err().contains("Result window is too large"));
+    // An answer in part would be taken for all there is: it is no answer.
+    let mut slow = reader(FakeElastic { ailing: Some("slow"), ..FakeElastic::default() }, Fields::ecs());
+    assert_eq!(slow.heads(slice, 100, true).unwrap_err(), "elasticsearch ran out of time and answered in part");
+    let mut torn = reader(FakeElastic { ailing: Some("shard"), ..FakeElastic::default() }, Fields::ecs());
+    assert_eq!(torn.count(slice, SECOND).unwrap_err(), "elasticsearch answered in part: 1 shards failed");
+    let mut down = reader(FakeElastic { ailing: Some("down"), ..FakeElastic::default() }, Fields::ecs());
+    assert!(down.bodies(&[], 64, slice.to).is_empty(), "nothing asked for, nothing sent");
+    assert!(
+        down.heads(slice, 100, true).unwrap_err().starts_with("elasticsearch answered 503: cluster_block_exception:")
+    );
+    // A field that is cut into words cannot be counted by: asked as Filebeat names things,
+    // a store that Fluent Bit fed says so.
+    let mut mixed = reader(FakeElastic::default(), Fields::ecs());
+    mixed.wire().fluent(PODS[0], START + SECOND, "java.lang.IllegalStateException: boom");
+    assert_eq!(mixed.heads(slice, 100, true).unwrap().heads.len(), 0, "its lines are said under another name");
+}

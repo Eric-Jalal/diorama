@@ -5,6 +5,7 @@
 //! what comes over the wire.
 
 mod ask;
+mod elastic;
 mod http;
 mod loki;
 mod memory;
@@ -12,6 +13,7 @@ mod narrow;
 mod sigv4;
 
 pub use ask::Template;
+pub use elastic::{Elastic, Fields};
 pub use http::{Answer, Call, Http, Wire, refused};
 pub use loki::{Loki, pattern as loki_pattern, within as loki_within};
 pub use memory::Memory;
