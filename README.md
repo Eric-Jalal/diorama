@@ -56,6 +56,13 @@ file and the line.
 
 ![A crashing pod opened, with its fault as a stack and the stack read on the card](docs/shots/71-fault.png)
 
+A link is a claim, and it is checked by reading only: it is declared in configuration, the
+name leads to a service with that port, an endpoint behind it is ready, and the caller's log
+does not say it was refused. A link that fails a check is drawn broken, and the card says on
+which rung and by what evidence.
+
+![A broken link: declared, resolved and served, and refused according to the caller's own log](docs/shots/73-broken-link.png)
+
 Of all the ways in to a thing, what they all pass guards it: one control there cuts them all.
 
 ![A database chosen: its two guards listed, one of them ringed](docs/shots/66-guards.png)

@@ -5,8 +5,9 @@ Written 2026-12-16.
 ## The idea
 
 A cluster is described, not drawn. A **source** says what exists and how it changes, in ~~six~~
-seven kinds of small change (since 2026-12-29 the seventh, `flow`, says what passes along a
-link: [graphics/traffic.md](graphics/traffic.md)). The engine keeps the resulting **world**, gives every thing in it a place
+~~seven~~ eight kinds of small change (since 2026-12-29 the seventh, `flow`, says what passes
+along a link: [graphics/traffic.md](graphics/traffic.md); and the eighth, `check`, says one thing
+that is known of a link and how: [graphics/proof.md](graphics/proof.md)). The engine keeps the resulting **world**, gives every thing in it a place
 in space, decides how much to draw from where the eye is, and draws it. No part of the engine
 below the sources knows what a pod is.
 
@@ -99,7 +100,12 @@ One JSON object a line. These are the same lines `--dump` prints and `--file` an
 {"op":"unlink","from":"edge/bastion","to":"dc/rack1/h7","kind":"tunnels"}
 {"op":"clear","prefix":"dc/"}
 {"op":"flow","from":"edge/bastion","to":"dc/rack1/h7","kind":"tunnels","rate":12,"pressure":0.4}
+{"op":"check","from":"edge/bastion","to":"dc/rack1/h7","kind":"tunnels","rung":"served","ok":false,"by":"endpoints of dc/h7","says":"no endpoint is ready (0 of 1)"}
 ```
+
+Since 2026-12-29 there is an eighth kind of change, `check`: one thing known of a link, on one
+rung of the ladder it is verified on (`declared`, `resolves`, `served`, `allowed`, `seen`),
+with where it is known from and what was read there. See [graphics/proof.md](graphics/proof.md).
 
 Only `op` and `key` (and `kind` for a `put`) are required. A program may also send events and
 receive questions:

@@ -245,6 +245,11 @@ impl Hud {
         if self.tally.1 > 0 {
             parts.push((format!("   {} failing", self.tally.1), ink(FAILED, 1.0)));
         }
+        let severed = stage.world.broken().count();
+        if severed > 0 {
+            let what = if severed == 1 { "broken link" } else { "broken links" };
+            parts.push((format!("   {severed} {what}"), ink(FAILED, 1.0)));
+        }
         if self.faults > 0 {
             let what = if self.faults == 1 { "fault" } else { "faults" };
             parts.push((format!("   {} {what}", self.faults), ink(FAILED, 1.0)));
@@ -388,6 +393,47 @@ impl Hud {
             })
             .collect();
         part(&mut rows, "LINKS", Some(linked.len()), linked, true);
+        // What is known of each link that was checked: how it stands, and under it the rungs
+        // that were climbed, each with what was read. A rung that fails says where that is from.
+        let mut proofs: Vec<Row> = Vec::new();
+        let mut proved = 0;
+        // The links of the thing itself, and of what it holds: a rack is called through the
+        // service that stands over it.
+        let own = std::iter::once(key.to_string()).chain(stage.world.children(key).map(|child| child.key.clone()));
+        for end in own {
+            for relation in stage.world.relations_of(&end) {
+                let (checks, Some(other)) = (stage.world.checks(relation), stage.world.get(relation.other(&end)))
+                else {
+                    continue;
+                };
+                if checks.is_empty() {
+                    continue;
+                }
+                proved += 1;
+                let stands = stage.world.standing(relation);
+                let lead = if relation.from == end { "→ " } else { "← " };
+                let sign =
+                    if matches!(stands, diorama_model::Standing::Broken(_)) { Status::Error } else { Status::Ok };
+                proofs.push(Row::Link(
+                    format!("{lead}{}", other.label()),
+                    stands.word().to_string(),
+                    other.key.clone(),
+                    sign,
+                ));
+                for check in checks {
+                    let mark = if check.ok { "ok" } else { "NO" };
+                    let line = format!("{mark} {}: {}", check.rung.word(), check.says);
+                    let room = columns.saturating_sub(3);
+                    proofs.extend(wrap(&line, room).into_iter().map(|text| Row::Text(format!("   {text}"))));
+                    if !check.ok && !check.by.is_empty() {
+                        let from = format!("from {}", check.by);
+                        let room = columns.saturating_sub(6);
+                        proofs.extend(wrap(&from, room).into_iter().map(|text| Row::Text(format!("      {text}"))));
+                    }
+                }
+            }
+        }
+        part(&mut rows, "CONNECTIONS", Some(proved), proofs, true);
         // A fault and its calls are not part of how a world is built: nothing is said of the way
         // in to them or of what guards them.
         let built = entity.kind != FAULT && entity.kind != FRAME;
@@ -742,5 +788,43 @@ mod tests {
             call.contains(&"file=OrderService.java".to_string()) && call.contains(&"line=88".to_string()),
             "{call:?}"
         );
+    }
+
+    #[test]
+    fn the_card_lists_what_is_known_of_each_link_rung_by_rung() {
+        use diorama_model::{Check, Delta, Entity, Relation, Rung};
+        let mut stage = Stage::new();
+        for (key, name) in [("rack", "api"), ("rack/svc", "api"), ("db", "postgres")] {
+            let thing = Entity::new(key, "thing").named(name);
+            let thing = if key.contains('/') { thing.inside("rack") } else { thing };
+            stage.world.apply(Delta::Put(thing));
+        }
+        let link = Relation::new("rack/svc", "db", "calls");
+        let known = [
+            Check::new(&link, Rung::Declared, true).by("ConfigMap shop/api, key DB_URL").says("postgres.data:5432"),
+            Check::new(&link, Rung::Resolves, true).says("the name leads to a service with that port"),
+            Check::new(&link, Rung::Served, false)
+                .by("endpoints of data/postgres")
+                .says("no endpoint is ready (0 of 1)"),
+        ];
+        stage.world.apply_all(known.map(Delta::Check));
+        stage.update(1.0, glam::Vec3::new(0.0, 50.0, 50.0));
+        let hud = Hud::default();
+        for holder in ["rack/svc", "rack"] {
+            let card = said(&hud, &stage, holder);
+            let at =
+                card.iter().position(|row| row == "- CONNECTIONS · 1").unwrap_or_else(|| panic!("{holder}: {card:?}"));
+            assert_eq!(
+                card[at + 1],
+                "→ postgres",
+                "{holder}: the link, and whether it is of the thing or of what it holds"
+            );
+            assert_eq!(card[at + 2], "   ok declared: postgres.data:5432");
+            let failed = card.iter().position(|row| row == "   NO served: no endpoint is ready (0 of 1)");
+            let failed = failed.expect("the rung that fails is listed");
+            assert_eq!(card[failed + 1], "      from endpoints of data/postgres", "and says where that is from");
+        }
+        let other = said(&hud, &stage, "db");
+        assert!(other.contains(&"← api".to_string()), "the far end lists it too, as coming in: {other:?}");
     }
 }

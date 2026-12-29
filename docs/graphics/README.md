@@ -22,6 +22,7 @@ the commit they were written against.
 | The card of a chosen thing: parts that fold, lists that unfold | [card.md](card.md) |
 | Views: the city (dense, by what belongs to what) and the country (wide, only networks enclose) | [views.md](views.md) |
 | Faults: an exception read out of a log, as a stack beside what broke, down to the line | [faults.md](faults.md) |
+| Proof: a link is checked on five rungs by reading only; a broken link is drawn broken | [proof.md](proof.md) |
 | What each provider's things are for: the catalogue of Kubernetes, Argo CD, AWS and Google Cloud | [resources.md](resources.md) |
 
 ## Change log
@@ -90,3 +91,6 @@ the commit they were written against.
 - 2026-12-29: [faults.md](faults.md) written (decisions D122 to D126): what a program printed when
   it broke is read (Java, Python, Go, Node) and stands as a stack beside the container, the
   call that threw on top; the card reads down to the file and the line.
+- 2026-12-29: [proof.md](proof.md) written (decisions D127 to D132): a link is a claim checked on
+  five rungs (declared, resolves, served, allowed, seen) by reading only; a check is the
+  eighth kind of change; a broken link is red with a cross, and the card lists the rungs.
