@@ -9,7 +9,7 @@ mod entries;
 
 pub use entries::ENTRIES;
 
-use diorama_model::{Arrange, Delta, Entity, Kind, Port, Shape, Source, SourceState, Status};
+use diorama_model::{Arrange, Copies, Delta, Entity, Kind, Port, Shape, Source, SourceState, Status};
 
 /// Whose things they are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -440,6 +440,43 @@ impl Is {
     }
 }
 
+impl Is {
+    /// How many there are of a thing that is for this, unless its kind is listed otherwise:
+    /// one of what runs alone, lets through, or holds what is written to it; as many as its
+    /// members of a group; and many of what its provider keeps in several places.
+    pub const fn copies(self) -> Copies {
+        match self {
+            Is::Group => Copies::Members,
+            Is::Machine | Is::Host | Is::Member | Is::Container => Copies::One,
+            Is::Gateway | Is::Database | Is::Cache | Is::Volume => Copies::One,
+            _ => Copies::Many,
+        }
+    }
+}
+
+/// The kinds that are kept in several places by their provider though what they are for is
+/// mostly one of a kind, and the kinds there is one of though theirs is mostly kept.
+const KEPT: [&str; 17] = [
+    "k8s/ingress.networking.k8s.io",
+    "k8s/gateway.gateway.networking.k8s.io",
+    "AWS::EC2::InternetGateway",
+    "AWS::EC2::TransitGateway",
+    "AWS::EC2::VPCPeeringConnection",
+    "AWS::ApiGateway::RestApi",
+    "AWS::ApiGatewayV2::Api",
+    "AWS::DynamoDB::Table",
+    "AWS::EFS::FileSystem",
+    "compute.googleapis.com/Router",
+    "compute.googleapis.com/VpnGateway",
+    "apigateway.googleapis.com/Gateway",
+    "vpcaccess.googleapis.com/Connector",
+    "spanner.googleapis.com/Instance",
+    "firestore.googleapis.com/Database",
+    "bigtableadmin.googleapis.com/Instance",
+    "k8s/persistentvolume",
+];
+const LONE: [&str; 2] = ["AWS::Redshift::Cluster", "AWS::OpenSearchService::Domain"];
+
 /// One kind of thing a provider has: the name its records give it, the word people say, and
 /// what it is for.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -456,11 +493,24 @@ impl Entry {
         let role = self.is.role();
         let [wide, tall, deep] = role.size;
         let kind = Kind::new(self.id).label(self.label).shape(role.shape).size(wide, tall, deep).color(role.color);
+        let kind = kind.copies(self.copies());
         match (role.family, self.is) {
             (Family::Place, _) => kind.arrange(Arrange::Pack).open_at(0.02),
             (_, Is::Group) => kind.arrange(Arrange::Stack).open_at(0.012),
             (_, Is::Member) => kind.arrange(Arrange::Row),
             _ => kind,
+        }
+    }
+}
+
+impl Entry {
+    /// How many there are of a thing of this kind: what its purpose says, unless the kind is
+    /// one that differs.
+    pub fn copies(&self) -> Copies {
+        match (KEPT.contains(&self.id), LONE.contains(&self.id)) {
+            (true, _) => Copies::Many,
+            (_, true) => Copies::One,
+            _ => self.is.copies(),
         }
     }
 }

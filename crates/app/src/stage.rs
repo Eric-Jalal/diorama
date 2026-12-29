@@ -1,6 +1,6 @@
 use crate::lettering::{Inks, letter, line, most, room};
 use diorama_layout::{Item, Layout, Lod, Scene};
-use diorama_model::{Arrange, Key, Line as Drawn, Shape, Status, World};
+use diorama_model::{Arrange, Key, Line as Drawn, Shape, Single, Status, World, single_points};
 use diorama_render::{Board, Frame, Lies, Line, Painter, Script, Solid, hex, hung, linear, plate};
 
 const CALM: u32 = 0x35D07F;
@@ -91,6 +91,8 @@ pub struct Stage {
     /// The greatest rate among `passing`: the measure the others are drawn against.
     busiest: f32,
     pulsed: u64,
+    /// The single points of failure of the world as it was last laid out.
+    singles: Vec<Single>,
 }
 
 /// What passes along one drawn line: the links it stands for have their rates added and the
@@ -101,6 +103,11 @@ pub struct Passing {
     pub pressure: f32,
     racked: [bool; 2],
 }
+
+/// The colour of what is wrong with how a world is built, as against how it runs: a link nobody
+/// declared, a thing there is only one of. Health is the lamps, load is the heat of the lines,
+/// and this is the third.
+pub const BUILT: u32 = 0xFF3DCB;
 
 /// From this pressure up a link counts as pressed: where its colour has left calm for good.
 pub const PRESSED: f32 = 0.75;
@@ -187,6 +194,7 @@ impl Stage {
             carried: HashSet::new(),
             busiest: 0.0,
             pulsed: 0,
+            singles: Vec::new(),
         }
     }
 
@@ -194,6 +202,7 @@ impl Stage {
         self.stale += dt;
         if self.layout.revision() != self.world.revision() && self.stale > 0.08 {
             self.layout = Layout::build(&self.world);
+            self.singles = single_points(&self.world);
             self.stale = 0.0;
             self.dirty = true;
             let world = &self.world;
@@ -243,6 +252,16 @@ impl Stage {
             held.racked = [start != shown.0, end != shown.1];
         }
         self.busiest = self.passing.values().map(|passing| passing.rate).fold(0.0, f32::max);
+    }
+
+    /// The single points of failure, the one with the most to lose first.
+    pub fn singles(&self) -> &[Single] {
+        &self.singles
+    }
+
+    /// What would be lost with a thing, if it is a single point of failure.
+    pub fn single(&self, key: &str) -> Option<&Single> {
+        self.singles.iter().find(|single| single.key == key)
     }
 
     /// The keys of the things pressure gathers at, the hardest pressed first.
@@ -727,10 +746,11 @@ impl Stage {
     fn lines(&self, frame: &mut Frame, sight: &Sight) {
         let quiet = faded(hex(0x8C9AB5), 0.22);
         let bright = faded(hex(0xDDFD02).map(|part| part * 2.4), 0.95);
-        let alarm = faded(hex(0xFF5A1F).map(|part| part * 2.6), 0.97);
+        let alarm = faded(hex(BUILT).map(|part| part * 2.6), 0.97);
         let mut drawn = HashSet::new();
         let mut lit = Vec::new();
         self.traffic(frame, sight);
+        self.alone(frame, sight);
         for edge in &self.scene.edges {
             let chosen = [edge.from, edge.to]
                 .iter()
@@ -866,6 +886,54 @@ impl Stage {
             Stage::ring(frame, center - Vec3::Y * (size.y / 2.0 - 0.04), foot(self.layout.item(item), size) * 1.22, {
                 Line { color, width, ..Default::default() }
             });
+        }
+    }
+
+    /// Marks the single points of failure: a ring of dashes round the foot of each, wider the
+    /// more would be lost with it. A thing that is shut with single points inside it has a
+    /// fainter one for them. Round what would be lost with the one that is chosen lies a thin
+    /// ring, so that choosing a single point shows how far its failure reaches.
+    fn alone(&self, frame: &mut Frame, sight: &Sight) {
+        if self.edges == Edges::Hidden {
+            return;
+        }
+        let light = hex(BUILT).map(|part| part * 2.4);
+        let place = |item: usize| {
+            let shown = self.scene.index(item).and_then(|slot| self.shown.get(slot))?;
+            let (center, size) = self.seen(shown);
+            Some((center - Vec3::Y * (size.y / 2.0 - 0.04), foot(self.layout.item(item), size)))
+        };
+        let mut marks: HashMap<usize, (usize, bool)> = HashMap::new();
+        for single in &self.singles {
+            let Some(item) = self.layout.find(&single.key) else {
+                continue;
+            };
+            let shown = self.scene.shown(&self.layout, item);
+            let mark = marks.entry(shown).or_default();
+            *mark = (mark.0 + single.cut.len(), mark.1 || shown == item);
+        }
+        for (item, (lost, itself)) in marks {
+            let Some((middle, reach)) = place(item) else {
+                continue;
+            };
+            let dash = 0.028 * middle.distance(sight.eye);
+            let width = (1.6 + 0.8 * (1.0 + lost as f32).ln()).min(5.0) * sight.scale;
+            let color = faded(light, if itself { 0.95 } else { 0.5 });
+            let style = Line { color, width, dash, speed: dash * 0.5, ..Default::default() };
+            Stage::ring(frame, middle, reach * 1.45, style);
+        }
+        let chosen = self.selected.as_ref().and_then(|key| self.single(key));
+        let lost: HashSet<usize> = chosen
+            .iter()
+            .flat_map(|single| &single.cut)
+            .filter_map(|key| self.layout.find(key))
+            .map(|item| self.scene.shown(&self.layout, item))
+            .collect();
+        for item in lost {
+            if let Some((middle, reach)) = place(item) {
+                let style = Line { color: faded(light, 0.8), width: 1.5 * sight.scale, ..Default::default() };
+                Stage::ring(frame, middle, reach * 1.32, style);
+            }
         }
     }
 
@@ -1318,5 +1386,60 @@ mod tests {
         stage.edges = Edges::Hidden;
         let hidden = seen(&mut stage, middle + Vec3::new(0.0, 0.7, 0.7) * reach * 5.0, middle);
         assert!(heated(&hidden, 0.95, 0.94).is_empty(), "with links hidden, nothing passes on the screen");
+    }
+
+    /// The lines of a frame in the colour of what is wrong with how a world is built.
+    fn built(frame: &Frame, alpha: f32) -> Vec<Line> {
+        let wanted = faded(hex(BUILT).map(|part| part * 2.4), alpha);
+        let same = |line: &&Line| line.color.iter().zip(wanted).all(|(one, other)| (one - other).abs() < 1e-4);
+        frame.lines.iter().filter(same).copied().collect()
+    }
+
+    #[test]
+    fn a_single_point_has_a_ring_of_dashes_and_choosing_it_rings_what_would_be_lost() {
+        use diorama_model::{Line as How, Relation};
+        let mut stage = islands();
+        stage.world.apply(Delta::Kind(Kind::new("calls").line(How::Cable)));
+        for (from, to) in [("east/h0", "east/h1"), ("east/h1", "west/h0"), ("east/h2", "west/h0")] {
+            stage.world.apply(Delta::Link(Relation::new(from, to, "calls")));
+        }
+        stage.update(1.0, Vec3::new(0.0, 500.0, 500.0));
+        let keys: Vec<&str> = stage.singles().iter().map(|single| single.key.as_str()).collect();
+        assert_eq!(keys, ["west/h0", "east/h1"], "the one with the most to lose first");
+        assert_eq!(stage.single("west/h0").map(|single| single.cut.len()), Some(3));
+        assert!(stage.single("east/h0").is_none(), "nothing rests on this one");
+
+        let (middle, reach) = stage.place("east").unwrap();
+        let eye = middle + Vec3::new(0.0, 0.7, 0.7) * reach * 6.0;
+        let frame = seen(&mut stage, eye, middle);
+        let rings = built(&frame, 0.95);
+        assert_eq!(rings.len(), 2 * 48, "a ring round each of the two");
+        assert!(rings.iter().all(|piece| piece.dash > 0.0 && piece.speed > 0.0), "of dashes that move");
+        let widths: HashSet<u32> = rings.iter().map(|piece| piece.width.to_bits()).collect();
+        assert_eq!(widths.len(), 2, "wider where more would be lost");
+        assert!(built(&frame, 0.8).is_empty(), "nothing is chosen: nothing shows what would be lost");
+
+        stage.selected = Some("west/h0".to_string());
+        let chosen = seen(&mut stage, eye, middle);
+        let lost = built(&chosen, 0.8);
+        assert_eq!(lost.len(), 3 * 48, "a thin ring round each of the three that would be lost");
+        assert!(lost.iter().all(|piece| piece.dash == 0.0));
+
+        stage.edges = Edges::Hidden;
+        assert!(built(&seen(&mut stage, eye, middle), 0.95).is_empty(), "with links hidden the marks are too");
+    }
+
+    #[test]
+    fn single_points_shut_inside_a_thing_show_as_one_fainter_ring_round_it() {
+        use diorama_model::{Line as How, Relation};
+        let mut stage = passing(1e9);
+        stage.world.apply(Delta::Kind(Kind::new("uses").line(How::Tie)));
+        stage.world.apply(Delta::Link(Relation::new("east/h2", "west/h2", "uses")));
+        stage.update(1.0, Vec3::new(0.0, 500.0, 500.0));
+        assert_eq!(stage.singles().len(), 3, "the far end of each of the three links");
+        let (middle, reach) = stage.place("east").unwrap();
+        let frame = seen(&mut stage, middle + Vec3::new(0.0, 0.7, 0.7) * reach * 5.0, middle);
+        assert!(built(&frame, 0.95).is_empty(), "none of them is in sight");
+        assert_eq!(built(&frame, 0.5).len(), 48, "the island that holds them has one ring for all three");
     }
 }

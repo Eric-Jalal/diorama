@@ -231,3 +231,28 @@ fn a_cluster_can_stand_inside_a_thing_of_another_source() {
     alone.apply_all(Sim::new("dev", 2, 3).start());
     assert_eq!(alone.get("k8s/dev").unwrap().parent, None);
 }
+
+#[test]
+fn the_simulated_cluster_says_what_stands_in_for_what() {
+    use diorama_model::{Copies, single_points};
+    let mut world = World::new();
+    world.apply_all(Sim::new("demo", 6, 7).start());
+    assert_eq!(world.kind(DEPLOYMENT).copies, Copies::Members, "a rack is as many as its pods");
+    assert_eq!(
+        (world.kind(SERVICE).copies, world.kind(POD).copies, world.kind(NODE).copies),
+        (Copies::Many, Copies::One, Copies::One)
+    );
+    for single in single_points(&world) {
+        let kind = world.get(&single.key).unwrap().kind.clone();
+        assert!(
+            WORKLOADS.contains(&kind.as_str()) || kind == NODE,
+            "{} is a {kind}: only a rack with one pod or a machine that carries a whole rack fails alone",
+            single.key
+        );
+        assert!(!single.cut.is_empty());
+    }
+    let mut by_node = World::new();
+    by_node.apply_all(Sim::new("demo", 6, 7).by(By::Node).start());
+    assert_eq!(by_node.kind(POD).copies, Copies::Many, "set out by node, a pod is not taken for the only one");
+    assert!(single_points(&by_node).iter().all(|single| by_node.get(&single.key).unwrap().kind != POD));
+}
