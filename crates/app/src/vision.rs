@@ -60,6 +60,19 @@ pub fn oklab(light: [f32; 3]) -> [f32; 3] {
     ]
 }
 
+/// How much light a paint gives off as the eye weighs it, from nothing to one: the relative
+/// luminance of WCAG 2.2.
+pub fn luminance(light: [f32; 3]) -> f32 {
+    0.2126 * light[0] + 0.7152 * light[1] + 0.0722 * light[2]
+}
+
+/// How strongly text stands out from its ground, from one to one (not at all) up to
+/// twenty-one to one (white on black): the contrast ratio of WCAG 2.2.
+pub fn contrast(text: [f32; 3], ground: [f32; 3]) -> f32 {
+    let (one, other) = (luminance(text), luminance(ground));
+    (one.max(other) + 0.05) / (one.min(other) + 0.05)
+}
+
 /// How far apart two paints are to an eye, a hundred times the distance in Oklab.
 pub fn apart(one: u32, other: u32, vision: Vision) -> f32 {
     let (one, other) = (oklab(vision.sees(hex(one))), oklab(vision.sees(hex(other))));
@@ -69,6 +82,15 @@ pub fn apart(one: u32, other: u32, vision: Vision) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contrast_runs_from_one_to_twenty_one() {
+        let (black, white) = ([0.0; 3], [1.0; 3]);
+        assert!((contrast(white, black) - 21.0).abs() < 1e-4 && (contrast(black, white) - 21.0).abs() < 1e-4);
+        assert!((contrast(white, white) - 1.0).abs() < 1e-6);
+        // Mid grey 0x777777 on white is the well-known pair nearest to four and a half to one.
+        assert!((contrast(hex(0x777777), white) - 4.48).abs() < 0.02);
+    }
     use crate::stage::{BUILT, CHOSEN, FAILING, HEAT, MOVING, UNWELL, WELL};
 
     /// The colours a lamp may have, and the colours a line or a ring may have.
