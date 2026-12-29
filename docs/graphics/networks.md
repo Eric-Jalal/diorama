@@ -79,7 +79,8 @@ around it ([`zone`](https://github.com/Eric-Jalal/diorama/blob/b82cf98088815aa68
 drawn is a connection somebody decided on: the interconnect, the VPN, the cable to the load
 balancer. A thread whose two ends stand on different ground is one nobody declared. It is
 drawn in ~~orange-red~~ dashes (**since 2026-12-29** in the colour of what is wrong with how a world
-is built, a magenta: [single-points.md](single-points.md), D93) whether or not routes are shown, and the title counts them. In the
+is built, ~~a magenta~~, since later that day a turquoise: [single-points.md](single-points.md), D93, and
+[../research/colour-vision.md](../research/colour-vision.md), D98) whether or not routes are shown, and the title counts them. In the
 example there is one, on purpose: anyone on the internet reaches the database of the dev
 network.
 

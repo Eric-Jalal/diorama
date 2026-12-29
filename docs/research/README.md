@@ -1,0 +1,61 @@
+# Research
+
+Diorama is built as a research project: each thing it shows starts from a question, looks at
+what others found, says how the answer is tested, and writes down what was measured and what
+was not. This folder holds the questions and the studies. The decisions that follow from
+them are in [../graphics/](../graphics/README.md), numbered as they were made.
+
+## The question
+
+Can a map in three dimensions make a distributed system's weak places plain at a glance, at
+every distance from which one looks: where it is tight, what fails alone, and what can be
+reached from outside?
+
+It breaks down into these, each with where it stands.
+
+| | Question | Stands | Where |
+|---|---|---|---|
+| Q1 | Can one tell what a thing is without reading it? | answered for forty-one shapes; no trial with people | [shapes](../graphics/shapes.md), [tokens](../graphics/tokens.md) |
+| Q2 | Can one see where pressure is, and where it starts? | drawn and tested on a model of traffic; nothing measured from a real system | [traffic](../graphics/traffic.md) |
+| Q3 | Can one see what fails alone, and what it takes with it? | worked out from links; every link is taken to be needed | [single points](../graphics/single-points.md) |
+| Q4 | Do the colours that carry meaning hold for every kind of colour vision? | measured; one colour changed, seven weak pairs known | [colour-vision.md](colour-vision.md) |
+| Q5 | Can one see what can be reached from outside, and by which way? | not begun | |
+| Q6 | Does every level of zoom read, and can what is shown unfold and fold? | names, signs and opening by distance are in; lists do not unfold yet | [names](../graphics/names.md), [islands](../graphics/islands.md) |
+| Q7 | Is it better in a headset than on a screen, and by how much? | not tried: no headset here | [vision-pro](../vision-pro.md) |
+
+## How a study is done
+
+1. **The question**, in one sentence, and what would count as an answer.
+2. **What is known**: prior work, with links, and what was taken from each. What a source
+   reports is its authors'; it is said when a figure was not checked here.
+3. **The method**: what is built, what is measured, on what.
+4. **The result**: the numbers, a frame where a picture says it, and the decision it led to.
+5. **The limits**: what the method cannot show, and what would.
+
+Three ways of testing are in use, and one is missing:
+
+- **Of the thing itself**: a test holds a shape to its box, a ring to its place, a rule to
+  its outcome. These run in the gate on every change.
+- **Of the picture**: a frame is drawn and looked at, and numbers are taken from it (how many
+  pixels across, how far apart two colours).
+- **Of a model**: a simulated cluster with a known cause, to see whether the picture shows
+  that cause.
+- **Missing: of people.** Nobody has yet been timed finding a bottleneck. Until then, what
+  is called plain here is plain by measure and by the prior work, not by trial.
+
+## What others found that this rests on
+
+| Source | What it reports | What was taken from it |
+|---|---|---|
+| [Ware and Franck 1996](https://scholars.unh.edu/ccom/939) | the size of a graph people can read in three dimensions grows about three times with head-coupled stereo, 2.2 times with motion alone and 1.6 with stereo alone | the map turns under the hand already; a headset is the next step and should be measured against that |
+| [Irani and Ware 2003](https://hci.cs.umanitoba.ca/publications/details/diagramming-information-structures-using-3d-perceptual-primitives) | parts of diagrams made of plain shaded solids are found faster and with about half the errors | tokens: one plain solid, a colour, a sign |
+| [Shneiderman 1996](https://www.cs.umd.edu/users/ben/papers/Shneiderman1997next.pdf) | overview first, zoom and filter, then details on demand | things open by distance; names give way to signs; the panel is the detail |
+| [The USE Method](https://www.brendangregg.com/usemethod.html) | saturation is work that cannot be served and queues | pressure is the far end's, and pulses crowd there |
+| [Netflix Vizceral](https://github.com/Netflix/vizceral), [Kiali](https://v1-41.kiali.io/docs/features/topology) | traffic as moving markers, denser for a higher rate | rate as width and the closeness of pulses |
+| Network weathermaps ([one](https://grafana.com/grafana/plugins/tamirsuliman-weathermap-panel/)) | a link's colour as its use on one fixed scale | pressure as colour on a scale that never changes |
+| [Machado, Oliveira and Fernandes 2009](https://www.inf.ufrgs.br/~oliveira/pubs_files/CVD_Simulation/CVD_Simulation.html) | a model of what an eye without one kind of cone sees | the measure of Q4 |
+| [Sheyner and Wing 2004](https://www.cs.columbia.edu/~wing/publications/SheynerWing04.pdf), [a survey of attack graphs](https://arxiv.org/pdf/2302.14479) | an attack graph is the set of ways an attacker can reach a target; building one from facts and rules scales to thousands of hosts | the starting point for Q5 |
+
+## Studies
+
+- 2026-12-29: [colour-vision.md](colour-vision.md), Q4.
