@@ -80,5 +80,6 @@ In `crates/app/src/hud.rs`:
 - A list unfolds whole. A list of thousands would be thousands of rows; there is no search
   within a list.
 - What is folded is not kept between runs.
-- The scene shows through the card enough to disturb reading where it is busy behind it;
-  this is seen in both frames above.
+- ~~The scene shows through the card enough to disturb reading where it is busy behind it;
+  this is seen in both frames above.~~ Obsolete since 2026-12-29: panels are solid (D110 in
+  [legibility](../research/legibility.md)). The frames above are as they were drawn then.
