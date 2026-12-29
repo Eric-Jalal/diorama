@@ -62,7 +62,12 @@ fn talk(stream: TcpStream, answers: &(dyn Fn(&Call) -> Answer + Send + Sync)) ->
 /// come at the same time are answered at the same time. The server lives as long as the
 /// test does.
 pub fn serve(answers: Arc<dyn Fn(&Call) -> Answer + Send + Sync>) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("a port on this machine");
+    serve_on(0, answers)
+}
+
+/// The same on a port that is named; nought is any port that is free.
+pub fn serve_on(port: u16, answers: Arc<dyn Fn(&Call) -> Answer + Send + Sync>) -> String {
+    let listener = TcpListener::bind(("127.0.0.1", port)).expect("a port on this machine");
     let address = format!("http://{}", listener.local_addr().expect("its address"));
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {

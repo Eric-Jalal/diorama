@@ -58,6 +58,22 @@ pub struct Http {
     patience: Duration,
 }
 
+/// What is sent to a store as Authorization, made of what a person keeps in a variable: a
+/// whole header value is sent as it is (it has a space in it: `Bearer …`, `ApiKey …`); a
+/// name and a password with a colon between are sent as Basic; anything else as a bearer's
+/// token.
+pub fn proof(kept: &str) -> String {
+    use base64::Engine;
+    let kept = kept.trim();
+    if kept.contains(' ') {
+        kept.to_string()
+    } else if kept.contains(':') {
+        format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(kept))
+    } else {
+        format!("Bearer {kept}")
+    }
+}
+
 /// The names of headers that carry what must not be read by others on the way.
 const SECRET: [&str; 3] = ["authorization", "x-amz-security-token", "cookie"];
 

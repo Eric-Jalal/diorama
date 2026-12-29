@@ -8,6 +8,7 @@ publish.workspace = true
 diorama-catalog.workspace = true
 diorama-feed.workspace = true
 diorama-kube.workspace = true
+diorama-lake.workspace = true
 diorama-layout.workspace = true
 diorama-model.workspace = true
 diorama-render.workspace = true
