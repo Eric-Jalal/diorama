@@ -280,9 +280,24 @@ impl Stage {
         self.singles.iter().find(|single| single.key == key)
     }
 
-    /// How few steps from outside a thing is, and the way in to it.
+    /// How few steps from outside a thing is, and the way in to it. A thing no way leads to,
+    /// but that holds things a way does lead to, is as near as the nearest of all that is
+    /// under it, and its way is the way to that one.
     pub fn reached(&self, key: &str) -> Option<(u32, Vec<Key>)> {
-        self.reach.steps(key).map(|steps| (steps, self.reach.way(key)))
+        if let Some(steps) = self.reach.steps(key) {
+            return Some((steps, self.reach.way(key)));
+        }
+        let mut nearest: Option<(u32, &Key)> = None;
+        let mut pending: Vec<&Key> = self.world.children(key).map(|child| &child.key).collect();
+        while let Some(under) = pending.pop() {
+            match self.reach.steps(under) {
+                // What is under a thing that is reached is no nearer than the thing.
+                Some(steps) if nearest.is_none_or(|known| (steps, under) < known) => nearest = Some((steps, under)),
+                Some(_) => {}
+                None => pending.extend(self.world.children(under).map(|child| &child.key)),
+            }
+        }
+        nearest.map(|(steps, under)| (steps, self.reach.way(under)))
     }
 
     /// The ways in: every thing one step from outside. What keeps something worth taking comes

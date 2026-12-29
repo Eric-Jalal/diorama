@@ -84,6 +84,15 @@ shortest way; there may be others.
 The title counts more now than when the panel was placed beside it, and on a narrow window
 the last count was hidden.
 
+**D109, 2026-12-29. A thing that holds reached things is as near to outside as the nearest of
+them.** ([`reached`](https://github.com/Eric-Jalal/diorama/blob/bd335080cd23975ce7ee7d45cbd582e1de0d3344/crates/app/src/stage.rs#L286))
+No link leads to a rack, a namespace or a whole cluster, so by the rules above none of them
+is reached, and their cards said nothing of outside. Asked about, such a thing now answers
+with the nearest of all that is under it: its card lists the way down to that one, and
+choosing it draws that way. It is still not counted as reached, and is not a way in unless
+a link leads to it. On the simulated cluster: the cluster is one step from outside, through
+an ingress; a rack is as near as its nearest pod.
+
 ## Tests
 
 - In `crates/model/tests/reach.rs`: a thing is as many steps from outside as things one must
@@ -95,7 +104,8 @@ the last count was hidden.
   comes first; choosing a thing three steps in draws three steps, running inward, from
   outside to the thing.
 - In `crates/app/src/app.rs`: the simulated cluster's ways in are its three ingresses, `x`
-  goes to the first, and a pod is reached through an ingress.
+  goes to the first, and a pod is reached through an ingress; since 2026-12-29 also: its rack is as
+  near as its nearest pod, and the cluster as near as its ingresses.
 
 ## The limits
 
@@ -109,3 +119,6 @@ the last count was hidden.
 - Nothing says which steps are harder than others, so three easy steps and three hard ones
   look alike.
 - It is worked out again at every revision of the world.
+- Found 2026-12-29 on the simulated cluster: nothing leads to the ingress controller, since
+  an ingress is linked straight to the service it routes to. What the traffic really passes
+  through on the way is only known where a source says so.

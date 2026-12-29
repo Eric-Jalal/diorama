@@ -639,5 +639,12 @@ mod tests {
             steps >= 3 && way.first().is_some_and(|first| ingress.contains(first)),
             "a pod is reached through an ingress: {way:?}"
         );
+        let rack = app.stage.world.parent(&pod).unwrap().key.clone();
+        let near = app.stage.reached(&rack).map(|(near, _)| near);
+        assert!(near.is_some_and(|near| near <= steps), "its rack is as near as its nearest pod: {near:?}");
+        let cluster = app.stage.world.roots().next().unwrap().key.clone();
+        let (nearest, way) = app.stage.reached(&cluster).unwrap();
+        assert_eq!((nearest, way.len()), (1, 1), "and the cluster as near as its ingresses: {way:?}");
+        assert!(ingress.contains(&way[0]));
     }
 }
