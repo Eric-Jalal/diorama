@@ -260,9 +260,11 @@ four centuries there and back.
 
 ## The limits
 
-- **No real store was asked.** The lake in memory answers as the documents say a store
+- ~~**No real store was asked.** The lake in memory answers as the documents say a store
   does. Whether Loki, Elasticsearch and CloudWatch answer so is a matter for the readers of
-  each, which are not in this change.
+  each, which are not in this change.~~ Obsolete since 2026-12-30 in its last part: the
+  readers of the three are written and tested against stores made up for them (below). No
+  real store has been asked still.
 - **What the store has to do is not measured.** A count and a search over a stretch cost
   the store what they cost; that is small where the stretch and the streams are narrow, and
   not otherwise. The lake in memory looks through everything each time and says so.
@@ -278,3 +280,259 @@ four centuries there and back.
 - **What announces is narrower than what the reader reads** (D143). A Java or Node fault
   whose announcing line names it otherwise is in the store's count of nothing and is found
   only if a body that was read for another reason holds it.
+
+## Added 2026-12-30: the three stores
+
+The method was written against three questions and a store in memory. Here are the readers
+of the stores themselves: Loki, Elasticsearch and CloudWatch Logs, each asking those three
+questions in its store's own terms, and the command line for them.
+
+```
+diorama --kube prod --loki https://loki.example.com --tenant team-a --auth LOKI_PROOF
+diorama --kube prod --elastic https://es.example.com:9200 --auth ES_PROOF --since 2h
+diorama --kube prod --cloudwatch eu-north-1 --profile reader
+diorama --kube prod --loki http://localhost:3100 --from 2026-12-29T10:00:00Z --to 2026-12-29T11:00:00Z
+```
+
+**D152, 2026-12-30. A reader makes calls and reads answers as plain values; one wire carries
+them.** ([`Wire`](https://github.com/Eric-Jalal/diorama/blob/94b9b15c9094667639494d7df554705010c66c63/crates/lake/src/http.rs#L45), [`Http`](https://github.com/Eric-Jalal/diorama/blob/94b9b15c9094667639494d7df554705010c66c63/crates/lake/src/http.rs#L110)) A store's reader is written without a
+network in it: it builds a call (a method, an address, headers, a body) and reads an answer
+(a number and a text). So every reader is tested by looking at the calls it makes and by
+giving it answers, and the same reader runs over the real wire. The wire speaks HTTP with
+TLS by the certificates the machine trusts, waits half a minute for an answer, takes at
+most 32 MiB of one, sends several calls at a time (four; one for CloudWatch), and does not
+follow an answer that sends it elsewhere: a store is asked where it was said to be.
+
+**D153, 2026-12-30. Who asks is always named, and no secret travels in the clear.**
+([`refused`](https://github.com/Eric-Jalal/diorama/blob/94b9b15c9094667639494d7df554705010c66c63/crates/lake/src/http.rs#L88), [`proof`](https://github.com/Eric-Jalal/diorama/blob/94b9b15c9094667639494d7df554705010c66c63/crates/lake/src/http.rs#L65), [`lakes`](https://github.com/Eric-Jalal/diorama/blob/94b9b15c9094667639494d7df554705010c66c63/crates/app/src/main.rs#L187))
+As a cluster is named by its context and never taken to be whichever is current, the keys
+that sign for CloudWatch are named: `--profile NAME` for a profile of the shared credentials
+file, or `--profile env` for the variables every Amazon tool reads. There is no silent
+choice: a laptop holds more identities than one. What proves who asks Loki or Elasticsearch
+is given as the name of a variable (`--auth LOKI_PROOF`) and never on the command line,
+where every program on the machine can read it. And a call that carries such a thing over
+plain http to another machine is not sent at all; to this machine itself, as through a
+forwarded port, it is.
+
+**D154, 2026-12-30. A line is of the thing a key names.** ([`Template`](https://github.com/Eric-Jalal/diorama/blob/94b9b15c9094667639494d7df554705010c66c63/crates/lake/src/ask.rs#L8))
+A store knows a line by labels or fields; the world knows a pod by a key. `--as` gives the
+key with the store's names in braces: `k8s/prod/pod/{namespace}/{pod}`. With one cluster
+shown, that is what is taken unless something else is said; with more, it has to be said. A
+line that has no value for a name is of nothing that is shown. A fault whose pod is not in
+the world waits for it (D139).
+
+**D155, 2026-12-30. Loki is asked for a pattern, and keeps back what announces nothing.**
+([`pattern`](https://github.com/Eric-Jalal/diorama/blob/94b9b15c9094667639494d7df554705010c66c63/crates/lake/src/loki.rs#L53), [`within`](https://github.com/Eric-Jalal/diorama/blob/94b9b15c9094667639494d7df554705010c66c63/crates/lake/src/loki.rs#L61), [`counting`](https://github.com/Eric-Jalal/diorama/blob/94b9b15c9094667639494d7df554705010c66c63/crates/lake/src/loki.rs#L231), [`indexed`](https://github.com/Eric-Jalal/diorama/blob/94b9b15c9094667639494d7df554705010c66c63/crates/lake/src/loki.rs#L171))
+Loki can be asked exactly what D143 says: the lines that match
+`(Exception|Error)(:| \[|\\[nr]|"|\s*\n|\s*$)|Exception in thread|Traceback \(most recent call last\):|panic: `
+and do not begin set in from the margin or as a cause (`^([ \t]|Caused by: |Wrapped by: )`).
+That the pattern finds exactly what `holds` finds is a test, on five thousand made-up lines.
+- The count is `sum by (namespace, pod) (count_over_time(… [10s]))`, the labels being those
+  of the key. Loki's documents do not say which end of the counted length of time is left
+  out. So each step is asked for at the nanosecond before its end: then it is counted from
+  its beginning up to and not including its end whichever end Loki leaves out. A step that
+  is cut by the stretch is asked for by itself; the whole ones in one asking. That a count
+  asked for in pieces is the count asked for at once is a test.
+- What a stream printed is asked for by the labels the stream is indexed under, which pick
+  chunks. A line comes back with more labels than those: what was written beside it, which
+  picks nothing. Which is which, Loki says stream by stream when asked for its series: it
+  is asked once, and again when a line comes that fits none. What is beside the line and
+  tells one pod from another is filtered by. If Loki will not say, the selector that was
+  given picks and everything that tells is filtered by: slower for Loki, and as right.
+- If more things have faults than Loki counts apart in one query (500 series by default),
+  it is not asked to count again and the heads are counted in its place.
+- Loki says in each answer how many bytes it looked through. That is kept, as what the
+  asking cost the store.
+
+**D156, 2026-12-30. Elasticsearch is asked for words, and what announces nothing is dropped
+here.** ([`announcing`](https://github.com/Eric-Jalal/diorama/blob/94b9b15c9094667639494d7df554705010c66c63/crates/lake/src/elastic.rs#L156), [`Fields`](https://github.com/Eric-Jalal/diorama/blob/94b9b15c9094667639494d7df554705010c66c63/crates/lake/src/elastic.rs#L17), [`order`](https://github.com/Eric-Jalal/diorama/blob/94b9b15c9094667639494d7df554705010c66c63/crates/lake/src/elastic.rs#L186), [`read`](https://github.com/Eric-Jalal/diorama/blob/94b9b15c9094667639494d7df554705010c66c63/crates/lake/src/elastic.rs#L237))
+An index of words cannot be asked where a line begins or what follows a word, and it
+writes every word small. So it is asked for lines in which a word holds `exception` or
+`error` (a thrown name is one word to it, dots and all), or the phrase of a traceback or a
+panic, or which have a field that carries the calls of a fault. It gives more than Loki
+would: the line of the logger that says `ERROR`, the cause. One look at each sorts them out.
+- The count is a composite aggregation by the fields of the key and by step of time, a
+  thousand pairs to a page, ten pages at most; beyond that it is said to be the least there
+  is.
+- One container is read on from a moment by the fields that are kept whole, in the order of
+  the moment (to the nanosecond where the store keeps it so), then of the line's place in
+  its file where the shipper wrote one, then of storing. Without the second, a store that
+  keeps time to the millisecond could give the calls of a fault in any order.
+- How things are named depends on who shipped them: `--fields ecs` (Filebeat, Elastic
+  Agent: `kubernetes.pod.name`, `message`) or `--fields fluent` (Fluent Bit, Fluentd:
+  `kubernetes.pod_name`, `log`, each text with a twin kept whole under `.keyword`).
+- An answer in part is no answer: a search that ran out of time or lost a shard would be
+  taken for all there is, so it fails and is asked again.
+
+**D157, 2026-12-30. CloudWatch is asked for a filter, signed, seldom, and is not asked to
+count.** ([`pattern`](https://github.com/Eric-Jalal/diorama/blob/94b9b15c9094667639494d7df554705010c66c63/crates/lake/src/cloudwatch.rs#L44), [`heads`](https://github.com/Eric-Jalal/diorama/blob/94b9b15c9094667639494d7df554705010c66c63/crates/lake/src/cloudwatch.rs#L180), [`of_stream`](https://github.com/Eric-Jalal/diorama/blob/94b9b15c9094667639494d7df554705010c66c63/crates/lake/src/cloudwatch.rs#L54), [`sign`](https://github.com/Eric-Jalal/diorama/blob/94b9b15c9094667639494d7df554705010c66c63/crates/lake/src/sigv4.rs#L88))
+`FilterLogEvents` with the pattern `%Exception|Error|Traceback|panic:%`: its patterns have
+no way to group, so it is asked for the words and gives more, as an index of words does. A
+page may be empty and not the last; five pages are asked for at most in one asking, the
+newest first where CloudWatch will (for a stretch that begins in 2024 or later). One log
+stream is read on from a moment with `GetLogEvents`.
+- It is not asked to count. Counting there is Logs Insights: another service, asked and
+  answered apart and metered by what it scans. So the heads are counted as they come, and
+  the count is said to be the least there is until all have come.
+- A line is of the pod its event names (`kubernetes.pod_name`, as the shipper of Container
+  Insights writes it) or, where the event is a bare line, of the pod the name of its stream
+  names: the stream is called after the container's file on the node.
+- Every call is signed by Signature Version 4, written here in eighty lines over the
+  hashing the program already has for TLS. It gives the key of the published example of
+  deriving one, and the signature of the published test `get-vanilla`.
+- An account is allowed five to twenty-five such calls a second, depending on the Region,
+  and that cannot be raised. So a round reads on from six heads, one after another, and
+  rounds are five seconds apart.
+
+**D158, 2026-12-30. Each reader is tested against a store made up for it that reads what it is
+sent.** ([Loki](https://github.com/Eric-Jalal/diorama/blob/94b9b15c9094667639494d7df554705010c66c63/crates/lake/tests/common/loki.rs#L19), [Elasticsearch](https://github.com/Eric-Jalal/diorama/blob/94b9b15c9094667639494d7df554705010c66c63/crates/lake/tests/common/elastic.rs#L16),
+[CloudWatch](https://github.com/Eric-Jalal/diorama/blob/94b9b15c9094667639494d7df554705010c66c63/crates/lake/tests/common/cloudwatch.rs#L12)) Not canned answers: the made-up Loki parses the
+query, picks streams by their indexed labels alone, and runs the pattern it was given; the
+made-up Elasticsearch cuts texts into words as an index does and evaluates the search; the
+made-up CloudWatch works every signature out again from the secret and refuses another, and
+pages as it is documented to, empty pages among them. So a reader that asked for the wrong
+thing would get the wrong lines, and the test that compares with reading everything would
+fail. One of them also runs behind a real socket, with the real wire in front of it. And
+there is a made-up Loki to run by hand ([`made-up-loki`](https://github.com/Eric-Jalal/diorama/blob/94b9b15c9094667639494d7df554705010c66c63/crates/lake/examples/made-up-loki.rs#L44)),
+which holds lines for the pods it is told of and goes on printing:
+
+```
+diorama --plain --dump 1 | cargo run -p diorama-lake --example made-up-loki -- 3100
+diorama --plain --loki http://127.0.0.1:3100
+```
+
+Run so, the program as it is built put ten faults on pods of the simulated cluster, each
+with its count and when it was first and last seen.
+
+### What the documents say, store by store
+
+Read on 2026-12-29, each claim by a reader and then by a second one who fetched the page
+again. What the code rests on, with the page it is from; and what the pages did not say.
+
+**Loki** ([HTTP API](https://grafana.com/docs/loki/latest/reference/loki-http-api/),
+[log queries](https://grafana.com/docs/loki/latest/query/log_queries/),
+[labels](https://grafana.com/docs/loki/latest/get-started/labels/),
+[structured metadata](https://grafana.com/docs/loki/latest/get-started/labels/structured-metadata/),
+[configuration](https://grafana.com/docs/loki/latest/configure/),
+[multi-tenancy](https://grafana.com/docs/loki/latest/operations/multi-tenancy/))
+- `GET /loki/api/v1/query_range` takes `query`, `limit` (100 unless said), `start`, `end`,
+  `step` and `direction` (backward unless said). Moments are nanoseconds since 1970. A line
+  at `start` is given, a line at `end` is not.
+- Lines come as `data.result[].values`, each a pair of the moment as a text of nanoseconds
+  and the line, under the labels of their stream. Counts come as pairs of seconds as a
+  number and the count as a text; one moment's under `value`, several under `values`.
+- `|=`, `!=`, `|~`, `!~` filter lines, and a line has to pass all that are chained. A
+  pattern is Go's RE2, matches anywhere in the line, and minds capitals. In backticks
+  nothing needs escaping.
+- Labels are indexed; lines are not. A filter on lines is "a distributed grep" over the
+  streams the selector picked, and a plain word is matched faster than a pattern.
+- What is written beside a line comes back among its labels and can be filtered by, after
+  the selector.
+- `GET /loki/api/v1/series` gives the label sets of the streams a selector picks.
+- An answer carries `data.stats.summary.totalBytesProcessed`.
+- By default a query gives 5,000 lines at most and a count 500 series at most; a tenant
+  has to be named in `X-Scope-OrgID`, and a call without one is refused with 401 and `no
+  org id`. Loki has no way of its own to tell who asks: a proxy before it does.
+- Not said: which end of a counted length of time is left out; whether `limit` is of all
+  streams together; whether what Loki says when it refuses is a text or JSON.
+
+**Elasticsearch** (the pages of 8.19, which say they are no longer updated:
+[search](https://www.elastic.co/guide/en/elasticsearch/reference/8.19/search-search.html),
+[bool](https://www.elastic.co/guide/en/elasticsearch/reference/8.19/query-dsl-bool-query.html),
+[sort](https://www.elastic.co/guide/en/elasticsearch/reference/8.19/sort-search-results.html),
+[wildcard](https://www.elastic.co/guide/en/elasticsearch/reference/8.19/query-dsl-wildcard-query.html),
+[query DSL](https://www.elastic.co/guide/en/elasticsearch/reference/8.19/query-dsl.html),
+[composite](https://www.elastic.co/guide/en/elasticsearch/reference/8.19/search-aggregations-bucket-composite-aggregation.html),
+[text](https://www.elastic.co/guide/en/elasticsearch/reference/8.19/text.html),
+[Filebeat's fields](https://www.elastic.co/guide/en/beats/filebeat/8.19/exported-fields-kubernetes-processor.html),
+[Fluent Bit's output](https://docs.fluentbit.io/manual/pipeline/outputs/elasticsearch))
+- In a `bool` with a `filter`, none of what `should` hold has to unless
+  `minimum_should_match` says so.
+- A number given as a bound of a date is milliseconds since 1970.
+- A sort may name a field that some index has not (`unmapped_type`), and may ask for the
+  moment in nanoseconds (`numeric_type: date_nanos`); `_doc` is the order of storing.
+- `wildcard` matches a word of the text, not the text; `case_insensitive` exists since
+  7.10; a pattern that begins with a star is slow; and where
+  `search.allow_expensive_queries` is off it is refused.
+- A text cannot be counted by or sorted by; its twin that is kept whole can.
+- A composite aggregation takes sources of terms and of a date histogram with a fixed
+  interval in seconds, a size, and `after`; it gives `after_key` while there is more. Its
+  page calls it expensive.
+- The privilege `read` on an index is enough to search it. A key is sent as
+  `Authorization: ApiKey …`.
+- What goes wrong comes as `error.type` and `error.reason`; an answer may say `timed_out`
+  or count failed shards.
+- Filebeat writes `kubernetes.namespace`, `kubernetes.pod.name`,
+  `kubernetes.container.name` (kept whole) and `log.offset`, the place of a line in its file.
+- Not verified: how exactly a text is cut into words and that they are written small (the
+  page gives the rule's name and one example); the names Fluent Bit gives the pod's fields
+  (read in a summary only); OpenSearch, whose pages did not come through at all.
+
+**CloudWatch Logs** ([FilterLogEvents](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_FilterLogEvents.html),
+[GetLogEvents](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_GetLogEvents.html),
+[patterns](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/FilterAndPatternSyntax.html),
+[quotas](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/cloudwatch_limits_cwl.html),
+[signing](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sigv-create-signed-request.html),
+[Container Insights](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/Container-Insights-setup-logs-FluentBit.html))
+- Both calls are a `POST` of JSON to `/` with `X-Amz-Target: Logs_20140328.` and the name
+  of the call, and `Content-Type: application/x-amz-json-1.1`.
+- `FilterLogEvents`: moments are milliseconds and both ends of the stretch are part of it;
+  10,000 events or 1 MB to a page; a page may be empty or in part and still not be the
+  last, which only a page with no `nextToken` is; the oldest come first unless
+  `startFromHead` is false, which is allowed for a stretch that begins in 2024 or later.
+- `GetLogEvents`: the beginning of the stretch is part of it, the end is not; the newest
+  come first unless `startFromHead` is true.
+- A pattern minds capitals. One in percent signs is a regular expression of a small kind:
+  no parentheses.
+- An account may make 25 calls of `FilterLogEvents` a second in one Region, 10 in most, 5
+  in some; of `GetLogEvents` 25, 10 in some, 30 in one. Neither can be raised.
+- To count is Logs Insights (`StartQuery`), whose moments are seconds, whose answer is
+  fetched apart, and which the free allowance names as "data scanned by Logs Insights
+  queries".
+- The shipper of Container Insights writes to `/aws/containerinsights/` the cluster's name
+  `/application`.
+- Not said on the pages read: what the body of a refusal looks like; the shape of an event
+  the shipper writes; whether a word of a pattern has to be a whole word; how soon an event
+  can be found after it was sent; and no worked example of a signature. The two that the
+  signing is tested with are the published key derivation and test suite, worked out again
+  here by a second program.
+
+### Tests added
+
+- [`loki.rs`](https://github.com/Eric-Jalal/diorama/blob/94b9b15c9094667639494d7df554705010c66c63/crates/lake/tests/loki.rs): the pattern is what `holds`; asked through Loki a lake gives
+  what reading all of it gives, standing still (six lakes, the pod's name a label or
+  written beside the line, Loki saying its series or not) and followed; what is asked, word
+  for word; a count in pieces is the count at once, in steps of one second to a minute;
+  what Loki refuses is said, and what it cannot count is counted here.
+- [`elastic.rs`](https://github.com/Eric-Jalal/diorama/blob/94b9b15c9094667639494d7df554705010c66c63/crates/lake/tests/elastic.rs): the same, fed by either shipper, to the millisecond or the
+  nanosecond; an event that carries its calls is found by that; what is asked, as the JSON
+  it is; a count in pieces and in pages; what is refused or answered in part.
+- [`cloudwatch.rs`](https://github.com/Eric-Jalal/diorama/blob/94b9b15c9094667639494d7df554705010c66c63/crates/lake/tests/cloudwatch.rs): the same through small and empty pages, wrapped
+  events and bare lines; what is asked and how it is signed; a wrong secret, a wrong
+  Region, a missing group, too many calls.
+- [`sigv4.rs`](https://github.com/Eric-Jalal/diorama/blob/94b9b15c9094667639494d7df554705010c66c63/crates/lake/tests/sigv4.rs): the published key and signature; keys from variables and from
+  a profile, never printed; no secret in the clear; a key made of labels.
+- [`http.rs`](https://github.com/Eric-Jalal/diorama/blob/94b9b15c9094667639494d7df554705010c66c63/crates/lake/tests/http.rs): over a real socket, calls together and each answer in its
+  place; a wait that ends and a wire that is good after it; no following elsewhere; a lake
+  through Loki over the real wire, every byte accounted for.
+- [`follow.rs`](https://github.com/Eric-Jalal/diorama/blob/94b9b15c9094667639494d7df554705010c66c63/crates/lake/tests/follow.rs): a lake as a source tells faults and counts, shows another
+  stretch at once when asked, and says when its store fails.
+
+### The limits, added
+
+- **No real Loki, Elasticsearch or CloudWatch was asked.** None is on this machine, and to
+  fetch one is a download nobody approved yet. Everything above is true of stores made up
+  from the documents. Where the documents are silent, as on which end of a count Loki
+  leaves out, the code is written so as not to depend on it; where they were read wrongly,
+  the made-up store is wrong the same way and only a real one will tell.
+- **OpenSearch is not known to work.** It shares the search API as far as is used here,
+  but its pages could not be read.
+- **No proxy.** The wire goes straight to the store.
+- **TLS without a key exchange that holds against a quantum computer:** the ciphers are
+  those built in for clusters, and that one needs another library.
+- **Elasticsearch may refuse.** Where `search.allow_expensive_queries` is off, a word
+  within a word cannot be searched for; it is said, and nothing else is tried.
+- **CloudWatch counts are counts of what came**, and its pattern is the widest of the three.
+- **The moment is `@timestamp`** in Elasticsearch, and nothing else.
+- **A refused connection is not read out of a store.** The fifth rung of a link's proof
+  ([proof](../graphics/proof.md)) still comes from the simulated cluster alone.

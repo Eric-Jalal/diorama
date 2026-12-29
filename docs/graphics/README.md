@@ -108,3 +108,7 @@ the commit they were written against.
   heard before is counted by its sign and not read, what is shown is a stretch of time, and
   a count through time is something a source can say. Marked in place: what D141 took to
   announce a fault, in [faults.md](faults.md).
+- 2026-12-30: D152 to D158 are in [../research/narrow.md](../research/narrow.md): the readers of Loki,
+  Elasticsearch and CloudWatch Logs, one wire for all, who asks always named and no secret
+  in the clear, and each reader tested against a store made up for it that reads what it is
+  sent.
