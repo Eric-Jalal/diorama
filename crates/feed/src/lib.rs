@@ -8,7 +8,7 @@ pub use fixed::Fixed;
 pub use lines::Lines;
 pub use logs::{Logs, Sieve};
 pub use pipe::Pipe;
-pub use wrapped::{unwrap_lines, unwrapped};
+pub use wrapped::{CALLS, unwrap_lines, unwrapped};
 
 use diorama_model::{Delta, Event};
 

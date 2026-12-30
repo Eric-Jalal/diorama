@@ -200,8 +200,8 @@ fn what_loki_is_asked_is_a_count_the_lines_that_announce_and_one_stream_from_a_m
     // Loki is asked once what its streams are indexed under. That picks the stream; what
     // is written beside the line and tells one pod from another is filtered by.
     assert_eq!(queries.len(), 4, "{queries:?}");
-    assert_eq!(queries[2], r#"{container="app", namespace="shop", pod="cart-1"}"#);
-    assert_eq!(queries[3], r#"{namespace="pay", service_name="gateway"} | pod="gateway-1""#);
+    assert_eq!(queries[2], r#"{namespace=~".+", container="app", namespace="shop", pod="cart-1"}"#);
+    assert_eq!(queries[3], r#"{namespace=~".+", namespace="pay", service_name="gateway"} | pod="gateway-1""#);
     let urls: Vec<String> = reader.wire().calls.iter().map(|call| call.url.clone()).collect();
     let series: Vec<&String> = urls.iter().filter(|url| url.contains("/series?")).collect();
     assert_eq!(series.len(), 1);
@@ -379,7 +379,7 @@ fn lines_of_one_container_are_of_one_container_whatever_is_written_beside_them()
     let read_on: Vec<&String> = queries.iter().filter(|query| !query.contains("|~")).collect();
     assert!(!read_on.is_empty());
     assert!(
-        read_on.iter().all(|query| *query == r#"{container="app", namespace="shop", pod="cart-1"}"#),
+        read_on.iter().all(|query| *query == r#"{namespace=~".+", container="app", namespace="shop", pod="cart-1"}"#),
         "{read_on:?}"
     );
 }
@@ -404,7 +404,10 @@ fn what_loki_itself_adds_to_a_stream_is_not_picked_by_and_what_was_asked_with_th
     assert_eq!(body.len(), 8, "the lines of both parts of the stream, in the order printed");
     assert!(body.windows(2).all(|pair| pair[0].at < pair[1].at));
     let asked = reader.wire().queries();
-    assert_eq!(asked.last().unwrap(), r#"{container="app", namespace="shop", pod="cart-1"} != "healthz""#);
+    assert_eq!(
+        asked.last().unwrap(),
+        r#"{namespace=~".+", container="app", namespace="shop", pod="cart-1"} != "healthz""#
+    );
 }
 
 #[test]
@@ -437,7 +440,7 @@ fn a_container_whose_lines_lie_in_several_streams_is_read_whole() {
     let queries = narrow.lake_mut().wire().queries();
     let read_on: Vec<&String> = queries.iter().filter(|query| !query.contains("|~")).collect();
     assert!(
-        read_on.iter().all(|query| *query == r#"{container="app", namespace="shop", pod="cart-1"}"#),
+        read_on.iter().all(|query| *query == r#"{namespace=~".+", container="app", namespace="shop", pod="cart-1"}"#),
         "{read_on:?}"
     );
 }
@@ -463,10 +466,12 @@ fn a_selector_whose_values_hold_braces_and_quotes_is_told_from_what_follows_it()
         let body = reader.bodies(&heads.heads, 64, START + 62 * SECOND).remove(0).unwrap();
         assert_eq!(body.len(), 8, "{select}");
         let asked = reader.wire().queries();
+        let (given, after) = select.split_at(select.rfind('}').unwrap());
+        let picked = r#"container="app", namespace="shop", pod="cart-7f9c4d2b1a-x8k2p""#;
         assert_eq!(
             asked.last().unwrap(),
-            r#"{container="app", namespace="shop", pod="cart-7f9c4d2b1a-x8k2p"} != "healthz""#,
-            "what follows the selector, and nothing of the selector, is carried on: {select}"
+            &format!("{given}, {picked}{after}"),
+            "the selector whole, what picks the container, and what followed the selector: {select}"
         );
         loki = std::mem::take(reader.wire());
     }
@@ -523,4 +528,48 @@ fn two_containers_of_a_pod_are_told_apart_by_the_name_their_shipper_gave_the_lab
     let mut all = faults(&printed[0].join("\n"));
     all.extend(faults(&printed[1].join("\n")));
     assert_eq!(told(narrow.faults("k8s/demo/pod/shop/cart-1")), told(all), "each container read by itself");
+}
+
+#[test]
+fn a_container_is_read_on_from_within_what_the_selector_picks() {
+    // One Loki holds two clusters, told apart by a label that is no part of the key; each
+    // has a pod of the same name in the same namespace.
+    let mut loki = FakeLoki::default();
+    let mut printed: Vec<Vec<String>> = vec![Vec::new(), Vec::new()];
+    for round in 0..5 {
+        for (cluster, trace) in [(0, JAVA), (1, NODE)] {
+            for (place, line) in trace.lines().chain(["INFO carried on"]).enumerate() {
+                let name = ["prod", "staging"][cluster];
+                let labels = [("cluster", name), ("namespace", "data"), ("pod", "kafka-0"), ("container", "kafka")];
+                let at = START + SECOND + round * 100 * MILLI + (place * 2 + cluster) as Nanos * MILLI;
+                loki.print(&labels, &[], at, line);
+                printed[cluster].push(line.to_string());
+            }
+        }
+    }
+    let key = Template::read("k8s/prod/pod/{namespace}/{pod}").unwrap();
+    let reader = Loki::new(loki, "http://loki.test:3100", r#"{cluster="prod"}"#, key, Vec::new());
+    let mut narrow = Narrow::new(reader, Window::Between(START, START + 60 * SECOND)).lagging(0);
+    settle(&mut narrow, START + 120 * SECOND);
+    let found = told(narrow.faults("k8s/prod/pod/data/kafka-0"));
+    assert_eq!(
+        found,
+        told(faults(&printed[0].join("\n"))),
+        "the faults of this cluster's pod, and none of the other's"
+    );
+    let queries = narrow.lake_mut().wire().queries();
+    assert!(queries.iter().all(|query| query.contains(r#"cluster="prod""#)), "{queries:?}");
+    // A key that is made of no label at all: the stream of the head is asked for by all it
+    // is indexed under, never by nothing.
+    let mut loki = FakeLoki::default();
+    for (place, line) in JAVA.lines().chain(["INFO carried on"]).enumerate() {
+        loki.print(&[("job", "billing"), ("host", "web-1")], &[], START + SECOND + place as Nanos * MILLI, line);
+    }
+    let key = Template::read("vm/web-1").unwrap();
+    let reader = Loki::new(loki, "http://loki.test:3100", r#"{job="billing"}"#, key, Vec::new());
+    let mut narrow = Narrow::new(reader, Window::Between(START, START + 60 * SECOND)).lagging(0);
+    settle(&mut narrow, START + 120 * SECOND);
+    assert_eq!(told(narrow.faults("vm/web-1")).len(), 1);
+    let queries = narrow.lake_mut().wire().queries();
+    assert!(queries.iter().any(|query| query == r#"{job="billing", host="web-1", job="billing"}"#), "{queries:?}");
 }

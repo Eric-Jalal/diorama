@@ -147,6 +147,17 @@ fn a_line_a_shipper_carried_on_without_looking_into_it_is_unwrapped() {
         assert!(read(&wrapped).is_empty());
         let carried = format!(r#"{{"message":{},"stream":"stdout",{pod}}}"#, quoted(&event));
         assert!(read(&carried).is_empty(), "the shipper's event is looked into, the program's is not");
+        // A shipper's record into which the program's event was taken apart holds the
+        // program's message, and not its line: it says what it knows of the pod, and is not
+        // looked into for that. Nor is a carrying shipper's event with one key more than
+        // such a shipper writes of itself.
+        let merged = format!(
+            r#"{{"stream":"stdout","level":"info","message":{},"kubernetes":{{"pod_name":"api-1"}}}}"#,
+            quoted(request)
+        );
+        assert!(read(&merged).is_empty(), "{merged}");
+        let merged = format!(r#"{{"message":{},"level":"info","stream":"stdout",{pod}}}"#, quoted(request));
+        assert!(read(&merged).is_empty(), "{merged}");
     }
     // A message that only begins like JSON is a message.
     assert_eq!(unwrap_lines(r#"{"message":"{not json at all"}"#), ["{not json at all"]);

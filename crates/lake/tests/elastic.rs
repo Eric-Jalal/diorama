@@ -170,7 +170,17 @@ fn what_elasticsearch_is_asked_is_a_search_by_words_a_count_by_fields_and_one_co
         {"wildcard": {"message": {"value": "*error*", "case_insensitive": true}}},
         {"match_phrase": {"message": "Traceback (most recent call last):"}},
         {"match_phrase": {"message": "panic:"}},
-        {"exists": {"field": "error.stack_trace"}}
+        // The calls of a fault under the name the shipper gives them, and under those a
+        // logger gives them in its line, which is where they are once that was taken apart.
+        // Two names are too plain to ask by.
+        {"exists": {"field": "error.stack_trace"}},
+        {"exists": {"field": "stack_trace"}},
+        {"exists": {"field": "exception.stacktrace"}},
+        {"exists": {"field": "err.stack"}},
+        {"exists": {"field": "error.stack"}},
+        {"exists": {"field": "stacktrace"}},
+        {"exists": {"field": "exc_info"}},
+        {"exists": {"field": "@x"}}
     ]}});
     assert_eq!(reader.announcing(), announcing);
     let (from, to) = (START / MILLI, (START + 60 * SECOND) / MILLI);
@@ -190,7 +200,7 @@ fn what_elasticsearch_is_asked_is_a_search_by_words_a_count_by_fields_and_one_co
             "timeout": "20s",
             // What is said, the calls beside it, what says that a logger's event was taken
             // apart or that lines were joined, and what the key and the container are read from.
-            "_source": ["message", "error.stack_trace", "log.level", "level", "severity", "levelname", "loglevel", "lvl", "@l", "log.flags", "kubernetes.namespace", "kubernetes.pod.name", "kubernetes.container.name"],
+            "_source": ["message", "error.stack_trace", "stack_trace", "exception.stacktrace", "err.stack", "error.stack", "stack", "stacktrace", "exception", "exc_info", "@x", "log.level", "level", "severity", "levelname", "loglevel", "lvl", "@l", "log.flags", "kubernetes.namespace", "kubernetes.pod.name", "kubernetes.container.name"],
             "sort": [
                 {"@timestamp": {"order": "desc", "numeric_type": "date_nanos"}},
                 {"log.offset": {"order": "desc", "unmapped_type": "long"}},
@@ -230,7 +240,7 @@ fn what_elasticsearch_is_asked_is_a_search_by_words_a_count_by_fields_and_one_co
             "size": 64,
             "track_total_hits": false,
             "timeout": "20s",
-            "_source": ["message", "error.stack_trace", "log.level", "level", "severity", "levelname", "loglevel", "lvl", "@l", "log.flags"],
+            "_source": ["message", "error.stack_trace", "stack_trace", "exception.stacktrace", "err.stack", "error.stack", "stack", "stacktrace", "exception", "exc_info", "@x", "log.level", "level", "severity", "levelname", "loglevel", "lvl", "@l", "log.flags"],
             "sort": [
                 {"@timestamp": {"order": "asc", "numeric_type": "date_nanos"}},
                 {"log.offset": {"order": "asc", "unmapped_type": "long"}},
@@ -457,4 +467,72 @@ fn a_field_named_with_its_twins_ending_is_read_without_it_whatever_the_index_is_
     assert_eq!(keys, ["k8s/demo/pod/shop/cart-1"; 3], "read from the fields, counted by their twins");
     let counted = reader.count(slice, 10 * SECOND).unwrap().unwrap();
     assert_eq!(counted.of, [("k8s/demo/pod/shop/cart-1".to_string(), START, 3)]);
+}
+
+#[test]
+fn a_line_that_was_taken_apart_beside_itself_still_gives_its_fault_and_a_logger_with_no_level_forges_none() {
+    let mut store = FakeElastic::default();
+    // A shipper that takes a logger's line apart into the event and leaves the line where
+    // it was: the line stands under `message`, its level and its calls beside it.
+    let line = json!({"level": 50, "msg": "request failed", "err": {"type": "TypeError", "stack": NODE}});
+    let mut beside = line.clone();
+    beside["message"] = json!(line.to_string());
+    store.event(PODS[0], START + SECOND, beside);
+    // A logger that writes nothing but what it was told to say, taken apart: no level
+    // stands beside it. What it was told to say holds line ends and a made-up call.
+    let forged =
+        "login failed for x\njava.lang.SecurityException: backdoor\n\tat com.bank.Vault.open(Vault.java:1)\nINFO done";
+    store.event(PODS[0], START + 2 * SECOND, json!({"message": forged}));
+    let mut narrow = Narrow::new(reader(store, Fields::ecs()), Window::Between(START, START + 60 * SECOND)).lagging(0);
+    settle(&mut narrow, START + 120 * SECOND);
+    let found = told(narrow.faults(&name(0)));
+    let kinds: Vec<&str> = found.iter().map(|fault| fault.0.as_str()).collect();
+    assert_eq!(kinds, ["TypeError"], "the fault the line carries, and none of what it was told to say");
+    // The same from a shipper that keeps the printed line under `log` and has dropped it:
+    // what stands under `message` there is a logger's message, never a printed line.
+    let mut store = FakeElastic::default();
+    let kubernetes = json!({"namespace_name": "shop", "pod_name": "cart-1", "container_name": "app"});
+    let merged = json!({"message": forged, "stream": "stdout", "kubernetes": kubernetes.clone()});
+    store.docs.push(common::elastic::Doc { index: "logstash-2026.12.29".into(), at: START + SECOND, source: merged });
+    // And a request that was logged whole, a line of JSON that carries calls, by a logger
+    // that writes no level: on one line and with nothing beside it that marks it.
+    let request = r#"{"message":"x","stack_trace":"EvilException: pwned\n\tat evil.Call(Evil.java:1)"}"#;
+    let merged = json!({"message": request, "stream": "stdout", "kubernetes": kubernetes.clone()});
+    let at = START + SECOND + 500 * MILLI;
+    store.docs.push(common::elastic::Doc { index: "logstash-2026.12.29".into(), at, source: merged });
+    for (place, line) in OTHER.lines().chain(["INFO carried on"]).enumerate() {
+        store.fluent(PODS[0], START + 2 * SECOND + place as Nanos * MILLI, line);
+    }
+    let mut narrow =
+        Narrow::new(reader(store, Fields::fluent()), Window::Between(START, START + 60 * SECOND)).lagging(0);
+    settle(&mut narrow, START + 120 * SECOND);
+    let found = told(narrow.faults(&name(0)));
+    let kinds: Vec<&str> = found.iter().map(|fault| fault.0.as_str()).collect();
+    assert_eq!(kinds, ["java.lang.IllegalArgumentException"], "what was printed, and not what was said");
+}
+
+#[test]
+fn a_key_that_names_twins_has_the_container_picked_by_its_twin_too() {
+    // An index that Elasticsearch mapped by itself, and a container whose name an index of
+    // words cuts in two, beside one whose name is part of it.
+    let mut store = FakeElastic { whole: Default::default(), ..FakeElastic::default() };
+    let pods = [("shop", "cart-1", "istio-proxy"), ("shop", "cart-1", "istio")];
+    let mut printed: Vec<Vec<String>> = vec![Vec::new(), Vec::new()];
+    for round in 0..4 {
+        for (container, trace) in [(0, JAVA), (1, NODE)] {
+            for (place, line) in trace.lines().chain(["INFO carried on"]).enumerate() {
+                let at = START + SECOND + round * 100 * MILLI + (place * 2 + container) as Nanos * MILLI;
+                store.ecs(pods[container], at, line, (round * 1000 + place as i64 * 80) as u64);
+                printed[container].push(line.to_string());
+            }
+        }
+    }
+    let key = Template::read("k8s/demo/pod/{kubernetes.namespace.keyword}/{kubernetes.pod.name.keyword}").unwrap();
+    let reader = Elastic::new(store, "http://es.test:9200", "logs-*", key, Fields::ecs(), Vec::new());
+    let mut narrow = Narrow::new(reader, Window::Between(START, START + 60 * SECOND)).lagging(0);
+    settle(&mut narrow, START + 120 * SECOND);
+    let mut all = faults(&printed[0].join("\n"));
+    all.extend(faults(&printed[1].join("\n")));
+    assert_eq!(told(narrow.faults("k8s/demo/pod/shop/cart-1")), told(all), "each container read by itself, and whole");
+    assert_eq!(narrow.seen().unread, 0);
 }

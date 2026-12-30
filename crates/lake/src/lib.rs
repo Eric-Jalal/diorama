@@ -55,6 +55,29 @@ pub struct Head {
     pub text: String,
 }
 
+/// What a stream printed from a head on: its entries in the order printed, and whether the
+/// store stopped short of what was asked for with more left to give. Fewer entries than
+/// were asked for mean that the stream printed no more, unless the answer says it was cut.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Body {
+    pub entries: Vec<Entry>,
+    pub cut: bool,
+}
+
+impl From<Vec<Entry>> for Body {
+    fn from(entries: Vec<Entry>) -> Body {
+        Body { entries, cut: false }
+    }
+}
+
+impl std::ops::Deref for Body {
+    type Target = Vec<Entry>;
+
+    fn deref(&self) -> &Vec<Entry> {
+        &self.entries
+    }
+}
+
 /// The heads of a stretch of time: as many as were asked for at most, and whether there
 /// were more.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -122,8 +145,9 @@ pub trait Lake {
 
     /// For each head, what its stream printed from the moment of the head on and before
     /// another moment: every entry, in the order printed, beginning with the first of the
-    /// head's moment, and no more than so many.
-    fn bodies(&mut self, of: &[Head], most: usize, until: Nanos) -> Vec<Result<Vec<Entry>, String>>;
+    /// head's moment, and no more than so many. A store that could not come to the end of
+    /// what was asked for says that the answer is cut.
+    fn bodies(&mut self, of: &[Head], most: usize, until: Nanos) -> Vec<Result<Body, String>>;
 
     fn budget(&self) -> Budget;
 
@@ -148,7 +172,7 @@ impl<L: Lake + ?Sized> Lake for Box<L> {
         (**self).heads(slice, most, newest)
     }
 
-    fn bodies(&mut self, of: &[Head], most: usize, until: Nanos) -> Vec<Result<Vec<Entry>, String>> {
+    fn bodies(&mut self, of: &[Head], most: usize, until: Nanos) -> Vec<Result<Body, String>> {
         (**self).bodies(of, most, until)
     }
 

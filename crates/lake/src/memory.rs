@@ -2,7 +2,7 @@
 //! nothing between. It is what the narrowing is tested and measured against, and it counts
 //! what it hands over.
 
-use crate::{Budget, Counted, Entry, Head, Heads, Lake, Nanos, Slice, Spent};
+use crate::{Body, Budget, Counted, Entry, Head, Heads, Lake, Nanos, Slice, Spent};
 use diorama_model::{PHRASES, THROWN, holds};
 use std::collections::BTreeMap;
 
@@ -164,7 +164,7 @@ impl Lake for Memory {
         Ok(Heads { heads: found, more, between })
     }
 
-    fn bodies(&mut self, of: &[Head], most: usize, until: Nanos) -> Vec<Result<Vec<Entry>, String>> {
+    fn bodies(&mut self, of: &[Head], most: usize, until: Nanos) -> Vec<Result<Body, String>> {
         let mut answers = Vec::new();
         for head in of {
             self.bodies += 1;
@@ -180,7 +180,7 @@ impl Lake for Memory {
             self.spent.looked += bytes as u64;
             answers.push(self.answer(bytes, true).map(|()| {
                 self.handed += entries.len() as u64;
-                entries
+                Body::from(entries)
             }));
         }
         answers

@@ -8,7 +8,7 @@
 use crate::ask::{Template, brief};
 use crate::http::{Answer, Call, Wire};
 use crate::sigv4::{Keys, sign};
-use crate::{Budget, Counted, Entry, Head, Heads, Lake, MILLI, Nanos, SECOND, Slice, Spent};
+use crate::{Body, Budget, Counted, Entry, Head, Heads, Lake, MILLI, Nanos, SECOND, Slice, Spent};
 use diorama_model::{PHRASES, THROWN};
 use serde_json::{Value, json};
 use std::cell::OnceCell;
@@ -102,7 +102,8 @@ impl<W: Wire> CloudWatch<W> {
     /// and not the last.
     const TRY: usize = 5;
     const THROUGH: usize = 50;
-    /// How many pages are asked for at most of what one stream printed after a head.
+    /// How many pages are asked for at least of what one stream printed after a head, before
+    /// the answer is given as cut short.
     const ON: usize = 20;
 
     /// CloudWatch Logs of a Region. The Region is part of the address and of the signature.
@@ -193,7 +194,9 @@ impl<W: Wire> CloudWatch<W> {
             // waited for after: two stores of one account do not make twice the calls.
             let wait = {
                 let mut began = BEGAN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                let (account, now) = (format!("{}/{}", self.region, self.keys.id), Instant::now());
+                // An account is not known by its keys, and two keys may be of one: the space
+                // is kept for the Region, which is never less than an account's share.
+                let (account, now) = (self.region.clone(), Instant::now());
                 let next = began.get(&account).map_or(now, |last| (*last + self.gap).max(now));
                 began.insert(account, next);
                 next - now
@@ -343,9 +346,16 @@ impl<W: Wire> CloudWatch<W> {
                 }
                 return Ok((done(parts), true, hi));
             }
-            // One millisecond that all the pages of an asking do not look through. What came
-            // of it the newest first is its newest part; the rest of it cannot be had.
-            if backward {
+            // One millisecond that the pages did not look through. If those were not all the
+            // pages of an asking, and nothing else came of this one, it is said, and the next
+            // asking begins with that millisecond and has them all for it.
+            if used < Self::THROUGH && parts.is_empty() {
+                return Err(format!(
+                    "cloudwatch: {used} pages did not look through one millisecond of the log group; it is asked for by itself next"
+                ));
+            }
+            // What came of it the newest first is its newest part; the rest cannot be had.
+            if backward && used >= Self::THROUGH {
                 parts.push(part);
             }
             return Ok((done(parts), true, hi));
@@ -426,7 +436,7 @@ impl<W: Wire> Lake for CloudWatch<W> {
         Ok(Heads { heads, more, between })
     }
 
-    fn bodies(&mut self, of: &[Head], most: usize, until: Nanos) -> Vec<Result<Vec<Entry>, String>> {
+    fn bodies(&mut self, of: &[Head], most: usize, until: Nanos) -> Vec<Result<Body, String>> {
         let mut answers = Vec::new();
         for head in of {
             let from = head.at.div_euclid(MILLI);
@@ -436,8 +446,9 @@ impl<W: Wire> Lake for CloudWatch<W> {
             let mut failed = None;
             let mut ended = false;
             // A page may come short of what was asked for and not be the last: the end is a
-            // page whose token to ask on by is the one that was sent, or none.
-            for _ in 0..Self::ON {
+            // page whose token to ask on by is the one that was sent, or none. The more is
+            // asked for, the more pages it is given.
+            for _ in 0..Self::ON.max(most / 3) {
                 let mut body = self.grouped(json!({
                     "logStreamName": head.stream,
                     "startTime": from,
@@ -468,16 +479,10 @@ impl<W: Wire> Lake for CloudWatch<W> {
                 token = next;
             }
             // Fewer lines than were asked for mean that the stream printed no more. Where
-            // the pages ran out before its end was reached, that is not known: the lines
-            // that came are no answer, and the head waits to be asked for again.
-            if !ended && failed.is_none() {
-                let pages = Self::ON;
-                failed = Some(format!(
-                    "cloudwatch gave {} lines of a stream in {pages} pages and had not come to its end",
-                    entries.len()
-                ));
-            }
-            answers.push(failed.map_or(Ok(entries), Err));
+            // the pages ran out before its end was reached, that is not so: the answer is
+            // given as cut short, and what was read is weighed as a reading that may have
+            // ended only for its size.
+            answers.push(failed.map_or(Ok(Body { entries, cut: !ended }), Err));
         }
         answers
     }

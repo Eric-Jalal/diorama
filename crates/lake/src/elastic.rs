@@ -7,7 +7,7 @@
 
 use crate::ask::{Template, brief, encoded};
 use crate::http::{Answer, Call, Wire};
-use crate::{Budget, Counted, Entry, Head, Heads, Lake, MILLI, Nanos, SECOND, Slice, Spent};
+use crate::{Body, Budget, Counted, Entry, Head, Heads, Lake, MILLI, Nanos, SECOND, Slice, Spent};
 use diorama_model::{PHRASES, THROWN};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -23,6 +23,11 @@ pub struct Fields {
     /// Of the fields a line may be said under, those that always hold what was printed, as
     /// it was printed. What stands under another may be what a program was told to say.
     pub printed: Vec<String>,
+    /// Whether the shipper carries a printed line on under the other fields too, unless
+    /// something took it apart: Filebeat does, under `message`. A shipper that keeps the
+    /// printed line under a field of its own does not: what stands under `message` beside
+    /// that is a logger's message.
+    pub carried: bool,
     /// A field and the value in it by which a shipper says that it joined several printed
     /// lines into the one that is stored.
     pub joined: Vec<(String, String)>,
@@ -51,7 +56,7 @@ impl Fields {
         Fields {
             time: "@timestamp".into(),
             said: vec!["message".into()],
-            calls: vec!["error.stack_trace".into()],
+            calls: called("error.stack_trace"),
             names: vec![
                 name("namespace", "kubernetes.namespace"),
                 name("pod", "kubernetes.pod.name"),
@@ -61,6 +66,7 @@ impl Fields {
             order: "log.offset".into(),
             twin: String::new(),
             printed: Vec::new(),
+            carried: true,
             // Filebeat flags an event it made of several lines.
             joined: vec![("log.flags".into(), "multiline".into())],
             level: LEVELS.iter().map(|field| field.to_string()).collect(),
@@ -74,7 +80,7 @@ impl Fields {
         Fields {
             time: "@timestamp".into(),
             said: vec!["log".into(), "message".into()],
-            calls: vec!["stack_trace".into(), "error.stack_trace".into()],
+            calls: called("stack_trace"),
             names: vec![
                 name("namespace", "kubernetes.namespace_name"),
                 name("pod", "kubernetes.pod_name"),
@@ -85,6 +91,7 @@ impl Fields {
             twin: ".keyword".into(),
             // `log` is the line as the runtime wrote it down.
             printed: vec!["log".into()],
+            carried: false,
             joined: Vec::new(),
             level: LEVELS.iter().map(|field| field.to_string()).collect(),
         }
@@ -119,6 +126,19 @@ impl Fields {
 
 /// The names a logger gives the field that says how grave an event is.
 const LEVELS: [&str; 7] = ["log.level", "level", "severity", "levelname", "loglevel", "lvl", "@l"];
+
+/// The fields the calls of a fault may be stored under: the one a shipper of a kind writes
+/// first, and after it every name a logger carries them under in its line of JSON, which is
+/// where they stand once a shipper took that line apart.
+fn called(first: &str) -> Vec<String> {
+    let rest = diorama_feed::CALLS.iter().filter(|name| **name != first);
+    std::iter::once(first).chain(rest.copied()).map(String::from).collect()
+}
+
+/// Names among those that are too plain to ask a store by: an index may hold a field so
+/// called that says something else, and every line of it would come. They are read where
+/// they stand beside a line that came for another reason.
+const PLAIN: [&str; 2] = ["stack", "exception"];
 
 /// The value under a field of what was stored: under its name as written, or key by key
 /// where the name has dots.
@@ -161,6 +181,17 @@ impl<W: Wire> Elastic<W> {
         let base = address.trim_end_matches('/').to_string();
         let mut headers = headers;
         headers.push(("Content-Type".into(), "application/json".into()));
+        // A key that names a twin says that the index has twins: one that Elasticsearch
+        // mapped by itself, where every text is cut into words and has a twin kept whole.
+        // Then everything that is counted or picked by is so by its twin, the container
+        // and the namespace too: picked by the text, a name the index cuts in two would
+        // find nothing, and one that is part of another would find both.
+        let mut fields = fields;
+        if fields.twin.is_empty() && key.names().iter().any(|name| name.ends_with(".keyword")) {
+            fields.twin = ".keyword".into();
+            fields.names.iter_mut().for_each(|(_, read, counted)| *counted = format!("{read}.keyword"));
+            fields.telling.iter_mut().for_each(|(read, picked)| *picked = format!("{read}.keyword"));
+        }
         Elastic {
             wire,
             base,
@@ -205,7 +236,7 @@ impl<W: Wire> Elastic<W> {
                 any.push(json!({"match_phrase": {field: phrase.trim()}}));
             }
         }
-        for field in &self.fields.calls {
+        for field in self.fields.calls.iter().filter(|field| !PLAIN.contains(&field.as_str())) {
             any.push(json!({"exists": {"field": field}}));
         }
         json!({"bool": {"should": any, "minimum_should_match": 1}})
@@ -290,22 +321,29 @@ impl<W: Wire> Elastic<W> {
             (said, Some(calls)) => {
                 json!({"message": said.map_or("", |(_, said)| said), "stack_trace": calls}).to_string()
             }
-            (Some((_, said)), None) if self.apart(source) => json!({"message": said}).to_string(),
+            (Some((_, said)), None) if self.told(source, said) => json!({"message": said}).to_string(),
             (Some((_, said)), None) => said.to_string(),
             (None, None) => return None,
         };
         Some(Entry { at, text })
     }
 
-    /// Whether a stored line is a logger's event that a shipper took apart: a level stands
-    /// beside what is said, and the shipper does not say that it joined printed lines.
-    fn apart(&self, source: &Value) -> bool {
+    /// Whether what is stored as said is what a program was told to say, and not a line it
+    /// printed. It is where the shipper keeps printed lines under a field of their own and
+    /// this is another. Else it is a printed line, or the lines the shipper says it joined;
+    /// unless it holds a line end without the shipper saying so, which no line that was read
+    /// as one does, or a level stands beside it: then something took a logger's event apart.
+    fn told(&self, source: &Value, said: &str) -> bool {
+        if !self.fields.carried {
+            return true;
+        }
         let joined = self.fields.joined.iter().any(|(field, value)| match at_field(source, field) {
             Some(Value::String(flag)) => flag == value,
             Some(Value::Array(flags)) => flags.iter().any(|flag| flag == value),
             _ => false,
         });
-        !joined && self.fields.level.iter().any(|field| at_field(source, field).is_some())
+        !joined
+            && (said.contains(['\n', '\r']) || self.fields.level.iter().any(|field| at_field(source, field).is_some()))
     }
 }
 
@@ -440,7 +478,7 @@ impl<W: Wire> Lake for Elastic<W> {
         Ok(Heads { heads, more: hits.len() >= most, between })
     }
 
-    fn bodies(&mut self, of: &[Head], most: usize, until: Nanos) -> Vec<Result<Vec<Entry>, String>> {
+    fn bodies(&mut self, of: &[Head], most: usize, until: Nanos) -> Vec<Result<Body, String>> {
         let mut calls = Vec::new();
         for head in of {
             let stream: BTreeMap<String, String> = serde_json::from_str(&head.stream).unwrap_or_default();
@@ -460,8 +498,9 @@ impl<W: Wire> Lake for Elastic<W> {
             return Vec::new();
         }
         let answers = self.ask(calls);
-        let lines = |said: Value| -> Vec<Entry> {
-            said["hits"]["hits"].as_array().into_iter().flatten().filter_map(|hit| self.entry(hit)).collect()
+        let lines = |said: Value| -> Body {
+            let hits = said["hits"]["hits"].as_array().into_iter().flatten();
+            Body::from(hits.filter_map(|hit| self.entry(hit)).collect::<Vec<Entry>>())
         };
         answers.into_iter().map(|answer| answer.map(lines)).collect()
     }

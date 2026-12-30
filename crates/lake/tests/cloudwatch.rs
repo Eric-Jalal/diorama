@@ -286,6 +286,11 @@ fn a_large_group_with_few_faults_is_read_back_a_length_of_time_after_another() {
         let pod = (line % 3) as usize;
         printed[pod].push((START / MILLI + line * 120, format!("INFO handled request {line}")));
     }
+    // The last three seconds of the hour are crowded: the lengths of time that the first
+    // asking tries are all too long for them, and it has to say so.
+    for line in 0..3_000i64 {
+        printed[0].push((START / MILLI + 3_597_000 + line, format!("DEBUG flushed row {line}")));
+    }
     for (fault, trace) in [JAVA, NODE, PYTHON, RAISED, OTHER, JAVA].iter().enumerate() {
         let (pod, from) = (fault % 3, START / MILLI + 200_000 + fault as i64 * 590_000);
         for (place, line) in trace.lines().chain(["INFO carried on"]).enumerate() {
@@ -326,14 +331,14 @@ fn a_large_group_with_few_faults_is_read_back_a_length_of_time_after_another() {
     let counted: u32 = tally.of.iter().filter(|(key, _)| !key.contains("fault-")).flat_map(|(_, counts)| counts).sum();
     assert_eq!((counted, tally.whole), (matching, true), "{}", tally.note);
     assert!(!tally.note.contains("not read"), "{}", tally.note);
-    // The first asking found the hour too long to look through in a few pages, said so
-    // once, and went on with a shorter length; after that nothing failed.
-    assert!(refused.len() <= 1, "{refused:?}");
-    assert!(refused.iter().all(|why| why.contains("a shorter length is tried next")), "{refused:?}");
+    // The first asking found every length it tried too long to look through in a few pages,
+    // said so, and the next went on with a shorter one; after that nothing failed.
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert!(refused[0].contains("a shorter length is tried next"), "{refused:?}");
     // And no token was used for another stretch than the one it came of: this CloudWatch
     // refuses that.
     let calls = narrow.lake_mut().wire().calls.len();
-    assert!(calls < 400, "{calls} calls for an hour that a hundred pages look through");
+    assert!(calls < 500, "{calls} calls for an hour that a hundred and ten pages look through");
 }
 
 #[test]
@@ -372,7 +377,8 @@ fn calls_to_one_account_are_spaced_whichever_reader_makes_them_and_a_group_is_na
     let paced = |group: &str| {
         let mut store = FakeCloudWatch::new("eu-north-1");
         store.put(group, &stream(0), START / MILLI + 1000, "java.lang.IllegalStateException: boom");
-        let keys = Keys { id: "AKIDPACED".into(), ..store.keys.clone() };
+        // Each signs with a key of its own: an account is not known by its keys.
+        let keys = Keys { id: format!("AKIDPACED{}", group.len()), ..store.keys.clone() };
         store.keys = keys.clone();
         CloudWatch::new(store, "eu-north-1", group, key(), keys)
             .unwrap()
@@ -380,7 +386,7 @@ fn calls_to_one_account_are_spaced_whichever_reader_makes_them_and_a_group_is_na
             .paced(Duration::from_millis(25))
     };
     // Two stores of one account and Region: what CloudWatch allows, it allows the account.
-    let (mut one, mut other) = (paced("/a"), paced("/b"));
+    let (mut one, mut other) = (paced("/a"), paced("/bb"));
     let began = std::time::Instant::now();
     for _ in 0..2 {
         assert_eq!(one.heads(slice, 100, true).unwrap().heads.len(), 1);
@@ -512,20 +518,79 @@ fn a_fault_longer_than_a_few_short_pages_is_read_whole_or_not_taken_for_read() {
     let mut narrow = Narrow::new(reader(store), Window::Between(START, START + 60 * SECOND)).lagging(0);
     settle(&mut narrow, START + 120 * SECOND);
     assert_eq!(told(narrow.faults(&name(0))), all, "through ten pages of three");
-    // Pages of one event: twenty of them do not come to the end of what is asked for. What
-    // came is no answer; the store is said to have failed, and the head waits.
+    // Pages of one event: the pages a reading is given do not come to the end of what was
+    // asked for. What came is given as cut short, not as all the stream printed, and is
+    // weighed so: it holds the head's fault whole, and that is enough.
     let mut store = std::mem::replace(narrow.lake_mut().wire(), FakeCloudWatch::new("eu-north-1"));
     store.page = 1;
-    let mut narrow = Narrow::new(reader(store), Window::Between(START, START + 60 * SECOND)).lagging(0);
-    let mut failed = None;
-    for _ in 0..40 {
-        let round = narrow.round(START + 120 * SECOND);
-        failed = round.map_or(failed.clone(), |round| round.failed.or(failed.clone()));
+    let mut reader = reader(store);
+    let slice = Slice { from: START, to: START + 60 * SECOND };
+    let heads = reader.heads(slice, 100, true).unwrap().heads;
+    let body = reader.bodies(&heads[..1], 64, START + 62 * SECOND).remove(0).unwrap();
+    assert_eq!((body.len(), body.cut), (21, true), "twenty-one pages of one line, and the stream holds thirty");
+    let mut narrow = Narrow::new(reader, Window::Between(START, START + 60 * SECOND)).lagging(0);
+    let mut failed = Vec::new();
+    for _ in 0..10 {
+        failed.extend(narrow.round(START + 120 * SECOND).unwrap().failed);
     }
-    let why = failed.unwrap();
-    assert!(why.contains("in 20 pages and had not come to its end"), "{why}");
-    assert!(narrow.faults(&name(0)).is_empty() && !narrow.settled(), "half a fault is not shown");
-    narrow.lake_mut().wire().page = 10_000;
+    assert!(narrow.settled() && failed.is_empty(), "nothing is asked for again and again: {failed:?}");
+    assert_eq!(told(narrow.faults(&name(0))), all, "one event a page, and the fault is read whole");
+    // A fault longer than the pages of the largest reading reach is shown as far as it was
+    // read, as a fault longer than may be read is.
+    let mut store = FakeCloudWatch::new("eu-north-1");
+    store.put(GROUP, &stream(1), START / MILLI + 1000, "java.lang.IllegalStateException: no connection to the store");
+    for call in 1..=150 {
+        store.put(
+            GROUP,
+            &stream(1),
+            START / MILLI + 1000 + call,
+            &format!("\tat com.shop.cart.Deep.call{call}(Deep.java:{call})"),
+        );
+    }
+    store.put(GROUP, &stream(1), START / MILLI + 1200, "INFO carried on");
+    store.page = 1;
+    let mut narrow = Narrow::new(reader_of(store), Window::Between(START, START + 60 * SECOND)).lagging(0);
     settle(&mut narrow, START + 120 * SECOND);
-    assert_eq!(told(narrow.faults(&name(0))), all, "asked again when the store gives more, it is read whole");
+    let found = narrow.faults(&name(1));
+    assert_eq!((found.len(), found[0].frames.len()), (1, 99), "a hundred lines of it came, in a hundred pages");
+}
+
+fn reader_of(store: FakeCloudWatch) -> CloudWatch<FakeCloudWatch> {
+    reader(store)
+}
+
+#[test]
+fn a_millisecond_under_the_edge_of_a_length_is_given_an_asking_of_its_own() {
+    // A call looks through ten events. One millisecond in the middle of a minute holds two
+    // hundred and sixty lines that say nothing and then a fault: twenty-seven pages. Reached
+    // at the end of an asking that spent its pages on longer lengths, it is not given up:
+    // that is said once, and the next asking begins with it.
+    let mut store = FakeCloudWatch::new("eu-north-1");
+    let at = START / MILLI + 29_999;
+    for line in 0..260 {
+        store.put(GROUP, &stream(0), at, &format!("DEBUG row {line}"));
+    }
+    let mut lines: Vec<String> = Vec::new();
+    for line in OTHER.lines().chain(["INFO carried on"]) {
+        store.put(GROUP, &stream(0), at, line);
+        lines.push(line.to_string());
+    }
+    store.looks = 10;
+    let mut narrow = Narrow::new(reader(store), Window::Between(START, START + 60 * SECOND)).lagging(0);
+    let (mut tally, mut refused, mut rounds) = (None, Vec::new(), 0);
+    while rounds < 60 && (rounds == 0 || !narrow.settled()) {
+        rounds += 1;
+        match narrow.round(START + 120 * SECOND) {
+            Ok(round) => {
+                refused.extend(round.failed);
+                tally = round.tally.or(tally);
+            }
+            Err(error) => refused.push(error),
+        }
+    }
+    assert!(narrow.settled(), "{rounds} rounds: {refused:?}");
+    assert_eq!(told(narrow.faults(&name(0))), told(faults(&lines.join("\n"))), "the fault in it is read");
+    let note = tally.unwrap().note;
+    assert!(!note.contains("not read"), "nothing was given up: {note}");
+    assert!(refused.iter().any(|why| why.contains("it is asked for by itself next")), "{refused:?}");
 }

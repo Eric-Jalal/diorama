@@ -9,7 +9,7 @@
 //! its sign and nothing more is read for it. So what comes over the wire grows with how many
 //! different faults there are, and what is drawn of it with less than that.
 
-use crate::{Entry, Head, Lake, MILLI, Nanos, SECOND, Slice};
+use crate::{Body, Entry, Head, Lake, MILLI, Nanos, SECOND, Slice};
 use diorama_feed::unwrap_lines;
 use diorama_model::{Delta, Fault, PHRASES, Reader, THROWN, Tally, announces, clock, sign, utc};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -33,11 +33,13 @@ impl Window {
         let whole = |moment: Nanos| moment.div_euclid(SECOND).saturating_mul(SECOND);
         let ready = whole(now.saturating_sub(lag));
         match self {
-            Window::Last(span) => Slice { from: ready.saturating_sub(whole(span)), to: ready },
+            // No stretch begins before 1970: no store holds a moment from before it, and
+            // some refuse to be asked for one.
+            Window::Last(span) => Slice { from: ready.saturating_sub(whole(span)).max(0), to: ready },
             // A stretch that stands still begins and ends on whole seconds too, and takes in
             // the seconds it touches: stores count by the second.
             Window::Between(from, to) => {
-                let (from, to) = (whole(from), whole(to.saturating_add(SECOND - 1)));
+                let (from, to) = (whole(from).max(0), whole(to.saturating_add(SECOND - 1)));
                 Slice { from, to: to.min(ready).max(from) }
             }
         }
@@ -469,9 +471,10 @@ impl<L: Lake> Narrow<L> {
         Seen { waiting: self.backlog.len(), things: self.things.values().filter(live).count(), faults, ..self.seen }
     }
 
-    /// Whether nothing waits to be brought over or read on from.
+    /// Whether nothing waits to be brought over or read on from. Before the store has
+    /// answered for the stretch once, all of it waits.
     pub fn settled(&self) -> bool {
-        self.backlog.is_empty() && self.gaps.is_empty()
+        self.read.is_some() && self.backlog.is_empty() && self.gaps.is_empty()
     }
 
     /// The faults of a thing as they stand, each with how many times it was seen in the
@@ -565,7 +568,10 @@ impl<L: Lake> Narrow<L> {
         if let Some(gap) = self.gaps.last().copied()
             && brought * 2 < budget.heads
         {
-            match self.lake.heads(gap, budget.heads - brought, true) {
+            // It is asked for with a whole page, whatever else this round brought: a page that
+            // comes back all of one moment then says that the moment holds more than a page,
+            // and not only that there was little room.
+            match self.lake.heads(gap, budget.heads, true) {
                 Ok(heads) => {
                     let oldest = heads.between.map(|(oldest, _)| oldest);
                     // What is still left lies at and before the oldest moment that came,
@@ -649,17 +655,17 @@ impl<L: Lake> Narrow<L> {
                 let heads: Vec<Head> = now.iter().map(|(held, _)| held.head.clone()).collect();
                 let bodies = self.lake.bodies(&heads, lines, until);
                 for ((held, _), body) in now.into_iter().zip(bodies) {
+                    // As many came as were asked for, or the store says it stopped short:
+                    // there may be more, and what was read may end where it does only for
+                    // that.
+                    let full = |body: &Body| body.len() >= lines || body.cut;
                     match body {
-                        Ok(entries)
-                            if lines < budget.lines && entries.len() >= lines && unfinished(held.id, &entries) =>
-                        {
+                        Ok(body) if lines < budget.lines && full(&body) && unfinished(held.id, &body) => {
                             self.seen.bodies += 1;
-                            self.seen.lines += entries.len() as u64;
+                            self.seen.lines += body.len() as u64;
                             asking.push((held, size + 1));
                         }
-                        // As many came as were asked for: there may be more, and what was
-                        // read may end where it does only for that.
-                        Ok(entries) => self.take(&held, &entries, entries.len() >= lines),
+                        Ok(body) => self.take(&held, &body, full(&body)),
                         Err(error) => {
                             failed = Some(error);
                             pending.push(held);
@@ -706,6 +712,11 @@ impl<L: Lake> Narrow<L> {
             let nth = same.entry((head.stream.clone(), head.at, said)).or_default();
             let id = (head.at, said, *nth);
             *nth += 1;
+            // One that waits here came before, and was counted when it did, whatever a
+            // reading has made of it since.
+            if known.contains(&(head.stream.clone(), id)) {
+                continue;
+            }
             // One that is dealt with is not taken again. Where a reading met it before any
             // asking brought it, it comes now for the first time: it is a line the store
             // holds, and is counted as one.
@@ -720,9 +731,7 @@ impl<L: Lake> Narrow<L> {
                 }
                 continue;
             }
-            if !known.insert((head.stream.clone(), id)) {
-                continue;
-            }
+            known.insert((head.stream.clone(), id));
             self.seen.heads += 1;
             if self.uncounted {
                 let step = head.at.div_euclid(self.step);
@@ -913,11 +922,14 @@ impl<L: Lake> Narrow<L> {
                 handled.met(*id, rounds);
             }
         }
-        // The head is not among what its stream gave from its moment on, or is the last of
-        // as many lines as may be read: the store holds a moment of more lines than that, or
-        // no longer what it gave the head from. What follows it is not known, and that is
-        // said.
-        if !ids.contains(&me) || (full && !followed(me, &ids)) {
+        // The head is not among what its stream gave from its moment on; or as many lines
+        // as may be read end at it, or in the middle of what it began with too little read
+        // to make a fault of: a traceback whose end, a panic whose goroutine lies further
+        // on. What the head announces is not known then, and that is said. Nothing is
+        // concluded of it either.
+        let open = !read.tail && read.open.as_ref().is_some_and(|(entry, _)| ids[*entry] == me);
+        let short = full && (!followed(me, &ids) || open);
+        if !ids.contains(&me) || short {
             self.seen.unread += 1;
             self.lose(head.at);
         }
@@ -933,7 +945,7 @@ impl<L: Lake> Narrow<L> {
         }
         // The head itself announced nothing, if what follows it was read and no fault began
         // at it.
-        let judged = !own && followed(me, &ids);
+        let judged = !own && !short && followed(me, &ids);
         if let Some(line) = said.filter(|line| judged && line.trim() != TRACEBACK) {
             let mark = sign(&line);
             match thing.signs.get_mut(&mark) {

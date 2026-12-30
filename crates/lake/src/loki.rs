@@ -6,7 +6,7 @@
 
 use crate::ask::{Template, brief, encoded};
 use crate::http::{Answer, Call, Wire};
-use crate::{Budget, Counted, Entry, Head, Heads, Lake, MILLI, Nanos, SECOND, Slice, Spent};
+use crate::{Body, Budget, Counted, Entry, Head, Heads, Lake, MILLI, Nanos, SECOND, Slice, Spent};
 use diorama_model::{CONTINUES, PHRASES, THROWN};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -277,10 +277,16 @@ impl<W: Wire> Loki<W> {
                 // by: one container's lines may lie in several streams, told apart by a
                 // label that differs from line to line, as a level that was made a label,
                 // and picked by that one only some of its lines would come.
-                let whole = names.iter().all(|name| indexed.contains_key(*name));
-                let picked: Vec<String> =
-                    indexed.iter().filter(|(name, _)| !whole || telling(name)).map(pair).collect();
-                format!("{{{}}}{steps}{}", picked.join(", "), filters(&|name| !indexed.contains_key(name)))
+                let whole = !names.is_empty() && names.iter().all(|name| indexed.contains_key(*name));
+                let picked = indexed.iter().filter(|(name, _)| !whole || telling(name)).map(pair);
+                // What was given to pick streams by is held to as well: one Loki may hold
+                // two clusters with a pod of one name in each, told apart by nothing but
+                // what the selector says.
+                let given = self.selector().trim();
+                let given = given.strip_prefix('{').and_then(|inner| inner.strip_suffix('}')).unwrap_or("").trim();
+                let all: Vec<String> =
+                    std::iter::once(given.to_string()).filter(|given| !given.is_empty()).chain(picked).collect();
+                format!("{{{}}}{steps}{}", all.join(", "), filters(&|name| !indexed.contains_key(name)))
             }
             // Loki would not say what the stream is indexed under: the selector that was
             // given picks, and every label that tells is filtered by. It costs Loki more and
@@ -445,7 +451,7 @@ impl<W: Wire> Lake for Loki<W> {
         Ok(Heads { heads, more, between })
     }
 
-    fn bodies(&mut self, of: &[Head], most: usize, until: Nanos) -> Vec<Result<Vec<Entry>, String>> {
+    fn bodies(&mut self, of: &[Head], most: usize, until: Nanos) -> Vec<Result<Body, String>> {
         let Some(first) = of.first() else {
             return Vec::new();
         };
@@ -468,8 +474,10 @@ impl<W: Wire> Lake for Loki<W> {
             calls.push(self.call("/loki/api/v1/query_range", &with));
         }
         let answers = self.ask(calls);
-        let lines =
-            |data: Value| Ok(entries(&data, false)?.into_iter().map(|(at, text, _)| Entry { at, text }).collect());
+        let lines = |data: Value| {
+            let printed = entries(&data, false)?.into_iter().map(|(at, text, _)| Entry { at, text });
+            Ok(Body::from(printed.collect::<Vec<Entry>>()))
+        };
         answers.into_iter().map(|answer| answer.and_then(lines)).collect()
     }
 

@@ -111,6 +111,10 @@ impl Lines {
             matchers.push((name, so, is_pattern, value));
             rest = after.trim_start().trim_start_matches(',').trim_start();
         }
+        // A selector has to pick by something: Loki refuses one that holds no matcher.
+        if matchers.is_empty() {
+            return Err("parse error: queries require at least one regexp or equality matcher".into());
+        }
         let mut stages = Vec::new();
         let mut rest = rest[1..].trim_start();
         while !rest.is_empty() {
