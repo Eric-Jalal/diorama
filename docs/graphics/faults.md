@@ -97,7 +97,9 @@ the same code a real log would go through ([`TRACES`](https://github.com/Eric-Ja
 
 ## The limits
 
-- Only the simulated cluster shows faults. The reader of real clusters does not fetch logs
+- ~~Only the simulated cluster shows faults.~~ Obsolete since 2026-12-30: faults are also read
+  from a store of logs, where one is named ([narrow](../research/narrow.md)); no real store
+  was asked yet. The reader of real clusters does not fetch logs
   yet. Reading a pod's log is a read and needs no more than permission to read it, so the
   way is open, but it is not built and so not tried.
 - ~~Four ways of printing a fault. Not .NET's, Rust's, Ruby's or PHP's, and not a stack that
@@ -127,7 +129,8 @@ holder is not in the world is kept aside and is no part of the world: it is not 
 not laid out, not found by a search. If the holder comes, it takes its place under it. The
 title says how many wait ("3 faults of what is not here"), so that a key that was written
 wrong is not silence. Only faults and their calls wait: a cluster that is to stand in a
-network that never comes still stands at the top, as before.
+network that never comes still stands at the top, as before. (Since 2026-12-30 a world that is
+described whole to another tells the faults that wait too: D165 below.)
 
 **D140, 2026-12-29. A line that comes wrapped is unwrapped before it is read.**
 ([`unwrapped`](https://github.com/Eric-Jalal/diorama/blob/fba5f11d74b2ac6fd0f58eceec9446ae5d5fa1a8/crates/feed/src/wrapped.rs#L31))
@@ -151,7 +154,8 @@ carries the calls as one text in it). What was found, by the name the calls are 
 So a JSON object is unwrapped in this order: what is under `log`, if that is a text, is one
 printed line and is unwrapped again (three deep at most: the shipper's around the
 runtime's around the program's); else the message is given and then the calls, line by
-line. Anything else is given as it is. Text that is no JSON costs one look at its first
+line. (Since 2026-12-30 the message is one line whatever is written in it, and a message that
+is a program's own line of JSON is opened: D164 below.) Anything else is given as it is. Text that is no JSON costs one look at its first
 letter. Not read: calls that a logger writes as a list of objects (Log4j's JSON template by
 default, zerolog, structlog's `dict_tracebacks`); they are left as the line they came in.
 The reader of files of logs (`--logs`, `--log`) unwraps every line it reads.
@@ -192,3 +196,55 @@ reader gives the whole fault or none, by test.
   by line into a fault; logstash-logback, ECS both ways, pino, structlog, OpenTelemetry and
   a list of lines; a shipper's wrapping around a structured event; wrapping deeper than
   anything wraps.
+
+## Added 2026-12-30: the reader, corrected
+
+Read again against logs as stores hold them, the reader of faults was wrong in the cases
+below. Each is a test now that failed before.
+
+**D163, 2026-12-30. A fault is named by the name that announces it.**
+([`thrown`](https://github.com/Eric-Jalal/diorama/blob/2c012ca0e14162bd97a4e01fa7d21556815f47cd/crates/model/src/fault.rs#L117), [`called`](https://github.com/Eric-Jalal/diorama/blob/2c012ca0e14162bd97a4e01fa7d21556815f47cd/crates/model/src/fault.rs#L92), [`holds`](https://github.com/Eric-Jalal/diorama/blob/2c012ca0e14162bd97a4e01fa7d21556815f47cd/crates/model/src/fault.rs#L175), [`sign`](https://github.com/Eric-Jalal/diorama/blob/2c012ca0e14162bd97a4e01fa7d21556815f47cd/crates/model/src/fault.rs#L192))
+- What was thrown is the word that ends as a thrown name does and is followed as one is
+  (D143), wherever it stands in its line. The first word before a colon was taken: a fault
+  announced by `TypeError [ERR_X]: …` was named `[ERR_X]`, and one printed after a logger's
+  own colons was named by the logger's last word.
+- A call followed by the archive it is from in square brackets, as Log4j writes its calls
+  (`at a.B.c(B.java:7) ~[app.jar:1.2]`), is a call. No Java fault came of such logs at all.
+- A name that ends its line announces also where the end of the line is written with any
+  number of backslashes, as it is in a line that was wrapped twice.
+- The sign of a line keeps the name of what was thrown, digits and all: two exceptions of
+  a package called `v2` are not one.
+
+**D164, 2026-12-30. What is said in a line of JSON is one line.** ([`unwrapped`](https://github.com/Eric-Jalal/diorama/blob/2c012ca0e14162bd97a4e01fa7d21556815f47cd/crates/feed/src/wrapped.rs#L32))
+D140 gave the message of a structured event line by line. A message holds what a program
+was handed to say, a request's path or a user's name among it. With a line break in it, it
+gave lines that were read as lines printed at the margin, and with calls under them a fault
+was read that nothing threw. So a line break in a message is a space. A message that is
+itself a line of JSON is opened only where the event around it is a shipper's that
+carried a program's line on without opening it: one that says what kind of source it read
+and holds nothing but what such a shipper writes of itself (Vector: `file`, `kubernetes`,
+`message`, `source_type`, `stream`, `timestamp`, the raw line under `message`). A
+program's own event is not looked into: it may have logged a request whole, and a request
+that is a line of JSON with calls in it would put any fault on the map. Neither is a
+shipper's record into which the program's event was taken apart: it says what it knows of
+the pod, and what it says is the program's message. Nobody a program logs for can add a
+key to its event or take one away.
+What is lost is said in the study of narrowing: a logger that writes the calls of a fault
+into the message itself has them read as part of one line. How the same is held through
+Elasticsearch, where a shipper may have taken the event apart, is D156 there.
+
+**D165, 2026-12-30. A fault that waits is told on.** ([`toward`](https://github.com/Eric-Jalal/diorama/blob/2c012ca0e14162bd97a4e01fa7d21556815f47cd/crates/model/src/world.rs#L243))
+A world that is described whole to another, as a dump is, did not tell the faults that wait
+for their holder (D139). The other world may have that holder. They are told with the rest.
+
+### Tests added
+
+- In `crates/model/tests/fault.rs`: a fault is named by the name that announces it wherever
+  that stands; a call that names its archive is a call; a bare name is held however often
+  its line was wrapped; the name of what was thrown is part of a sign, digits and all; a
+  fault that waits is told on to a world that may have its holder; a reader says when it
+  began to read a fault.
+- In `crates/feed/tests/wrapped.rs`: a message is one line whatever is written in it; a
+  line a shipper carried on unopened is opened, and a request that a program logged whole
+  is not, through whatever is wrapped around it or taken apart into a shipper's record.
+- In `crates/model/tests/when.rs`: a day its month does not have is no day.

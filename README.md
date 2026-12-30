@@ -95,7 +95,13 @@ printed after its line. Of two million made-up lines one in 668 came over, and t
 found were those that reading all of them finds. What is shown is a stretch of time:
 `--since 15m`, moving on with now, or `--from` and `--to`. Who asks is named: the variable
 that holds the proof, the profile whose keys sign. See [docs/research/narrow.md](docs/research/narrow.md).
-To try it without a store: `cargo run -p diorama-lake --example made-up-loki`.
+To try it without a store, a made-up Loki that holds lines for the pods of the simulated
+cluster, and the map asking it:
+
+```
+cargo run -p diorama -- --plain --dump 1 | cargo run -p diorama-lake --example made-up-loki -- 3100
+cargo run -p diorama -- --plain --loki http://127.0.0.1:3100
+```
 
 ## Use
 

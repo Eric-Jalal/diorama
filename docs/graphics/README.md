@@ -112,3 +112,10 @@ the commit they were written against.
   Elasticsearch and CloudWatch Logs, one wire for all, who asks always named and no secret
   in the clear, and each reader tested against a store made up for it that reads what it is
   sent.
+- 2026-12-30: D159 to D162 are in [../research/narrow.md](../research/narrow.md): an entry is known by
+  its moment, what it says and which of those that say the same it is; what was dealt with
+  is forgotten only where it can no longer come; a reading is for its head's own fault;
+  what was given up is said, whoever counts. D163 to D165 added to [faults.md](faults.md): a
+  fault is named by the name that announces it, what is said in a line of JSON is one
+  line, a fault that waits is told on. Marked in place: D139, D140, D143, D144, D146, D147,
+  D148, D150, and a figure of the result of the narrowing.
