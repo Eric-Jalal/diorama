@@ -67,6 +67,12 @@ Of all the ways in to a thing, what they all pass guards it: one control there c
 
 ![A database chosen: its two guards listed, one of them ringed](docs/shots/66-guards.png)
 
+What was read out of a store of logs has a time. A strip at the foot of the screen shows how
+many lines announced a fault through the stretch that is shown, and over it what of them is
+the chosen thing's; `[`, `]` and `\` move the stretch.
+
+![A pod chosen: its own lines in the strip of time over all lines, its two faults on its card](docs/shots/76-time-strip-pod.png)
+
 ## Run
 
 ```
@@ -95,6 +101,9 @@ printed after its line. Of two million made-up lines one in 668 came over, and t
 found were those that reading all of them finds. What is shown is a stretch of time:
 `--since 15m`, moving on with now, or `--from` and `--to`. Who asks is named: the variable
 that holds the proof, the profile whose keys sign. See [docs/research/narrow.md](docs/research/narrow.md).
+The strip at the foot of the screen shows how many such lines there were through the
+stretch, and what of them is the chosen thing's.
+
 To try it without a store, a made-up Loki that holds lines for the pods of the simulated
 cluster, and the map asking it:
 
@@ -120,6 +129,7 @@ cargo run -p diorama -- --plain --loki http://127.0.0.1:3100
 | `s` | next single point of failure, the one with the most to lose first |
 | `x` | next way in: a thing one step from outside, what keeps something worth taking first |
 | `v` | the next view: city (dense, by what belongs to what), country (wide, only networks enclose) |
+| `[` `]` `\\` | where a store of logs is read: the stretch of time half its length earlier, later, and the one that ends now |
 | `e` | routes: all, selected, none |
 | `f`, `h` | frame the selection, home |
 
