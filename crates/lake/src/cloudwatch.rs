@@ -35,10 +35,11 @@ pub struct CloudWatch<W: Wire> {
     last: Option<Instant>,
 }
 
-/// What a phrase begins with that may stand in a pattern of CloudWatch's whatever its rules
-/// for signs are: letters and digits.
+/// What a phrase begins with that may stand in a pattern of CloudWatch's as it is: letters,
+/// digits and the few signs its documents list for a pattern in percent signs. A space is
+/// not among them.
 fn plain(phrase: &str) -> &str {
-    let end = phrase.find(|letter: char| !letter.is_ascii_alphanumeric());
+    let end = phrase.find(|letter: char| !(letter.is_ascii_alphanumeric() || ":_#=@/;,-".contains(letter)));
     &phrase[..end.unwrap_or(phrase.len())]
 }
 

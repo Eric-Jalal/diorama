@@ -143,7 +143,7 @@ fn what_cloudwatch_is_asked_is_signed_and_is_a_filter_and_one_stream_from_a_mome
     let slice = Slice { from: START, to: START + 60 * SECOND };
     let heads = reader.heads(slice, 100, true).unwrap();
     // The pattern is wider than what announces: the cause comes too, and is dropped later.
-    assert_eq!(cloudwatch_pattern(), "%Exception|Error|Traceback|panic%");
+    assert_eq!(cloudwatch_pattern(), "%Exception|Error|Traceback|panic:%");
     assert_eq!(heads.heads.len(), 2);
     assert_eq!(
         (heads.heads[0].key.as_str(), heads.heads[0].stream.as_str(), heads.more),
@@ -167,7 +167,7 @@ fn what_cloudwatch_is_asked_is_signed_and_is_a_filter_and_one_stream_from_a_mome
             "logGroupName": GROUP,
             "startTime": START / MILLI,
             "endTime": (START + 60 * SECOND) / MILLI - 1,
-            "filterPattern": "%Exception|Error|Traceback|panic%",
+            "filterPattern": "%Exception|Error|Traceback|panic:%",
             "limit": 100,
             "startFromHead": false
         })

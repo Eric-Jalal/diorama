@@ -138,11 +138,14 @@ impl FakeCloudWatch {
         let (answer, handed) = match target {
             "Logs_20140328.FilterLogEvents" => {
                 // A pattern in percent signs is a regular expression of a small kind. This
-                // CloudWatch takes less than the real one is said to: letters, digits and
-                // the stroke between choices. What gets past it gets past the real one.
+                // CloudWatch takes of it what is used here and is listed in the documents:
+                // letters, digits, the signs : _ # = @ / ; , - and the stroke between
+                // choices. Anything else, as a space or a parenthesis, it refuses.
                 let pattern = body["filterPattern"].as_str().unwrap_or("");
                 let inner = pattern.strip_prefix('%').and_then(|rest| rest.strip_suffix('%'));
-                let small = |inner: &&str| inner.chars().all(|letter| letter.is_ascii_alphanumeric() || letter == '|');
+                let small = |inner: &&str| {
+                    inner.chars().all(|letter| letter.is_ascii_alphanumeric() || "|:_#=@/;,-".contains(letter))
+                };
                 let Some(pattern) = inner.filter(small).and_then(|inner| Regex::new(inner).ok()) else {
                     return refuse(400, "InvalidParameterException", "Invalid filter pattern");
                 };
