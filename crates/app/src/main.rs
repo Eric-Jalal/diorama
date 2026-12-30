@@ -153,6 +153,15 @@ struct Plan {
     shot: Option<Shot>,
 }
 
+/// The log group the pods of a cluster are logged to where nothing else was said: the one
+/// Container Insights writes. A cluster is often known by its ARN, as Amazon's own tool
+/// names the context of one; the log group has the cluster's name alone, which the ARN ends
+/// with.
+fn insights(cluster: &str) -> String {
+    let name = cluster.rsplit_once("cluster/").map_or(cluster, |(_, name)| name);
+    format!("/aws/containerinsights/{name}/application")
+}
+
 impl Plan {
     /// The sources that describe a world, and with them the logs that are read into it.
     fn sources(&self) -> Vec<Box<dyn Source>> {
@@ -251,7 +260,7 @@ impl Plan {
                     };
                     let group = match (&store.select, cluster) {
                         (Some(group), _) => group.clone(),
-                        (None, Some(cluster)) => format!("/aws/containerinsights/{cluster}/application"),
+                        (None, Some(cluster)) => insights(cluster),
                         (None, None) => return Err("--select is needed: which log group?".into()),
                     };
                     let lake = CloudWatch::new(Http::new(1)?, &store.at, &group, key, keys)?;
@@ -665,5 +674,11 @@ mod tests {
         assert!(built("--plain --cloudwatch eu-north-1").contains("--profile is needed"));
         assert!(built("--plain --cloudwatch eu-north-1 --profile env").contains("AWS_ACCESS_KEY_ID"));
         assert!(built("--plain --cloudwatch Europe --profile env").contains("AWS_ACCESS_KEY_ID"));
+        // The log group of a cluster's pods is named after the cluster, not after its ARN.
+        assert_eq!(super::insights("demo"), "/aws/containerinsights/demo/application");
+        assert_eq!(
+            super::insights("arn:aws:eks:eu-north-1:123456789012:cluster/demo"),
+            "/aws/containerinsights/demo/application"
+        );
     }
 }

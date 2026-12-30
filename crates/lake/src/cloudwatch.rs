@@ -11,6 +11,8 @@ use crate::sigv4::{Keys, sign};
 use crate::{Budget, Counted, Entry, Head, Heads, Lake, MILLI, Nanos, SECOND, Slice, Spent};
 use diorama_model::{PHRASES, THROWN};
 use serde_json::{Value, json};
+use std::cell::OnceCell;
+use std::time::{Duration, Instant};
 
 /// The moment from which CloudWatch gives the newest events first when asked to: for a
 /// stretch that begins before 2024 it gives the oldest first whatever is asked.
@@ -28,12 +30,15 @@ pub struct CloudWatch<W: Wire> {
     now: Box<dyn Fn() -> i64 + Send>,
     budget: Budget,
     asked: u64,
+    /// How long lies at least between the beginnings of two calls, and when the last began.
+    gap: Duration,
+    last: Option<Instant>,
 }
 
-/// What a phrase begins with that may stand in a pattern of CloudWatch's without being
-/// written another way: letters, digits and a few signs.
+/// What a phrase begins with that may stand in a pattern of CloudWatch's whatever its rules
+/// for signs are: letters and digits.
 fn plain(phrase: &str) -> &str {
-    let end = phrase.find(|letter: char| !(letter.is_ascii_alphanumeric() || ":_#=@/;,-".contains(letter)));
+    let end = phrase.find(|letter: char| !letter.is_ascii_alphanumeric());
     &phrase[..end.unwrap_or(phrase.len())]
 }
 
@@ -60,8 +65,13 @@ fn of_stream(stream: &str) -> Option<[&str; 3]> {
 }
 
 impl<W: Wire> CloudWatch<W> {
-    /// How many pages of events are asked for at most in one asking for heads.
+    /// How many pages of events are asked for at most in one asking for heads that has
+    /// something to show for it, and how many where nothing has come yet or all have to be
+    /// gone through: a page may be empty and not the last.
     const PAGES: usize = 5;
+    const THROUGH: usize = 50;
+    /// How many pages are asked for at most of what one stream printed after a head.
+    const ON: usize = 4;
 
     /// CloudWatch Logs of a Region. The Region is part of the address and of the signature.
     pub fn new(wire: W, region: &str, group: &str, key: Template, keys: Keys) -> Result<CloudWatch<W>, String> {
@@ -78,17 +88,31 @@ impl<W: Wire> CloudWatch<W> {
         // CloudWatch allows an account few calls a second, in some Regions five: a round
         // asks for little, and its readings go one after the other.
         let budget = Budget { bodies: 6, ..Budget::default() };
+        // An ARN is shown with a colon and a star at its end; asked by, it has neither.
+        let group = group.trim();
+        let group = if group.starts_with("arn:") { group.trim_end_matches(":*") } else { group };
         Ok(CloudWatch {
             wire,
             endpoint,
             region: region.into(),
-            group: group.trim().into(),
+            group: group.into(),
             key,
             keys,
             now,
             budget,
             asked: 0,
+            gap: Duration::from_millis(200),
+            last: None,
         })
+    }
+
+    /// With another length of time between two calls than a fifth of a second, which keeps
+    /// to five calls a second: the fewest CloudWatch allows an account in any Region. An
+    /// asking that has many pages to go through would otherwise send them as fast as they
+    /// are answered.
+    pub fn paced(mut self, gap: Duration) -> CloudWatch<W> {
+        self.gap = gap;
+        self
     }
 
     /// Asked at another address than Amazon's, as a stand-in on this machine has.
@@ -127,26 +151,35 @@ impl<W: Wire> CloudWatch<W> {
             ("X-Amz-Target".to_string(), format!("Logs_20140328.{action}")),
         ];
         let mut call = Call::post(self.endpoint.clone(), body.to_string()).with(&headers);
+        if let Some(since) = self.last.map(|last| last.elapsed()).filter(|since| *since < self.gap) {
+            std::thread::sleep(self.gap - since);
+        }
+        self.last = Some(Instant::now());
         sign(&mut call, &self.keys, &self.region, "logs", (self.now)())?;
         self.asked += 1;
         let answer = self.wire.send(vec![call]).pop().unwrap_or_else(|| Err("cloudwatch was not asked".into()));
         read(answer.map_err(|error| format!("cloudwatch: {error}"))?)
     }
 
-    /// The key of the thing an event is of: by what the shipper wrote into the event, or by
-    /// the name of the stream it is in.
+    /// The key of the thing an event is of: by the name of the stream it is in, which the
+    /// shipper gave it; and only where that names nothing, by what is written in the event.
+    /// What is in the event may be what the pod itself printed: a pod must not be able to
+    /// say of its own lines that they are another pod's.
     fn of(&self, message: &str, stream: &str) -> Option<String> {
-        let event: Value = if message.trim_start().starts_with('{') {
-            serde_json::from_str(message).unwrap_or(Value::Null)
-        } else {
-            Value::Null
-        };
-        let written = |name: &str| event["kubernetes"][name].as_str().map(String::from);
         let named = of_stream(stream);
+        let event: OnceCell<Value> = OnceCell::new();
+        let written = |name: &str| {
+            let read = || match message.trim_start().starts_with('{') {
+                true => serde_json::from_str(message).unwrap_or(Value::Null),
+                false => Value::Null,
+            };
+            event.get_or_init(read)["kubernetes"][name].as_str().map(String::from)
+        };
+        let told = |place: usize, name: &str| named.map(|parts| parts[place].to_string()).or_else(|| written(name));
         self.key.fill(&|name| match name {
-            "pod" => written("pod_name").or_else(|| named.map(|[pod, ..]| pod.to_string())),
-            "namespace" => written("namespace_name").or_else(|| named.map(|[_, namespace, _]| namespace.to_string())),
-            "container" => written("container_name").or_else(|| named.map(|[.., container]| container.to_string())),
+            "pod" => told(0, "pod_name"),
+            "namespace" => told(1, "namespace_name"),
+            "container" => told(2, "container_name"),
             "stream" => Some(stream.to_string()),
             other => written(other),
         })
@@ -180,20 +213,22 @@ impl<W: Wire> Lake for CloudWatch<W> {
     fn heads(&mut self, slice: Slice, most: usize, newest: bool) -> Result<Heads, String> {
         // Its moments are milliseconds, and both ends of a stretch are part of it.
         let (from, to) = (slice.from.div_euclid(MILLI), (slice.to - 1).div_euclid(MILLI));
-        let newest = newest && from >= NEWEST_FROM;
-        let mut heads: Vec<Head> = Vec::new();
+        // It gives the newest first only of a stretch that begins in 2024 or later. Of an
+        // older one the newest are found by going through all of it from its beginning.
+        let backward = newest && from >= NEWEST_FROM;
+        let through = newest && !backward;
+        // What CloudWatch gave, of a thing or not, in the order it came.
+        let mut given: Vec<(i64, String, String)> = Vec::new();
         let mut token: Option<String> = None;
-        let mut more = false;
-        // What CloudWatch gave, of a thing or not: how many events, and between which moments.
-        let (mut given, mut between): (usize, Option<(Nanos, Nanos)>) = (0, None);
-        for page in 0..Self::PAGES {
-            let limit = most.saturating_sub(given).clamp(1, 10_000);
+        let mut ended = false;
+        for page in 0..Self::THROUGH {
+            let limit = if through { 10_000 } else { most.saturating_sub(given.len()).clamp(1, 10_000) };
             let mut body = self.grouped(json!({
                 "startTime": from,
                 "endTime": to,
                 "filterPattern": pattern(),
                 "limit": limit,
-                "startFromHead": !newest
+                "startFromHead": !backward
             }));
             if let Some(token) = token.take() {
                 body["nextToken"] = json!(token);
@@ -202,28 +237,51 @@ impl<W: Wire> Lake for CloudWatch<W> {
             for event in said["events"].as_array().into_iter().flatten() {
                 let (at, message, stream) =
                     (event["timestamp"].as_i64(), event["message"].as_str(), event["logStreamName"].as_str());
-                let (Some(at), Some(message), Some(stream)) = (at, message, stream) else {
-                    continue;
-                };
-                given += 1;
-                let moment = at * MILLI;
-                between =
-                    Some(between.map_or((moment, moment), |(oldest, newest)| (oldest.min(moment), newest.max(moment))));
-                if let Some(key) = self.of(message, stream) {
-                    heads.push(Head { stream: stream.to_string(), key, at: at * MILLI, text: message.to_string() });
+                if let (Some(at), Some(message), Some(stream)) = (at, message, stream) {
+                    given.push((at, stream.to_string(), message.to_string()));
                 }
             }
             // A page may be empty and not the last: only a page with no token after it is.
             token = said["nextToken"].as_str().map(String::from);
-            if token.is_none() {
-                break;
-            }
-            more = given >= most || page + 1 == Self::PAGES;
-            if more {
+            ended = token.is_none();
+            // An asking ends when all came, when as many came as were asked for, or after a
+            // few pages that brought something. With nothing in hand it goes on: an asking
+            // that ended so would say there was more and not be able to say from where.
+            let enough = given.len() >= most || (page + 1 >= Self::PAGES && !given.is_empty());
+            if ended || (!through && enough) {
                 break;
             }
         }
-        heads.sort_by_key(|head| head.at);
+        if !ended && through {
+            return Err("cloudwatch gives a stretch that begins before 2024 the oldest first, and this one holds \
+                        more than was gone through: a shorter stretch can be read"
+                .into());
+        }
+        if !ended && given.is_empty() {
+            let pages = Self::THROUGH;
+            return Err(format!(
+                "cloudwatch looked through {pages} pages of the stretch and had not done: a shorter stretch, or a log group of less, can be read"
+            ));
+        }
+        // Those of one moment in the order they were printed: what came the newest first is
+        // turned round, and then put in the order of the moments, which keeps it.
+        if backward {
+            given.reverse();
+        }
+        given.sort_by_key(|(at, ..)| *at);
+        let mut more = !ended;
+        if through && given.len() > most {
+            given.drain(..given.len() - most);
+            more = true;
+        }
+        let moment = |at: i64| at.saturating_mul(MILLI);
+        let between = given.first().zip(given.last()).map(|(oldest, newest)| (moment(oldest.0), moment(newest.0)));
+        let mut heads: Vec<Head> = Vec::new();
+        for (at, stream, text) in given {
+            if let Some(key) = self.of(&text, &stream) {
+                heads.push(Head { stream, key, at: moment(at), text });
+            }
+        }
         Ok(Heads { heads, more, between })
     }
 
@@ -231,23 +289,42 @@ impl<W: Wire> Lake for CloudWatch<W> {
         let mut answers = Vec::new();
         for head in of {
             let from = head.at.div_euclid(MILLI);
-            let body = self.grouped(json!({
-                "logStreamName": head.stream,
-                "startTime": from,
-                "endTime": (until + MILLI - 1).div_euclid(MILLI).max(from + 1),
-                "limit": most.clamp(1, 10_000),
-                "startFromHead": true
-            }));
-            answers.push(self.ask("GetLogEvents", body).map(|said| {
-                let events = said["events"].as_array().into_iter().flatten();
-                let entry = |event: &Value| {
-                    Some(Entry {
-                        at: event["timestamp"].as_i64()? * MILLI,
-                        text: event["message"].as_str()?.to_string(),
-                    })
+            let most = most.clamp(1, 10_000);
+            let mut entries: Vec<Entry> = Vec::new();
+            let mut token: Option<String> = None;
+            let mut failed = None;
+            // A page may come short of what was asked for and not be the last: the end is a
+            // page whose token to ask on by is the one that was sent, or none.
+            for _ in 0..Self::ON {
+                let mut body = self.grouped(json!({
+                    "logStreamName": head.stream,
+                    "startTime": from,
+                    "endTime": (until + MILLI - 1).div_euclid(MILLI).max(from + 1),
+                    "limit": most - entries.len(),
+                    "startFromHead": true
+                }));
+                if let Some(token) = &token {
+                    body["nextToken"] = json!(token);
+                }
+                let said = match self.ask("GetLogEvents", body) {
+                    Ok(said) => said,
+                    Err(error) => {
+                        failed = Some(error);
+                        break;
+                    }
                 };
-                events.filter_map(entry).collect()
-            }));
+                for event in said["events"].as_array().into_iter().flatten() {
+                    if let (Some(at), Some(text)) = (event["timestamp"].as_i64(), event["message"].as_str()) {
+                        entries.push(Entry { at: at.saturating_mul(MILLI), text: text.to_string() });
+                    }
+                }
+                let next = said["nextForwardToken"].as_str().map(String::from);
+                if entries.len() >= most || next.is_none() || next == token {
+                    break;
+                }
+                token = next;
+            }
+            answers.push(failed.map_or(Ok(entries), Err));
         }
         answers
     }

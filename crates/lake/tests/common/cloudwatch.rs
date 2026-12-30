@@ -21,6 +21,9 @@ pub struct FakeCloudWatch {
     /// calls one is refused as too many. Nought is never.
     pub empty_every: usize,
     pub throttle_every: usize,
+    /// So many pages of events come empty before any other, each with a token to ask on by:
+    /// a group so large that it takes that long to look through.
+    pub empty_first: usize,
     pub handed: u64,
     pub received: u64,
     pages: usize,
@@ -38,6 +41,7 @@ impl FakeCloudWatch {
             page: 10_000,
             empty_every: 0,
             throttle_every: 0,
+            empty_first: 0,
             handed: 0,
             received: 0,
             pages: 0,
@@ -94,9 +98,10 @@ impl FakeCloudWatch {
 
     fn group(&self, body: &Value) -> Option<&BTreeMap<String, Vec<(i64, String)>>> {
         let named = body["logGroupName"].as_str().map(String::from).or_else(|| {
-            // An ARN ends with the group's name, and a colon and a star after it.
-            let arn = body["logGroupIdentifier"].as_str()?;
-            Some(arn.rsplit_once(":log-group:").map_or(arn, |(_, name)| name).trim_end_matches(":*").to_string())
+            // An ARN ends with the group's name. Shown, it has a colon and a star after it;
+            // asked by, it may have no star: there is none among the signs it may hold.
+            let arn = body["logGroupIdentifier"].as_str().filter(|arn| !arn.contains('*'))?;
+            Some(arn.rsplit_once(":log-group:").map_or(arn, |(_, name)| name).to_string())
         });
         self.groups.get(&named?)
     }
@@ -132,14 +137,23 @@ impl FakeCloudWatch {
         let limit = body["limit"].as_u64().unwrap_or(10_000) as usize;
         let (answer, handed) = match target {
             "Logs_20140328.FilterLogEvents" => {
+                // A pattern in percent signs is a regular expression of a small kind. This
+                // CloudWatch takes less than the real one is said to: letters, digits and
+                // the stroke between choices. What gets past it gets past the real one.
                 let pattern = body["filterPattern"].as_str().unwrap_or("");
-                let Some(pattern) = pattern
-                    .strip_prefix('%')
-                    .and_then(|rest| rest.strip_suffix('%'))
-                    .and_then(|inner| Regex::new(inner).ok())
-                else {
+                let inner = pattern.strip_prefix('%').and_then(|rest| rest.strip_suffix('%'));
+                let small = |inner: &&str| inner.chars().all(|letter| letter.is_ascii_alphanumeric() || letter == '|');
+                let Some(pattern) = inner.filter(small).and_then(|inner| Regex::new(inner).ok()) else {
                     return refuse(400, "InvalidParameterException", "Invalid filter pattern");
                 };
+                // The newest first is given only of a stretch that begins in 2024 or later.
+                if body["startFromHead"] == false && from < 1_704_067_200_000 {
+                    return refuse(
+                        400,
+                        "InvalidParameterException",
+                        "startFromHead false needs a startTime in 2024 or later",
+                    );
+                }
                 // Both ends of the stretch are part of it.
                 let mut found: Vec<(i64, &String, &String)> = Vec::new();
                 for (stream, events) in group {
@@ -153,7 +167,8 @@ impl FakeCloudWatch {
                 }
                 let skip: usize = body["nextToken"].as_str().and_then(|token| token.parse().ok()).unwrap_or(0);
                 // A page that is empty and not the last: it has a token to ask on by.
-                if self.empty_every > 0 && pages.is_multiple_of(self.empty_every) && skip < found.len() {
+                let later = self.empty_every > 0 && pages.is_multiple_of(self.empty_every) && skip < found.len();
+                if pages <= self.empty_first || later {
                     return Answer {
                         status: 200,
                         body: json!({"events": [], "nextToken": skip.to_string(), "searchedLogStreams": []})
@@ -177,13 +192,19 @@ impl FakeCloudWatch {
                 let Some(events) = group.get(body["logStreamName"].as_str().unwrap_or("")) else {
                     return refuse(400, "ResourceNotFoundException", "The specified log stream does not exist.");
                 };
-                // The beginning of the stretch is part of it, the end is not.
-                let within = events.iter().filter(|(at, _)| *at >= from && *at < to).take(limit.min(self.page));
+                // The beginning of the stretch is part of it, the end is not. A page may be
+                // shorter than was asked for; the token says from where to ask on, and at
+                // the end of what there is the same token comes back.
+                let skip: usize =
+                    body["nextToken"].as_str().and_then(|token| token.strip_prefix("f/")?.parse().ok()).unwrap_or(0);
+                let within =
+                    events.iter().filter(|(at, _)| *at >= from && *at < to).skip(skip).take(limit.min(self.page));
                 let page: Vec<Value> = within
                     .map(|(at, message)| json!({"timestamp": at, "message": message, "ingestionTime": at + 900}))
                     .collect();
                 let handed = page.len();
-                let said = json!({"events": page, "nextForwardToken": "f/0", "nextBackwardToken": "b/0"});
+                let on = format!("f/{}", skip + handed);
+                let said = json!({"events": page, "nextForwardToken": on, "nextBackwardToken": format!("b/{skip}")});
                 (Answer { status: 200, body: said.to_string() }, handed)
             }
             _ => return refuse(400, "UnknownOperationException", "not something this CloudWatch does"),
