@@ -24,6 +24,9 @@ pub struct FakeCloudWatch {
     /// So many pages of events come empty before any other, each with a token to ask on by:
     /// a group so large that it takes that long to look through.
     pub empty_first: usize,
+    /// How many events of a group, of whatever they say, one call looks through at most. A
+    /// call that found nothing among them gives an empty page and a token. Nought is all.
+    pub looks: usize,
     pub handed: u64,
     pub received: u64,
     pages: usize,
@@ -42,6 +45,7 @@ impl FakeCloudWatch {
             empty_every: 0,
             throttle_every: 0,
             empty_first: 0,
+            looks: 0,
             handed: 0,
             received: 0,
             pages: 0,
@@ -97,7 +101,9 @@ impl FakeCloudWatch {
     }
 
     fn group(&self, body: &Value) -> Option<&BTreeMap<String, Vec<(i64, String)>>> {
-        let named = body["logGroupName"].as_str().map(String::from).or_else(|| {
+        // A name holds letters, digits and . - _ / # and nothing else.
+        let sound = |name: &&str| name.chars().all(|letter| letter.is_ascii_alphanumeric() || "._-/#".contains(letter));
+        let named = body["logGroupName"].as_str().filter(sound).map(String::from).or_else(|| {
             // An ARN ends with the group's name. Shown, it has a colon and a star after it;
             // asked by, it may have no star: there is none among the signs it may hold.
             let arn = body["logGroupIdentifier"].as_str().filter(|arn| !arn.contains('*'))?;
@@ -157,37 +163,52 @@ impl FakeCloudWatch {
                         "startFromHead false needs a startTime in 2024 or later",
                     );
                 }
-                // Both ends of the stretch are part of it.
-                let mut found: Vec<(i64, &String, &String)> = Vec::new();
+                // Both ends of the stretch are part of it. A call looks through the events
+                // of the stretch in the order asked for, whatever they say, from where its
+                // token says, and hands over those among them that match.
+                let head = body["startFromHead"] != false;
+                let mut all: Vec<(i64, &String, &String)> = Vec::new();
                 for (stream, events) in group {
-                    let within =
-                        events.iter().filter(|(at, message)| *at >= from && *at <= to && pattern.is_match(message));
-                    found.extend(within.map(|(at, message)| (*at, stream, message)));
+                    let within = events.iter().filter(|(at, _)| *at >= from && *at <= to);
+                    all.extend(within.map(|(at, message)| (*at, stream, message)));
                 }
-                found.sort_by_key(|(at, ..)| *at);
-                if body["startFromHead"] == false {
-                    found.reverse();
+                all.sort_by_key(|(at, ..)| *at);
+                if !head {
+                    all.reverse();
                 }
-                let skip: usize = body["nextToken"].as_str().and_then(|token| token.parse().ok()).unwrap_or(0);
+                // A token is good for the stretch and the direction it came of, and for no
+                // other.
+                let stretch = format!("{from}/{to}/{}/", if head { "head" } else { "tail" });
+                let position: usize = match body["nextToken"].as_str() {
+                    None => 0,
+                    Some(token) => match token.strip_prefix(&stretch).and_then(|at| at.parse().ok()) {
+                        Some(position) => position,
+                        None => return refuse(400, "InvalidParameterException", "The specified nextToken is invalid."),
+                    },
+                };
                 // A page that is empty and not the last: it has a token to ask on by.
-                let later = self.empty_every > 0 && pages.is_multiple_of(self.empty_every) && skip < found.len();
+                let later = self.empty_every > 0 && pages.is_multiple_of(self.empty_every) && position < all.len();
                 if pages <= self.empty_first || later {
                     return Answer {
                         status: 200,
-                        body: json!({"events": [], "nextToken": skip.to_string(), "searchedLogStreams": []})
-                            .to_string(),
+                        body:
+                            json!({"events": [], "nextToken": format!("{stretch}{position}"), "searchedLogStreams": []})
+                                .to_string(),
                     };
                 }
-                let page: Vec<Value> = found
-                    .iter()
-                    .skip(skip)
-                    .take(limit.min(self.page))
-                    .map(|(at, stream, message)| json!({"logStreamName": stream, "timestamp": at, "message": message, "ingestionTime": at + 900, "eventId": format!("{at}{}", message.len())}))
-                    .collect();
+                let (mut page, mut at): (Vec<Value>, usize) = (Vec::new(), position);
+                let looks = if self.looks == 0 { usize::MAX } else { self.looks };
+                while at < all.len() && at - position < looks && page.len() < limit.min(self.page) {
+                    let (moment, stream, message) = all[at];
+                    if pattern.is_match(message) {
+                        page.push(json!({"logStreamName": stream, "timestamp": moment, "message": message, "ingestionTime": moment + 900, "eventId": format!("{moment}{}", message.len())}));
+                    }
+                    at += 1;
+                }
                 let handed = page.len();
                 let mut said = json!({"events": page, "searchedLogStreams": []});
-                if skip + handed < found.len() {
-                    said["nextToken"] = json!((skip + handed).to_string());
+                if at < all.len() {
+                    said["nextToken"] = json!(format!("{stretch}{at}"));
                 }
                 (Answer { status: 200, body: said.to_string() }, handed)
             }

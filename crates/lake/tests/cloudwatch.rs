@@ -26,7 +26,9 @@ fn name(pod: usize) -> String {
 /// The log stream of a pod's container, named as the shipper names it after the file.
 fn stream(pod: usize) -> String {
     let (namespace, name, container) = PODS[pod];
-    format!("node-1-application.var.log.containers.{name}_{namespace}_{container}-4f2a91c07b3e.log")
+    // The container's id, as the runtime gives it: sixty-four letters of a number.
+    let id = "4f2a91c07b3e".repeat(6);
+    format!("node-1-application.var.log.containers.{name}_{namespace}_{container}-{}.log", &id[..64])
 }
 
 /// A line as the shipper sends it: wrapped, with what it knows of the pod.
@@ -53,6 +55,9 @@ fn asked_through_cloudwatch_a_lake_gives_the_faults_that_reading_all_of_it_gives
         (store.page, store.empty_every) = (40, if seed % 2 == 0 { 3 } else { 0 });
         let mut whole = Vec::new();
         let mut end = START / MILLI;
+        // How many events the store holds that its pattern finds: what the count has to be.
+        let pattern = regex::Regex::new(cloudwatch_pattern().trim_matches('%')).unwrap();
+        let mut matching = 0u32;
         for pod in 0..PODS.len() {
             let lines = log(&mut dice, 6000, &[JAVA, OTHER, PYTHON, RAISED, GO, NODE], 500);
             // Moments are milliseconds: several lines share one.
@@ -61,10 +66,9 @@ fn asked_through_cloudwatch_a_lake_gives_the_faults_that_reading_all_of_it_gives
                 at += dice.roll(3) as i64;
                 // Every other store holds the lines as they were printed, not wrapped: what
                 // they are of is told by the name of the stream alone.
-                match seed % 2 {
-                    0 => store.put(GROUP, &stream(pod), at, line),
-                    _ => store.put(GROUP, &stream(pod), at, &event(pod, line)),
-                }
+                let stored = if seed % 2 == 0 { line.clone() } else { event(pod, line) };
+                matching += pattern.is_match(&stored) as u32;
+                store.put(GROUP, &stream(pod), at, &stored);
             }
             end = end.max(at);
             whole.push(told(faults(&lines.join("\n"))));
@@ -86,11 +90,12 @@ fn asked_through_cloudwatch_a_lake_gives_the_faults_that_reading_all_of_it_gives
             assert!(!all.is_empty());
             assert_eq!(&told(narrow.faults(&name(pod))), all, "{}, seed {seed}", name(pod));
         }
-        // CloudWatch does not count: what came is counted, and is all there is once all came.
+        // CloudWatch does not count: what came is counted, and once all came it is every
+        // event of the group that the pattern finds.
         let tally = tally.unwrap();
         let counted: u32 =
             tally.of.iter().filter(|(key, _)| !key.contains("fault-")).flat_map(|(_, counts)| counts).sum();
-        assert!(tally.whole && u64::from(counted) == narrow.seen().heads, "{} counted, {:?}", counted, narrow.seen());
+        assert_eq!((counted, tally.whole), (matching, true), "seed {seed}: {:?}", narrow.seen());
         let handed = narrow.lake_mut().wire().handed;
         assert!(handed * 8 < held as u64, "{handed} of {held} events came over, seed {seed}");
     }
@@ -271,43 +276,147 @@ fn a_pod_cannot_say_of_its_own_lines_that_they_are_another_pods() {
 }
 
 #[test]
-fn an_asking_goes_on_through_pages_that_bring_nothing_and_says_so_when_it_gives_up() {
-    let slice = Slice { from: START, to: START + 60 * SECOND };
+fn a_large_group_with_few_faults_is_read_back_a_length_of_time_after_another() {
+    // An hour of three pods: thirty thousand lines that say nothing, and six faults far
+    // apart. One call looks through three hundred events and no further, so most pages come
+    // empty, and CloudWatch does not say how far a page that came empty has looked.
     let mut store = FakeCloudWatch::new("eu-north-1");
-    for (place, line) in JAVA.lines().chain(["INFO carried on"]).enumerate() {
-        store.put(GROUP, &stream(0), START / MILLI + 1000 + place as i64, line);
+    let mut printed: Vec<Vec<(i64, String)>> = vec![Vec::new(); PODS.len()];
+    for line in 0..30_000i64 {
+        let pod = (line % 3) as usize;
+        printed[pod].push((START / MILLI + line * 120, format!("INFO handled request {line}")));
     }
-    // A group so large that seven pages come empty before the first event.
-    store.empty_first = 7;
-    let mut reader = reader(store);
-    let heads = reader.heads(slice, 100, true).unwrap();
-    assert_eq!((heads.heads.len(), heads.more), (2, false), "it went on past the pages an asking usually has");
-    assert_eq!(reader.wire().calls.len(), 8);
-    // One that is not through after fifty pages: nothing is in hand, and where the looking
-    // got to is not told. To say there is more would leave the reading nowhere to go on from.
-    let mut store = std::mem::replace(reader.wire(), FakeCloudWatch::new("eu-north-1"));
-    (store.empty_first, store.calls) = (1000, Vec::new());
-    let keys = store.keys.clone();
-    let mut reader =
-        CloudWatch::new(store, "eu-north-1", GROUP, key(), keys).unwrap().clocked(|| NOW).paced(Duration::ZERO);
-    let refused = reader.heads(slice, 100, true).unwrap_err();
-    assert!(refused.starts_with("cloudwatch looked through 50 pages of the stretch and had not done"), "{refused}");
-    assert_eq!(reader.wire().calls.len(), 50);
-    let mut narrow = Narrow::new(reader, Window::Between(START, START + 60 * SECOND)).lagging(0);
-    assert!(narrow.round(START + 120 * SECOND).is_err(), "the round fails, and nothing is taken for read");
-    // The calls are spaced when they are not told otherwise: five a second at most.
-    let mut store = FakeCloudWatch::new("eu-north-1");
-    store.put(GROUP, &stream(0), START / MILLI + 1000, "java.lang.IllegalStateException: boom");
-    store.empty_first = 3;
-    let keys = store.keys.clone();
-    let mut paced = CloudWatch::new(store, "eu-north-1", GROUP, key(), keys)
-        .unwrap()
-        .clocked(|| NOW)
-        .paced(Duration::from_millis(20));
+    for (fault, trace) in [JAVA, NODE, PYTHON, RAISED, OTHER, JAVA].iter().enumerate() {
+        let (pod, from) = (fault % 3, START / MILLI + 200_000 + fault as i64 * 590_000);
+        for (place, line) in trace.lines().chain(["INFO carried on"]).enumerate() {
+            printed[pod].push((from + 7 + place as i64, line.to_string()));
+        }
+    }
+    let pattern = regex::Regex::new(cloudwatch_pattern().trim_matches('%')).unwrap();
+    let mut matching = 0;
+    for (pod, lines) in printed.iter_mut().enumerate() {
+        lines.sort_by_key(|(at, _)| *at);
+        for (at, line) in lines.iter() {
+            store.put(GROUP, &stream(pod), *at, line);
+            matching += pattern.is_match(line) as u32;
+        }
+    }
+    store.looks = 300;
+    let window = Window::Between(START, START + 3600 * SECOND);
+    let mut narrow = Narrow::new(reader(store), window).lagging(0);
+    let (mut tally, mut refused, mut rounds) = (None, Vec::new(), 0);
+    while rounds < 400 && (rounds == 0 || !narrow.settled()) {
+        rounds += 1;
+        match narrow.round(START + 3700 * SECOND) {
+            Ok(round) => {
+                refused.extend(round.failed);
+                tally = round.tally.or(tally);
+            }
+            Err(error) => refused.push(error),
+        }
+    }
+    assert!(narrow.settled(), "it comes to the end of the hour: {rounds} rounds, {refused:?}");
+    for (pod, lines) in printed.iter().enumerate() {
+        let lines: Vec<&str> = lines.iter().map(|(_, line)| line.as_str()).collect();
+        assert_eq!(told(narrow.faults(&name(pod))), told(faults(&lines.join("\n"))), "{}", name(pod));
+    }
+    // Each length of time was looked through whole or tried again shorter: nothing was
+    // given up, and what was counted is every line of the group that the pattern finds.
+    let tally = tally.unwrap();
+    let counted: u32 = tally.of.iter().filter(|(key, _)| !key.contains("fault-")).flat_map(|(_, counts)| counts).sum();
+    assert_eq!((counted, tally.whole), (matching, true), "{}", tally.note);
+    assert!(!tally.note.contains("not read"), "{}", tally.note);
+    // The first asking found the hour too long to look through in a few pages, said so
+    // once, and went on with a shorter length; after that nothing failed.
+    assert!(refused.len() <= 1, "{refused:?}");
+    assert!(refused.iter().all(|why| why.contains("a shorter length is tried next")), "{refused:?}");
+    // And no token was used for another stretch than the one it came of: this CloudWatch
+    // refuses that.
+    let calls = narrow.lake_mut().wire().calls.len();
+    assert!(calls < 400, "{calls} calls for an hour that a hundred pages look through");
+}
+
+#[test]
+fn a_millisecond_that_all_the_pages_of_an_asking_do_not_look_through_is_given_up_and_said() {
+    // A dump of lines within one millisecond, a second after a fault; a call looks through
+    // ten events. Two hundred lines are twenty pages: more than a length of time is given
+    // before a shorter one is tried, but a millisecond cannot be made shorter, and is given
+    // all the pages of an asking. A thousand lines are more than those.
+    for (dumped, given_up) in [(200, false), (1000, true)] {
+        let mut store = FakeCloudWatch::new("eu-north-1");
+        for (place, line) in JAVA.lines().chain(["INFO carried on"]).enumerate() {
+            store.put(GROUP, &stream(0), START / MILLI + 1000 + place as i64, line);
+        }
+        for line in 0..dumped {
+            store.put(GROUP, &stream(1), START / MILLI + 2000, &format!("DEBUG row {line}"));
+        }
+        store.looks = 10;
+        let mut narrow = Narrow::new(reader(store), Window::Between(START, START + 60 * SECOND)).lagging(0);
+        let (mut tally, mut rounds) = (None, 0);
+        while rounds < 60 && (rounds == 0 || !narrow.settled()) {
+            rounds += 1;
+            if let Ok(round) = narrow.round(START + 120 * SECOND) {
+                tally = round.tally.or(tally);
+            }
+        }
+        assert!(narrow.settled(), "the reading goes on past the millisecond");
+        assert_eq!(told(narrow.faults(&name(0))).len(), 1, "to the fault before it");
+        let note = tally.unwrap().note;
+        assert_eq!(note.ends_with(", some not read"), given_up, "{dumped} lines in the millisecond: {note}");
+    }
+}
+
+#[test]
+fn calls_to_one_account_are_spaced_whichever_reader_makes_them_and_a_group_is_named_soundly() {
+    let slice = Slice { from: START, to: START + 60 * SECOND };
+    let paced = |group: &str| {
+        let mut store = FakeCloudWatch::new("eu-north-1");
+        store.put(group, &stream(0), START / MILLI + 1000, "java.lang.IllegalStateException: boom");
+        let keys = Keys { id: "AKIDPACED".into(), ..store.keys.clone() };
+        store.keys = keys.clone();
+        CloudWatch::new(store, "eu-north-1", group, key(), keys)
+            .unwrap()
+            .clocked(|| NOW)
+            .paced(Duration::from_millis(25))
+    };
+    // Two stores of one account and Region: what CloudWatch allows, it allows the account.
+    let (mut one, mut other) = (paced("/a"), paced("/b"));
     let began = std::time::Instant::now();
-    assert_eq!(paced.heads(slice, 100, true).unwrap().heads.len(), 1);
-    assert_eq!(paced.wire().calls.len(), 4);
-    assert!(began.elapsed() >= Duration::from_millis(60), "three waits between four calls");
+    for _ in 0..2 {
+        assert_eq!(one.heads(slice, 100, true).unwrap().heads.len(), 1);
+        assert_eq!(other.heads(slice, 100, true).unwrap().heads.len(), 1);
+    }
+    assert!(began.elapsed() >= Duration::from_millis(75), "three waits between four calls, of two readers");
+    // A name that no log group can have is refused before anything is asked.
+    let keys = one.wire().keys.clone();
+    let named =
+        |group: &str| CloudWatch::new(FakeCloudWatch::new("eu-north-1"), "eu-north-1", group, key(), keys.clone());
+    let refused = named("/aws/containerinsights/admin@demo.eu-north-1.eksctl.io/application").err().unwrap();
+    assert!(refused.contains("is not what a log group can be called") && refused.contains("--select"), "{refused}");
+    assert!(named("").is_err() && named("a group").is_err());
+    assert!(named("arn:aws:logs:eu-north-1:123456789012:log-group:/aws/eks/demo:*").is_ok());
+    assert!(named("/aws/containerinsights/demo-1_blue/application").is_ok());
+}
+
+#[test]
+fn a_stream_says_whose_it_is_only_where_its_name_is_the_shippers() {
+    let mut store = FakeCloudWatch::new("eu-north-1");
+    let id = "0123456789abcdef".repeat(4);
+    let line = "java.lang.IllegalStateException: boom";
+    // A pod's name may hold dots, and the word the shipper's path holds too.
+    let dotted = format!("node-1-application.var.log.containers.web.containers.blue-0_shop_app-{id}.log");
+    store.put(GROUP, &dotted, START / MILLI + 1000, line);
+    // A stream named after another path of the node, or with something else for an id,
+    // tells nothing: what the shipper wrote into the event is asked.
+    let other = "node-1-application.var.log.pods.shop_cart-1_7f1c.app.0.log";
+    store.put(GROUP, other, START / MILLI + 2000, &event(1, line));
+    let short = "node-1-application.var.log.containers.cart-1_shop_app-4f2a91c07b3e.log";
+    store.put(GROUP, short, START / MILLI + 3000, &event(2, line));
+    store.put(GROUP, short, START / MILLI + 4000, line);
+    let mut reader = reader(store);
+    let heads = reader.heads(Slice { from: START, to: START + 60 * SECOND }, 100, true).unwrap();
+    let keys: Vec<&str> = heads.heads.iter().map(|head| head.key.as_str()).collect();
+    assert_eq!(keys, ["k8s/demo/pod/shop/web.containers.blue-0", name(1).as_str(), name(2).as_str()]);
 }
 
 #[test]
@@ -326,22 +435,21 @@ fn a_stretch_from_before_2024_is_gone_through_from_its_beginning_and_its_newest_
     let slice = Slice { from: old, to: old + 3600 * SECOND };
     let mut reader = reader(store);
     let oldest = reader.heads(slice, 1000, false).unwrap();
+    assert!(!oldest.more && oldest.heads.len() > 60, "{}", oldest.heads.len());
     let newest = reader.heads(slice, 30, true).unwrap();
     assert!(newest.more, "there are more than the thirty that were asked for");
     assert_eq!(newest.heads, oldest.heads[oldest.heads.len() - 30..], "the newest thirty, in the order printed");
-    assert_eq!(newest.between, Some((newest.heads[0].at, newest.heads[29].at)));
+    assert!(newest.between.unwrap().0 <= newest.heads[0].at, "what is left lies at or before the oldest of them");
     let asked = reader.wire().asked();
     assert!(asked.iter().all(|(_, body)| body["startFromHead"] == true), "never asked for the newest first");
-    // The engine reads such a stretch whole, and finds what reading all of it finds.
+    // The engine reads such a stretch whole, and finds what reading all of it finds, also
+    // where a page holds four events.
+    reader.wire().page = 4;
     let mut narrow = Narrow::new(reader, Window::Between(slice.from, slice.to)).lagging(0);
     settle(&mut narrow, slice.to + 60 * SECOND);
     assert_eq!(told(narrow.faults(&name(0))), told(faults(&lines.join("\n"))));
-    // A stretch that holds more than is gone through is not read in part: it is refused.
-    let mut store = std::mem::replace(narrow.lake_mut().wire(), FakeCloudWatch::new("eu-north-1"));
-    store.page = 1;
-    let mut reader = self::reader(store);
-    let refused = reader.heads(slice, 30, true).unwrap_err();
-    assert!(refused.starts_with("cloudwatch gives a stretch that begins before 2024 the oldest first"), "{refused}");
+    let asked = narrow.lake_mut().wire().asked();
+    assert!(asked.iter().all(|(_, body)| body["startFromHead"] == true));
 }
 
 #[test]
@@ -383,4 +491,41 @@ fn what_a_stream_printed_is_read_page_by_page_and_events_of_one_millisecond_stay
     let mut narrow = Narrow::new(reader, Window::Between(START, START + 60 * SECOND)).lagging(0);
     settle(&mut narrow, START + 120 * SECOND);
     assert_eq!(told(narrow.faults(&name(0))), told(faults(&lines.join("\n"))), "neither is taken for the other");
+}
+
+#[test]
+fn a_fault_longer_than_a_few_short_pages_is_read_whole_or_not_taken_for_read() {
+    // Fourteen calls under one head, and pages of three events.
+    let mut store = FakeCloudWatch::new("eu-north-1");
+    let mut lines: Vec<String> = vec!["java.lang.IllegalStateException: no connection to the store".into()];
+    lines.extend((1..=14).map(|call| format!("\tat com.shop.cart.Deep.call{call}(Deep.java:{call})")));
+    lines.push("Caused by: java.net.SocketTimeoutException: Read timed out".into());
+    lines.push("\tat java.net.Socket.read(Socket.java:1)".into());
+    lines.push("INFO carried on".into());
+    lines.extend((0..12).map(|request| format!("INFO handled request {request}")));
+    for (place, line) in lines.iter().enumerate() {
+        store.put(GROUP, &stream(0), START / MILLI + 1000 + place as i64, line);
+    }
+    store.page = 3;
+    let all = told(faults(&lines.join("\n")));
+    assert_eq!((all[0].2, all[0].3.is_some()), (14, true), "fourteen calls and a cause: {all:?}");
+    let mut narrow = Narrow::new(reader(store), Window::Between(START, START + 60 * SECOND)).lagging(0);
+    settle(&mut narrow, START + 120 * SECOND);
+    assert_eq!(told(narrow.faults(&name(0))), all, "through ten pages of three");
+    // Pages of one event: twenty of them do not come to the end of what is asked for. What
+    // came is no answer; the store is said to have failed, and the head waits.
+    let mut store = std::mem::replace(narrow.lake_mut().wire(), FakeCloudWatch::new("eu-north-1"));
+    store.page = 1;
+    let mut narrow = Narrow::new(reader(store), Window::Between(START, START + 60 * SECOND)).lagging(0);
+    let mut failed = None;
+    for _ in 0..40 {
+        let round = narrow.round(START + 120 * SECOND);
+        failed = round.map_or(failed.clone(), |round| round.failed.or(failed.clone()));
+    }
+    let why = failed.unwrap();
+    assert!(why.contains("in 20 pages and had not come to its end"), "{why}");
+    assert!(narrow.faults(&name(0)).is_empty() && !narrow.settled(), "half a fault is not shown");
+    narrow.lake_mut().wire().page = 10_000;
+    settle(&mut narrow, START + 120 * SECOND);
+    assert_eq!(told(narrow.faults(&name(0))), all, "asked again when the store gives more, it is read whole");
 }
