@@ -77,10 +77,12 @@ pub fn proof(kept: &str) -> String {
 /// The names of headers that carry what must not be read by others on the way.
 const SECRET: [&str; 3] = ["authorization", "x-amz-security-token", "cookie"];
 
-/// Whether an address is of this machine itself.
+/// Whether an address is of this machine itself: by its number, or by the one name every
+/// machine has for itself. A longer name that ends so is looked up like any other, and may
+/// be answered by anybody.
 fn local(host: &str) -> bool {
     let host = host.trim_start_matches('[').trim_end_matches(']');
-    host == "localhost" || host.ends_with(".localhost") || host == "127.0.0.1" || host == "::1"
+    host == "localhost" || host == "127.0.0.1" || host == "::1"
 }
 
 /// Why a call must not be sent, if it must not: its address is no address of a store, or it

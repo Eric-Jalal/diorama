@@ -82,6 +82,12 @@ fn keys_are_read_from_the_variables_or_from_a_profile_and_are_not_printed() {
     assert_eq!(Keys::of_profile(file, "default").unwrap().id, "AKIDDEFAULT");
     assert!(Keys::of_profile(file, "sso").unwrap_err().contains("has no keys"));
     assert!(Keys::of_profile(file, "nobody").is_err());
+    // A profile begins where a line begins with a bracket, whatever follows the name: the
+    // keys under a name with a note after it are not the keys of the profile before.
+    let noted = "[default]\naws_access_key_id = AKIDDEFAULT\naws_secret_access_key = one\n\
+                 [production] ; not for reading logs\naws_access_key_id = AKIDPRODUCTION\naws_secret_access_key = three\n";
+    assert_eq!(Keys::of_profile(noted, "default").unwrap().id, "AKIDDEFAULT");
+    assert_eq!(Keys::of_profile(noted, "production").unwrap().id, "AKIDPRODUCTION");
     let shown = format!("{keys:?}");
     assert!(!shown.contains("two") && !shown.contains("lent") && !shown.contains("AKIDREADER"), "{shown}");
 }
@@ -105,6 +111,8 @@ fn a_secret_is_not_sent_in_the_clear_to_another_machine() {
     // A machine that only calls itself this one is another machine.
     assert!(refused(&Call::get("http://localhost.example.com/ready".into()).with(&proof)).is_some());
     assert!(refused(&Call::get("http://127.0.0.1.example.com/ready".into()).with(&proof)).is_some());
+    // And a longer name that ends as this machine's own is looked up like any other.
+    assert!(refused(&Call::get("http://loki.localhost:3100/ready".into()).with(&proof)).is_some());
     assert!(refused(&Call::get("loki.example.com".into())).is_some());
 }
 

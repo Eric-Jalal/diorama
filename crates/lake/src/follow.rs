@@ -41,8 +41,11 @@ impl<L: Lake + Send + 'static> Follow<L> {
         Follow { name, narrow, now }
     }
 
+    /// Under another name than the store's kind: the second of two stores of a kind. Its
+    /// faults are named after it too, or the two would write over each other's.
     pub fn named(mut self, name: &str) -> Follow<L> {
         self.name = name.into();
+        self.narrow = self.narrow.named(&format!("fault-{}-", name.replace(' ', "-")));
         self
     }
 

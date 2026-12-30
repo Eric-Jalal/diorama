@@ -37,8 +37,10 @@ impl Keys {
         let mut inside = false;
         let (mut id, mut secret, mut token) = (None, None, None);
         for line in file.lines().map(str::trim) {
-            if let Some(name) = line.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
-                inside = name.trim() == profile;
+            // A line that begins with a bracket begins a profile, whatever follows the name:
+            // a note after it must not leave the keys under it to the profile before.
+            if let Some(rest) = line.strip_prefix('[') {
+                inside = rest.split_once(']').is_some_and(|(name, _)| name.trim() == profile);
             } else if let (true, Some((name, value))) = (inside, line.split_once('=')) {
                 let value = Some(value.trim().to_string()).filter(|value| !value.is_empty());
                 match name.trim() {

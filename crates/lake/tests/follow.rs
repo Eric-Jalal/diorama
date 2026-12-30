@@ -58,6 +58,21 @@ fn a_lake_is_a_source_that_tells_faults_and_counts_and_shows_another_stretch_whe
     assert_eq!(states, [SourceState::Live]);
     assert_eq!(world.kind(FAULT).name, FAULT, "a world no cluster described is told what a fault is");
     assert!(world.get("pod/cart/fault-memory-0").is_some(), "the fault is named after the lake");
+    // A second lake of the kind is named apart, and so are its faults: both hold this pod's
+    // logs, and neither writes over what the other told.
+    let mut second = Memory::new();
+    for (line, text) in GO.lines().chain(["done"]).enumerate() {
+        second.print("cart", "pod/cart", now - 300 * SECOND + line as Nanos * MILLI, text);
+    }
+    let second: Box<dyn Source> =
+        Box::new(Follow::new(second, Window::Last(hour)).named("memory 2").clocked(move || now));
+    assert_eq!(second.name(), "memory 2");
+    let (more, heard_second) = channel();
+    let (port_second, _ask_second) = diorama_model::port(more);
+    std::thread::spawn(move || second.run(port_second));
+    let both = |world: &World, _: &Option<Tally>| world.get("pod/cart/fault-memory-2-0").is_some();
+    assert!(hear(&heard_second, &mut world, &mut None, &mut Vec::new(), &both));
+    assert!(world.get("pod/cart/fault-memory-0").is_some(), "the first lake's fault stands beside it");
     let told = tally.clone().unwrap();
     // An hour that ends ten seconds ago touches sixty-one minutes: the pod's line and the
     // fault once, in the same one.
