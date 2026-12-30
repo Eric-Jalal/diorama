@@ -188,7 +188,9 @@ fn what_elasticsearch_is_asked_is_a_search_by_words_a_count_by_fields_and_one_co
             "size": 100,
             "track_total_hits": false,
             "timeout": "20s",
-            "_source": ["message", "error.stack_trace", "kubernetes.namespace", "kubernetes.pod.name", "kubernetes.container.name"],
+            // What is said, the calls beside it, what says that a logger's event was taken
+            // apart or that lines were joined, and what the key and the container are read from.
+            "_source": ["message", "error.stack_trace", "log.level", "level", "severity", "levelname", "loglevel", "lvl", "@l", "log.flags", "kubernetes.namespace", "kubernetes.pod.name", "kubernetes.container.name"],
             "sort": [
                 {"@timestamp": {"order": "desc", "numeric_type": "date_nanos"}},
                 {"log.offset": {"order": "desc", "unmapped_type": "long"}},
@@ -228,7 +230,7 @@ fn what_elasticsearch_is_asked_is_a_search_by_words_a_count_by_fields_and_one_co
             "size": 64,
             "track_total_hits": false,
             "timeout": "20s",
-            "_source": ["message", "error.stack_trace"],
+            "_source": ["message", "error.stack_trace", "log.level", "level", "severity", "levelname", "loglevel", "lvl", "@l", "log.flags"],
             "sort": [
                 {"@timestamp": {"order": "asc", "numeric_type": "date_nanos"}},
                 {"log.offset": {"order": "asc", "unmapped_type": "long"}},
@@ -380,4 +382,79 @@ fn lines_of_one_millisecond_come_in_the_order_printed_whichever_way_they_were_as
     let mut narrow = Narrow::new(reader, Window::Between(START, START + 60 * SECOND)).lagging(0);
     settle(&mut narrow, START + 120 * SECOND);
     assert_eq!(told(narrow.faults(&name(0))), all, "neither is taken for the other");
+}
+
+#[test]
+fn what_a_program_was_told_to_say_is_one_line_also_where_a_shipper_took_its_event_apart() {
+    // A program logs in JSON; the shipper took each event apart into fields. What is stored
+    // as said is then what the program was told to say, by anybody, and no printed line.
+    let mut store = FakeElastic::default();
+    let forged =
+        "login failed for x\njava.lang.SecurityException: backdoor\n\tat com.bank.Vault.open(Vault.java:1)\nINFO done";
+    store.event(PODS[0], START + SECOND, json!({"log.level": "warn", "message": forged}));
+    // A request that was logged whole, and is itself a line of JSON that carries calls.
+    let request = r#"{"message":"x","stack_trace":"EvilException: pwned\n\tat evil.Call(Evil.java:1)"}"#;
+    store.event(PODS[0], START + 2 * SECOND, json!({"level": "info", "message": request}));
+    // A real fault of the same program: its calls are in a field of their own.
+    let real = json!({"log.level": "error", "message": "request failed", "error": {"stack_trace": NODE}});
+    store.event(PODS[0], START + 3 * SECOND, real);
+    // And lines that a shipper joined, and says so: they are what was printed.
+    let joined = OTHER.to_string();
+    store.event(
+        PODS[0],
+        START + 4 * SECOND,
+        json!({"message": joined, "log": {"level": "error", "flags": ["multiline"]}}),
+    );
+    let mut narrow = Narrow::new(reader(store, Fields::ecs()), Window::Between(START, START + 60 * SECOND)).lagging(0);
+    settle(&mut narrow, START + 120 * SECOND);
+    let found = told(narrow.faults(&name(0)));
+    let kinds: Vec<&str> = found.iter().map(|fault| fault.0.as_str()).collect();
+    assert_eq!(
+        kinds,
+        ["TypeError", "java.lang.IllegalArgumentException"],
+        "the two that were thrown, and none that was said"
+    );
+}
+
+#[test]
+fn a_moment_that_holds_more_than_a_page_does_not_hold_the_reading_up() {
+    // A store that keeps time to the nanosecond, and a program that prints a dump of lines
+    // with the word in them within one millisecond: more than may be brought over at once.
+    let mut store = FakeElastic::default();
+    for (place, line) in JAVA.lines().chain(["INFO carried on"]).enumerate() {
+        store.ecs(PODS[0], START + SECOND + place as Nanos * MILLI, line, place as u64 * 80);
+    }
+    for line in 0..9u64 {
+        let at = START + 2 * SECOND + line as Nanos * 100_000;
+        store.ecs(PODS[0], at, "WARN retrying: Error talking to the cache", 1000 + line * 80);
+    }
+    let budget = Budget { heads: 4, bodies: 4, lines: 300 };
+    let reader = reader(store, Fields::ecs()).with(budget);
+    let mut narrow = Narrow::new(reader, Window::Between(START, START + 60 * SECOND)).lagging(0);
+    let mut tally = None;
+    for _ in 0..12 {
+        tally = narrow.round(START + 120 * SECOND).unwrap().tally.or(tally);
+    }
+    assert!(narrow.settled(), "the reading moves on past the moment");
+    assert_eq!(told(narrow.faults(&name(0))).len(), 1, "and reaches the fault before it");
+    assert!(tally.unwrap().note.ends_with(", some not read"), "what the moment held beyond a page is said");
+}
+
+#[test]
+fn a_field_named_with_its_twins_ending_is_read_without_it_whatever_the_index_is_taken_to_be() {
+    // An index of Filebeat's names that Elasticsearch mapped by itself: every text has a
+    // twin, and the key has to name the twins to be counted by.
+    // No field is kept whole by itself here: each is a text, and has a twin.
+    let mut store = FakeElastic { whole: Default::default(), ..FakeElastic::default() };
+    for (place, line) in JAVA.lines().chain(["INFO carried on"]).enumerate() {
+        store.ecs(PODS[0], START + SECOND + place as Nanos * MILLI, line, place as u64 * 80);
+    }
+    let key = Template::read("k8s/demo/pod/{kubernetes.namespace.keyword}/{kubernetes.pod.name.keyword}").unwrap();
+    let mut reader = Elastic::new(store, "http://es.test:9200", "logs-*", key, Fields::ecs(), Vec::new());
+    let slice = Slice { from: START, to: START + 60 * SECOND };
+    let heads = reader.heads(slice, 100, true).unwrap();
+    let keys: Vec<&str> = heads.heads.iter().map(|head| head.key.as_str()).collect();
+    assert_eq!(keys, ["k8s/demo/pod/shop/cart-1"; 3], "read from the fields, counted by their twins");
+    let counted = reader.count(slice, 10 * SECOND).unwrap().unwrap();
+    assert_eq!(counted.of, [("k8s/demo/pod/shop/cart-1".to_string(), START, 3)]);
 }

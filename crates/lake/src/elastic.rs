@@ -20,6 +20,16 @@ pub struct Fields {
     /// The fields a line may be said under, and those the calls of a fault may be under.
     pub said: Vec<String>,
     pub calls: Vec<String>,
+    /// Of the fields a line may be said under, those that always hold what was printed, as
+    /// it was printed. What stands under another may be what a program was told to say.
+    pub printed: Vec<String>,
+    /// A field and the value in it by which a shipper says that it joined several printed
+    /// lines into the one that is stored.
+    pub joined: Vec<(String, String)>,
+    /// The fields a logger says how grave an event is under. Where one stands beside what
+    /// is said, a shipper took a logger's event apart, and what is said is the logger's
+    /// message and not a printed line.
+    pub level: Vec<String>,
     /// For each name a key may use: the field it is read from, and the field it is counted
     /// and picked by, which has to be one that is kept whole and not cut into words.
     pub names: Vec<(String, String, String)>,
@@ -50,6 +60,10 @@ impl Fields {
             telling: vec![("kubernetes.container.name".into(), "kubernetes.container.name".into())],
             order: "log.offset".into(),
             twin: String::new(),
+            printed: Vec::new(),
+            // Filebeat flags an event it made of several lines.
+            joined: vec![("log.flags".into(), "multiline".into())],
+            level: LEVELS.iter().map(|field| field.to_string()).collect(),
         }
     }
 
@@ -69,6 +83,10 @@ impl Fields {
             telling: vec![("kubernetes.container_name".into(), "kubernetes.container_name.keyword".into())],
             order: "log.offset".into(),
             twin: ".keyword".into(),
+            // `log` is the line as the runtime wrote it down.
+            printed: vec!["log".into()],
+            joined: Vec::new(),
+            level: LEVELS.iter().map(|field| field.to_string()).collect(),
         }
     }
 
@@ -88,13 +106,19 @@ impl Fields {
         if let Some((_, read, counted)) = self.names.iter().find(|(known, ..)| known == name) {
             return (read.clone(), counted.clone());
         }
-        let read = match self.twin.as_str() {
-            "" => name,
-            twin => name.strip_suffix(twin).unwrap_or(name),
+        // A twin is no field of what was stored: a name given with its ending is read
+        // without it, whatever the index is taken to be.
+        let read = name.strip_suffix(".keyword").unwrap_or(name);
+        let counted = match self.twin.as_str() {
+            "" => name.to_string(),
+            twin => format!("{read}{twin}"),
         };
-        (read.to_string(), format!("{read}{}", self.twin))
+        (read.to_string(), counted)
     }
 }
+
+/// The names a logger gives the field that says how grave an event is.
+const LEVELS: [&str; 7] = ["log.level", "level", "severity", "levelname", "loglevel", "lvl", "@l"];
 
 /// The value under a field of what was stored: under its name as written, or key by key
 /// where the name has dots.
@@ -234,6 +258,8 @@ impl<W: Wire> Elastic<W> {
     /// The fields of a stored line that are brought over.
     fn wanted(&self, with_key: bool) -> Vec<String> {
         let mut fields: Vec<String> = self.fields.said.iter().chain(&self.fields.calls).cloned().collect();
+        fields.extend(self.fields.level.iter().cloned());
+        fields.extend(self.fields.joined.iter().map(|(field, _)| field.clone()));
         if with_key {
             fields.extend(self.key.names().iter().map(|name| self.fields.of(name).0));
             fields.extend(self.fields.telling.iter().map(|(read, _)| read.clone()));
@@ -241,21 +267,45 @@ impl<W: Wire> Elastic<W> {
         fields
     }
 
-    /// One stored line as an entry: its moment, and what it says. What is stored as said is
-    /// what was printed, a line or several that a shipper joined, and is handed on as it is.
-    /// Where the calls of a fault are stored beside it, the two are handed on as an event
-    /// that carries its calls, as a logger that writes JSON would have printed it.
+    /// One stored line as an entry: its moment, and what it says.
+    ///
+    /// The moment is given to the millisecond, also of a store that keeps it finer: a stretch
+    /// is asked for by milliseconds, and a moment known finer than it can be asked for could
+    /// not be asked for again. The order of the lines within one is the store's.
+    ///
+    /// What was printed is handed on as it is: a line, or the lines a shipper joined. Where
+    /// the calls of a fault are stored beside what is said, the two are handed on as an
+    /// event that carries its calls, as a logger that writes JSON would have printed it. And
+    /// where a shipper took a logger's event apart, what is said is what the program was
+    /// told to say: it is handed on as the message of an event, which is one line whatever
+    /// is written in it, and is not looked into.
     fn entry(&self, hit: &Value) -> Option<Entry> {
-        let at = hit["sort"][0].as_i64()?;
+        let at = hit["sort"][0].as_i64()?.div_euclid(MILLI) * MILLI;
         let source = &hit["_source"];
-        let said = self.fields.said.iter().find_map(|field| at_field(source, field).and_then(Value::as_str));
+        let text_of = |field: &String| at_field(source, field).and_then(Value::as_str);
+        let said = self.fields.said.iter().find_map(|field| Some((field, text_of(field)?)));
         let calls = self.fields.calls.iter().find_map(|field| at_field(source, field));
         let text = match (said, calls) {
-            (said, Some(calls)) => json!({"message": said.unwrap_or(""), "stack_trace": calls}).to_string(),
-            (Some(said), None) => said.to_string(),
+            (Some((field, said)), _) if self.fields.printed.contains(field) => said.to_string(),
+            (said, Some(calls)) => {
+                json!({"message": said.map_or("", |(_, said)| said), "stack_trace": calls}).to_string()
+            }
+            (Some((_, said)), None) if self.apart(source) => json!({"message": said}).to_string(),
+            (Some((_, said)), None) => said.to_string(),
             (None, None) => return None,
         };
         Some(Entry { at, text })
+    }
+
+    /// Whether a stored line is a logger's event that a shipper took apart: a level stands
+    /// beside what is said, and the shipper does not say that it joined printed lines.
+    fn apart(&self, source: &Value) -> bool {
+        let joined = self.fields.joined.iter().any(|(field, value)| match at_field(source, field) {
+            Some(Value::String(flag)) => flag == value,
+            Some(Value::Array(flags)) => flags.iter().any(|flag| flag == value),
+            _ => false,
+        });
+        !joined && self.fields.level.iter().any(|field| at_field(source, field).is_some())
     }
 }
 
@@ -385,7 +435,7 @@ impl<W: Wire> Lake for Elastic<W> {
             heads.push(Head { stream, key, at: entry.at, text: entry.text });
         }
         heads.sort_by_key(|head| head.at);
-        let moments = || hits.iter().filter_map(|hit| hit["sort"][0].as_i64());
+        let moments = || hits.iter().filter_map(|hit| Some(hit["sort"][0].as_i64()?.div_euclid(MILLI) * MILLI));
         let between = moments().min().zip(moments().max());
         Ok(Heads { heads, more: hits.len() >= most, between })
     }

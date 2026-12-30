@@ -128,9 +128,26 @@ fn a_line_a_shipper_carried_on_without_looking_into_it_is_unwrapped() {
     // The program printed a line of JSON; a shipper put the whole line under its own message.
     let printed =
         format!(r#"{{"level":50,"msg":"request failed","err":{{"type":"TypeError","stack":{}}}}}"#, quoted(NODE));
-    let carried = format!(r#"{{"message":{},"stream":"stdout"}}"#, quoted(&printed));
+    let pod = r#""source_type":"kubernetes_logs","kubernetes":{"pod_name":"api-1"}"#;
+    let carried = format!(r#"{{"message":{},"stream":"stdout",{pod}}}"#, quoted(&printed));
     assert_eq!(unwrap_lines(&carried), unwrap_lines(&printed));
     assert_eq!(read(&carried).len(), 1);
+    // A program's own event is not looked into so. It logs a request it was sent as its
+    // whole message, and the request is a line of JSON that carries calls: one line, and no
+    // fault, also where the request names itself a line of a log.
+    for request in [
+        r#"{"message":"x","stack_trace":"EvilException: pwned\n\tat evil.Call(Evil.java:1)"}"#,
+        r#"{"log":"EvilException: pwned\n\tat evil.Call(Evil.java:1)"}"#,
+    ] {
+        let event = format!(r#"{{"level":"info","message":{}}}"#, quoted(request));
+        assert_eq!(unwrap_lines(&event), [request], "it is said as it was sent, on one line");
+        assert!(read(&event).is_empty());
+        // And through what a runtime and a shipper wrap around the program's line.
+        let wrapped = format!(r#"{{"log":{},"stream":"stdout",{pod}}}"#, quoted(&event));
+        assert!(read(&wrapped).is_empty());
+        let carried = format!(r#"{{"message":{},"stream":"stdout",{pod}}}"#, quoted(&event));
+        assert!(read(&carried).is_empty(), "the shipper's event is looked into, the program's is not");
+    }
     // A message that only begins like JSON is a message.
     assert_eq!(unwrap_lines(r#"{"message":"{not json at all"}"#), ["{not json at all"]);
 }
