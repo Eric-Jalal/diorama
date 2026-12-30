@@ -218,12 +218,36 @@ fn a_count_asked_for_in_pieces_is_the_count_asked_for_at_once() {
         let lines = log(&mut dice, 3000, &[JAVA, NODE, PYTHON], 40);
         end = end.max(print(&mut loki, &mut dice, pod, false, &lines, START + 3 * SECOND));
     }
+    // What every line that Loki is asked to count is of, and when it was printed.
+    let (announces, kept_back) = (Regex::new(&loki_pattern()).unwrap(), Regex::new(&loki_within()).unwrap());
+    let mut lies: Vec<(String, Nanos)> = Vec::new();
+    for stream in &loki.streams {
+        let key = format!("k8s/demo/pod/{}/{}", stream.labels["namespace"], stream.labels["pod"]);
+        let counted = stream.entries.iter().filter(|(_, line)| announces.is_match(line) && !kept_back.is_match(line));
+        lies.extend(counted.map(|(at, _)| (key.clone(), *at)));
+    }
     let mut reader = reader(loki);
     let end = (end / SECOND + 2) * SECOND;
     for step in [SECOND, 5 * SECOND, 10 * SECOND, 60 * SECOND] {
+        // Loki may take the end of what is asked as part of it or not: the count is the same.
+        reader.wire().end_excluded = step == 5 * SECOND || step == 60 * SECOND;
         let mut at_once = reader.count(Slice { from: START, to: end }, step).unwrap().unwrap().of;
         at_once.sort();
         assert!(at_once.iter().map(|(_, _, count)| count).sum::<u64>() > 100);
+        // No line is exactly on a step's edge here, so each step holds what was printed in it.
+        let mut printed: std::collections::BTreeMap<(String, Nanos), u64> = Default::default();
+        for (key, at) in &lies {
+            assert_ne!(at % SECOND, 0);
+            *printed.entry((key.clone(), at.div_euclid(step) * step)).or_default() += 1;
+        }
+        let printed: Vec<(String, Nanos, u64)> =
+            printed.into_iter().map(|((key, at), count)| (key, at, count)).collect();
+        assert_eq!(
+            at_once,
+            printed,
+            "each step holds the lines that were printed in it, in steps of {} s",
+            step / SECOND
+        );
         // As a store is followed: a few seconds at a time, cut anywhere.
         let mut in_pieces: std::collections::BTreeMap<(String, Nanos), u64> = Default::default();
         let mut from = START;

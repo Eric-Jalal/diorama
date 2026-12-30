@@ -30,6 +30,8 @@ pub struct FakeLoki {
     pub received: u64,
     /// Whether the store will say what its streams are indexed under.
     pub says_labels: bool,
+    /// Whether a count through time is not taken at the very end of what was asked for.
+    pub end_excluded: bool,
 }
 
 impl Default for FakeLoki {
@@ -43,6 +45,7 @@ impl Default for FakeLoki {
             handed: 0,
             received: 0,
             says_labels: true,
+            end_excluded: false,
         }
     }
 }
@@ -338,7 +341,8 @@ impl FakeLoki {
                         // beginning down and its end up onto multiples of the step: it is
                         // counted at those moments whatever moments were asked for.
                         let (start, end) = (start.div_euclid(step) * step, (end + step - 1).div_euclid(step) * step);
-                        (0..).map(|count| start + count * step).take_while(|at| *at <= end).collect()
+                        let last = if self.end_excluded { end - 1 } else { end };
+                        (0..).map(|count| start + count * step).take_while(|at| *at <= last).collect()
                     }
                     _ => return refuse(400, "when?"),
                 };

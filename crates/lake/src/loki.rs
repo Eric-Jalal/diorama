@@ -322,9 +322,11 @@ impl<W: Wire> Lake for Loki<W> {
         if to >= from {
             let query = self.counting(step / SECOND);
             // Whole steps are asked for at their ends, which are multiples of the step: Loki
-            // moves the moments of such an asking onto multiples of the step by itself, so
-            // they are put there to begin with.
-            let ends = [("start", ((from + 1) * step).to_string()), ("end", ((to + 1) * step).to_string())];
+            // moves the beginning of such an asking down and its end up onto multiples of
+            // the step by itself, so they are put there to begin with. The end is asked for
+            // a nanosecond late: the last step is then counted whether Loki takes the end of
+            // what is asked as part of it or not, and a step more that may come is dropped.
+            let ends = [("start", ((from + 1) * step).to_string()), ("end", ((to + 1) * step + 1).to_string())];
             let more = [("query", query), ("step", (step / SECOND).to_string())];
             calls.push(self.call("/loki/api/v1/query_range", &[&more[..], &ends[..]].concat()));
         }
