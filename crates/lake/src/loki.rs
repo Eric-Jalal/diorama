@@ -9,11 +9,13 @@ use crate::http::{Answer, Call, Wire};
 use crate::{Budget, Counted, Entry, Head, Heads, Lake, Nanos, SECOND, Slice, Spent};
 use diorama_model::{CONTINUES, PHRASES, THROWN};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The labels that tell one container's lines from another's, beside those the key is built
 /// from: where a line has them they are held to when its stream is read on.
 const TELLING: [&str; 3] = ["container", "stream", "filename"];
+/// Of how many containers the labels are kept at most.
+const CAME: usize = 20_000;
 
 pub struct Loki<W: Wire> {
     wire: W,
@@ -30,6 +32,9 @@ pub struct Loki<W: Wire> {
     /// asked; and whether Loki would not say.
     streams: BTreeSet<BTreeMap<String, String>>,
     silent: bool,
+    /// For each container whose lines came, the labels a line of it came with: what it is
+    /// asked for again by.
+    came: HashMap<String, BTreeMap<String, String>>,
     /// Whether Loki counts for us. It stops when the count has more series than it allows.
     counts: bool,
 }
@@ -96,6 +101,7 @@ impl<W: Wire> Loki<W> {
             looked: 0,
             streams: BTreeSet::new(),
             silent: false,
+            came: HashMap::new(),
             counts: true,
         }
     }
@@ -150,6 +156,23 @@ impl<W: Wire> Loki<W> {
         self.key.fill(&|name| labels[name].as_str().map(String::from))
     }
 
+    /// What tells the container a line is of from every other: the labels the key is made
+    /// of, and those that tell containers apart. A line comes with more than these, some of
+    /// it its own alone, as its level or the trace it belongs to: two lines of one container
+    /// are of one container whatever else is written beside them.
+    fn container(&self, labels: &BTreeMap<String, String>) -> String {
+        let names = self.key.names();
+        let tells = |(name, _): &(&String, &String)| names.contains(&name.as_str()) || TELLING.contains(&name.as_str());
+        let told: BTreeMap<&String, &String> = labels.iter().filter(tells).collect();
+        serde_json::to_string(&told).unwrap_or_default()
+    }
+
+    /// What follows the selector in what was given to pick streams by: steps that every line
+    /// goes through, which may make the very labels a key is built from.
+    fn steps(&self) -> &str {
+        self.select[self.selector().len()..].trim()
+    }
+
     /// The selector alone, without what may follow it.
     fn selector(&self) -> &str {
         let mut quoted = false;
@@ -195,8 +218,15 @@ impl<W: Wire> Loki<W> {
         let call = self.call("/loki/api/v1/series", &with);
         match self.ask(vec![call]).pop() {
             Some(Ok(data)) => {
+                // A label whose name begins with two underscores is Loki's own: it may cut
+                // one container's lines into several streams, and is not picked by.
                 let told = data.as_array().into_iter().flatten();
-                self.streams.extend(told.filter_map(|stream| serde_json::from_value(stream.clone()).ok()));
+                let streams =
+                    told.filter_map(|stream| serde_json::from_value::<BTreeMap<String, String>>(stream.clone()).ok());
+                self.streams.extend(streams.map(|mut stream| {
+                    stream.retain(|name, _| !name.starts_with("__"));
+                    stream
+                }));
             }
             _ => self.silent = true,
         }
@@ -213,39 +243,52 @@ impl<W: Wire> Loki<W> {
             let told = labels.iter().filter(|(name, _)| beside(name) && telling(name));
             told.map(|label| format!(" | {}", pair(label))).collect()
         };
+        let steps = match self.steps() {
+            "" => String::new(),
+            steps => format!(" {steps}"),
+        };
         match indexed.filter(|indexed| !indexed.is_empty()) {
             Some(indexed) => {
                 let picked: Vec<String> = indexed.iter().map(pair).collect();
-                format!("{{{}}}{}", picked.join(", "), filters(&|name| !indexed.contains_key(name)))
+                format!("{{{}}}{steps}{}", picked.join(", "), filters(&|name| !indexed.contains_key(name)))
             }
             // Loki would not say what the stream is indexed under: the selector that was
             // given picks, and every label that tells is filtered by. It costs Loki more and
             // is as right.
-            None => format!("{}{}", self.selector(), filters(&|_| true)),
+            None => format!("{}{steps}{}", self.selector(), filters(&|_| true)),
         }
     }
 
     /// The count of one step, or of part of one, as the query that counts it: Loki counts
-    /// the lines of a length of time that ends at the moment it is asked for. Asked for the
-    /// nanosecond before the end, it counts from the beginning up to and not including the
-    /// end, whichever end of its own stretch Loki leaves out.
+    /// the lines of a length of time that ends at the moment it is asked for. Every piece is
+    /// asked for at its own end with its own length. Loki's documents do not say which end
+    /// of that length it leaves out; whichever it is, it is the same for every piece, and
+    /// the pieces lie end to end, so every line is counted in exactly one of them.
     fn counting(&self, seconds: i64) -> String {
         let by: Vec<&str> = self.key.names();
         format!("sum by ({}) (count_over_time({} [{seconds}s]))", by.join(", "), self.lines())
     }
 }
 
-/// The entries of an answer of lines, with the labels of each, the oldest first.
-fn entries(data: &Value) -> Result<Vec<(Nanos, String, &Value)>, String> {
+/// The entries of an answer of lines, with the labels of each, the oldest first, and those
+/// of one moment in the order they were printed. Loki gives the lines of a stream in the
+/// order asked for: asked for the newest first, each stream's are turned round.
+fn entries(data: &Value, newest: bool) -> Result<Vec<(Nanos, String, &Value)>, String> {
     let streams = data["result"].as_array().ok_or("loki's answer holds no result")?;
     let mut out = Vec::new();
     for stream in streams {
-        for value in stream["values"].as_array().into_iter().flatten() {
+        let values = stream["values"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        let mut of_stream = Vec::new();
+        for value in values {
             let at = value[0].as_str().and_then(|at| at.parse::<Nanos>().ok());
             if let (Some(at), Some(line)) = (at, value[1].as_str()) {
-                out.push((at, line.to_string(), &stream["stream"]));
+                of_stream.push((at, line.to_string(), &stream["stream"]));
             }
         }
+        if newest {
+            of_stream.reverse();
+        }
+        out.extend(of_stream);
     }
     out.sort_by_key(|(at, ..)| *at);
     Ok(out)
@@ -271,14 +314,17 @@ impl<W: Wire> Lake for Loki<W> {
             let (begin, end) = within(at);
             if end - begin < step && !cut.contains(&at) {
                 let query = self.counting(((end - begin) / SECOND).max(1));
-                calls.push(self.call("/loki/api/v1/query", &[("query", query), ("time", (end - 1).to_string())]));
+                calls.push(self.call("/loki/api/v1/query", &[("query", query), ("time", end.to_string())]));
                 cut.push(at);
                 (from, to) = (from + (at == first) as i64, to - (at == last) as i64);
             }
         }
         if to >= from {
             let query = self.counting(step / SECOND);
-            let ends = [("start", ((from + 1) * step - 1).to_string()), ("end", ((to + 1) * step - 1).to_string())];
+            // Whole steps are asked for at their ends, which are multiples of the step: Loki
+            // moves the moments of such an asking onto multiples of the step by itself, so
+            // they are put there to begin with.
+            let ends = [("start", ((from + 1) * step).to_string()), ("end", ((to + 1) * step).to_string())];
             let more = [("query", query), ("step", (step / SECOND).to_string())];
             calls.push(self.call("/loki/api/v1/query_range", &[&more[..], &ends[..]].concat()));
         }
@@ -309,12 +355,15 @@ impl<W: Wire> Lake for Loki<W> {
                             of.push((key, at * step, count));
                         }
                     }
-                    // A number for each step, each named by the moment it ends.
+                    // A number for each step, each named by the moment it ends. A number for
+                    // a step that was not asked for is not taken: it was asked for apart, or
+                    // lies outside the stretch.
                     None => {
                         for value in series["values"].as_array().into_iter().flatten() {
                             let ends =
                                 value[0].as_f64().map(|seconds| (seconds * SECOND as f64 / step as f64).round() as i64);
-                            if let (Some(ends), Some(count)) = (ends, number(&value[1]).filter(|count| *count > 0)) {
+                            let asked = ends.filter(|ends| (from..=to).contains(&(ends - 1)));
+                            if let (Some(ends), Some(count)) = (asked, number(&value[1]).filter(|count| *count > 0)) {
                                 of.push((key.clone(), (ends - 1) * step, count));
                             }
                         }
@@ -336,7 +385,7 @@ impl<W: Wire> Lake for Loki<W> {
         ];
         let call = self.call("/loki/api/v1/query_range", &with);
         let data = self.ask(vec![call]).pop().unwrap_or_else(|| Err("loki was not asked".into()))?;
-        let given = entries(&data)?;
+        let given = entries(&data, newest)?;
         // Whether there is more, and from where, is told by what Loki gave, not by what of
         // it is of a thing.
         let more = given.len() >= most;
@@ -347,7 +396,13 @@ impl<W: Wire> Lake for Loki<W> {
             let Some(key) = self.of(labels) else {
                 continue;
             };
-            heads.push(Head { stream: labels.to_string(), key, at, text });
+            let with: BTreeMap<String, String> = serde_json::from_value(labels.clone()).unwrap_or_default();
+            let stream = self.container(&with);
+            if self.came.len() >= CAME && !self.came.contains_key(&stream) {
+                self.came.clear();
+            }
+            self.came.insert(stream.clone(), with);
+            heads.push(Head { stream, key, at, text });
         }
         Ok(Heads { heads, more, between })
     }
@@ -360,7 +415,10 @@ impl<W: Wire> Lake for Loki<W> {
         let mut asked = false;
         let mut calls = Vec::new();
         for head in of {
-            let labels: BTreeMap<String, String> = serde_json::from_str(&head.stream).unwrap_or_default();
+            // The labels a line of this container came with; if they were let go of, those
+            // that tell it, which are part of them.
+            let told = || serde_json::from_str(&head.stream).unwrap_or_default();
+            let labels: BTreeMap<String, String> = self.came.get(&head.stream).cloned().unwrap_or_else(told);
             let indexed = self.indexed(&labels, around, &mut asked);
             let with = [
                 ("query", self.stream(&labels, indexed.as_ref())),
@@ -372,7 +430,8 @@ impl<W: Wire> Lake for Loki<W> {
             calls.push(self.call("/loki/api/v1/query_range", &with));
         }
         let answers = self.ask(calls);
-        let lines = |data: Value| Ok(entries(&data)?.into_iter().map(|(at, text, _)| Entry { at, text }).collect());
+        let lines =
+            |data: Value| Ok(entries(&data, false)?.into_iter().map(|(at, text, _)| Entry { at, text }).collect());
         answers.into_iter().map(|answer| answer.and_then(lines)).collect()
     }
 

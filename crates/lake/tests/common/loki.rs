@@ -334,6 +334,10 @@ impl FakeLoki {
                         if step <= 0 {
                             return refuse(400, "a step is needed");
                         }
+                        // Loki cuts a long count into parts by time, and to do so moves its
+                        // beginning down and its end up onto multiples of the step: it is
+                        // counted at those moments whatever moments were asked for.
+                        let (start, end) = (start.div_euclid(step) * step, (end + step - 1).div_euclid(step) * step);
                         (0..).map(|count| start + count * step).take_while(|at| *at <= end).collect()
                     }
                     _ => return refuse(400, "when?"),

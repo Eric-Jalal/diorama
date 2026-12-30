@@ -305,3 +305,66 @@ fn a_page_of_lines_that_are_of_nothing_shown_does_not_end_the_reading_back() {
     settle(&mut narrow, START + 600 * SECOND);
     assert_eq!(narrow.faults("k8s/demo/pod/shop/cart-1").len(), 1, "the reading went on past them to the fault");
 }
+
+#[test]
+fn lines_of_one_container_are_of_one_container_whatever_is_written_beside_them() {
+    // Loki writes beside each line what it made of it: a level it guessed, the trace the
+    // line belongs to. The line that announces a fault and the calls under it then come with
+    // different labels, and two lines of one container look like lines of two streams.
+    let mut loki = FakeLoki::default();
+    let mut lines: Vec<String> = Vec::new();
+    for trace in [JAVA, PYTHON, OTHER, PYTHON, RAISED, JAVA, PYTHON] {
+        lines.extend(trace.lines().map(String::from));
+        lines.extend(["INFO carried on", "GET /healthz 200 1ms"].map(String::from));
+    }
+    let labels = [("namespace", "shop"), ("pod", "cart-1"), ("container", "app")];
+    for (place, line) in lines.iter().enumerate() {
+        let level = if holds(line) {
+            "error"
+        } else if line.starts_with("INFO") {
+            "info"
+        } else {
+            "unknown"
+        };
+        let trace = format!("trace-{}", place / 3);
+        let beside = [("detected_level", level), ("trace_id", trace.as_str())];
+        loki.print(&labels, &beside, START + SECOND + place as Nanos * MILLI, line);
+    }
+    let all = told(faults(&lines.join("\n")));
+    assert_eq!(all.iter().map(|fault| fault.4).collect::<Vec<_>>(), [3, 1, 1, 2], "{all:?}");
+    let mut narrow = Narrow::new(reader(loki), Window::Between(START, START + 60 * SECOND)).lagging(0);
+    settle(&mut narrow, START + 120 * SECOND);
+    assert_eq!(told(narrow.faults("k8s/demo/pod/shop/cart-1")), all, "each fault once, whatever its lines came with");
+    // What is asked for again is the container, by the labels Loki indexed it under, and
+    // not the line's own level or trace.
+    let queries = narrow.lake_mut().wire().queries();
+    let read_on: Vec<&String> = queries.iter().filter(|query| !query.contains("|~")).collect();
+    assert!(!read_on.is_empty());
+    assert!(
+        read_on.iter().all(|query| *query == r#"{container="app", namespace="shop", pod="cart-1"}"#),
+        "{read_on:?}"
+    );
+}
+
+#[test]
+fn what_loki_itself_adds_to_a_stream_is_not_picked_by_and_what_was_asked_with_the_selector_is_kept() {
+    // A busy stream is cut by Loki into several, told apart by a label of its own.
+    let mut loki = FakeLoki::default();
+    for (place, line) in JAVA.lines().chain(["INFO carried on"]).enumerate() {
+        let shard = (place % 2).to_string();
+        let labels =
+            [("namespace", "shop"), ("pod", "cart-1"), ("container", "app"), ("__stream_shard__", shard.as_str())];
+        loki.print(&labels, &[], START + SECOND + place as Nanos * MILLI, line);
+    }
+    // And the streams are picked with a step after the selector, which every line goes through.
+    let select = r#"{namespace=~".+"} != "healthz""#;
+    let mut reader = Loki::new(loki, "http://loki.test:3100", select, key(), Vec::new());
+    let slice = Slice { from: START, to: START + 60 * SECOND };
+    let heads = reader.heads(slice, 100, true).unwrap();
+    assert_eq!(heads.heads.len(), 1);
+    let body = reader.bodies(&heads.heads, 64, START + 62 * SECOND).remove(0).unwrap();
+    assert_eq!(body.len(), 8, "the lines of both parts of the stream, in the order printed");
+    assert!(body.windows(2).all(|pair| pair[0].at < pair[1].at));
+    let asked = reader.wire().queries();
+    assert_eq!(asked.last().unwrap(), r#"{container="app", namespace="shop", pod="cart-1"} != "healthz""#);
+}
