@@ -420,6 +420,7 @@ fn how_much_of_a_lake_comes_over() {
         }
         let took = began.elapsed();
         let same = (0..200).all(|pod| told(narrow.faults(&format!("pod/{pod}"))) == whole[pod]);
+        let thrown: u32 = whole.iter().flatten().map(|fault| fault.4).sum();
         let (seen, lake) = (narrow.seen(), narrow.lake());
         let spent = lake.spent();
         println!("a store asked {}:", if broad { "for words only" } else { "narrowly" });
@@ -436,6 +437,7 @@ fn how_much_of_a_lake_comes_over() {
         println!("  the store looked through {} bytes to answer", spent.looked);
         println!("  {seen:?}");
         println!("  the same faults as reading all of it: {same}; took {took:?}, the store's own looking included");
+        println!("  faults were thrown {thrown} times, as reading all of it counts them");
     }
 }
 
