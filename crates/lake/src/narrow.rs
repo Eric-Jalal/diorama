@@ -102,9 +102,10 @@ const TRACEBACK: &str = "Traceback (most recent call last):";
 /// How many different faults are kept for one thing, and how many signs.
 const MOST: usize = 16;
 const SIGNS: usize = 256;
-/// How many heads of one stream are remembered as dealt with, and how many heads wait at
-/// most for a later round.
+/// How many entries of one stream are remembered as dealt with once none of them can come
+/// again, how many while some still can, and how many heads wait at most for a later round.
 const HANDLED: usize = 4096;
+const HELD: usize = 16 * HANDLED;
 const BACKLOG: usize = 4096;
 /// How far beyond the end of the stretch that was asked for a body is read.
 const BEYOND: Nanos = 2 * SECOND;
@@ -176,27 +177,29 @@ impl Thing {
     }
 }
 
-/// The heads of one stream that are dealt with: counted, read as part of a body, or found
-/// to announce nothing. A head is known by its moment and what it says.
+/// What tells an entry of a stream from every other: its moment, what it says, and which of
+/// the entries of that moment that say the same it is, in the order printed. A store that
+/// keeps time to the millisecond holds a line twice in one moment when a program printed it
+/// twice within one.
+type Id = (Nanos, u64, u32);
+
+/// The entries of one stream that are dealt with: counted, read as part of a body, or found
+/// to announce nothing.
 #[derive(Default)]
 struct Handled {
-    set: HashSet<(Nanos, u64)>,
-    order: VecDeque<(Nanos, u64)>,
+    set: HashSet<Id>,
+    /// In the order they were dealt with, each with the round it was.
+    order: VecDeque<(Id, u64)>,
     used: u64,
 }
 
 impl Handled {
-    /// Marks a head as dealt with. Says whether it was not so before.
-    fn add(&mut self, id: (Nanos, u64)) -> bool {
+    /// Marks an entry as dealt with, in a round. Says whether it was not so before.
+    fn add(&mut self, id: Id, round: u64) -> bool {
         if !self.set.insert(id) {
             return false;
         }
-        self.order.push_back(id);
-        if self.order.len() > HANDLED
-            && let Some(oldest) = self.order.pop_front()
-        {
-            self.set.remove(&oldest);
-        }
+        self.order.push_back((id, round));
         true
     }
 }
@@ -207,8 +210,28 @@ fn hash(text: &str) -> u64 {
     hasher.finish()
 }
 
-fn id(at: Nanos, text: &str) -> (Nanos, u64) {
-    (at, hash(text))
+/// What tells each of the entries a stream gave from the others, the entries being in the
+/// order printed and beginning with the first of a moment.
+fn ids(entries: &[Entry]) -> Vec<Id> {
+    let mut same: HashMap<(Nanos, u64), u32> = HashMap::new();
+    let number = |entry: &Entry| {
+        let said = hash(&entry.text);
+        let nth = same.entry((entry.at, said)).or_default();
+        *nth += 1;
+        (entry.at, said, *nth - 1)
+    };
+    entries.iter().map(number).collect()
+}
+
+/// A head as it is held here: with what tells it from the other entries of its stream, the
+/// end of the stretch it was asked for with, and whether it is kept back in this pass until
+/// another head has been read on from. What its stream printed at or after that end came,
+/// or comes, with heads of its own: read on from this one, it is not taken again.
+struct Held {
+    head: Head,
+    id: Id,
+    end: Nanos,
+    back: bool,
 }
 
 /// Whether an entry holds one of the words at all: only such a one can come as a head, from
@@ -236,8 +259,11 @@ struct Read {
     /// For each entry, whether it needs no look of its own any more: it was part of a
     /// fault that was read, or announced nothing.
     settled: Vec<bool>,
-    /// Whether what was read ended in the middle of a fault.
-    cut: bool,
+    /// What the reading ended in the middle of, as the entry and the line that announced
+    /// it: a fault that was being read, or what may yet be one.
+    open: Option<(usize, String)>,
+    /// Whether enough of that was read to make a fault: it is the last of those found.
+    tail: bool,
 }
 
 /// Reads what a stream printed, entry by entry, as the reader of whole logs reads it, and
@@ -249,9 +275,11 @@ fn read(entries: &[Entry]) -> Read {
     let mut before: Option<(usize, String)> = None;
     // The entry and the line that announced the fault being read.
     let mut open: Option<(usize, String)> = None;
+    let mut last_set_in = false;
     for (at, entry) in entries.iter().enumerate() {
         for line in unwrap_lines(&entry.text) {
             let set_in = line.starts_with([' ', '\t']);
+            let begun = reader.begun();
             let mut closed = false;
             if let Some(fault) = reader.feed(&line) {
                 let (entry, announced) = open.take().unwrap_or((at, line.clone()));
@@ -263,6 +291,17 @@ fn read(entries: &[Entry]) -> Read {
                 out.found.push(Found { fault, entry, line: announced, closing: closed.then(|| line.clone()) });
             }
             let busy = !reader.idle();
+            // What was begun and came to nothing: a traceback with no call under it, a panic
+            // that no goroutine followed. It announced nothing, and the fault that is read
+            // next is not its fault.
+            if (!busy || reader.begun() != begun)
+                && let Some((entry, prior)) = open.take()
+            {
+                out.settled[entry] = true;
+                if announces(&prior) {
+                    out.nothing.push((entry, prior));
+                }
+            }
             if busy && open.is_none() {
                 // A fault began: announced by this line, or, where this is its first call,
                 // by the line at the margin before it.
@@ -279,29 +318,37 @@ fn read(entries: &[Entry]) -> Read {
                 }
                 before = (!busy && !closed && !line.trim().is_empty()).then(|| (at, line.clone()));
             }
+            last_set_in = set_in;
         }
     }
-    out.cut = !reader.idle();
+    // It ends in the middle of a fault that is being read; or of what may be one: a line
+    // that announces, and under it lines set in that are no calls yet. What was thrown may
+    // say more over further lines before its calls begin.
+    let pending = before.filter(|(_, prior)| last_set_in && announces(prior));
+    out.open = open.clone().or(pending);
     if let Some(fault) = reader.finish() {
         let (entry, announced) = open.take().unwrap_or((entries.len().saturating_sub(1), String::new()));
         out.settled[entry..].iter_mut().for_each(|settled| *settled = true);
         out.found.push(Found { fault, entry, line: announced, closing: None });
+        out.tail = true;
     }
     out
 }
 
-/// Whether what came after a head says too little: it ends in the middle of a fault, or the
-/// head is not in it with a line after it, as when a store that keeps time to the
-/// millisecond gave a moment's other lines first.
-fn unfinished(head: &Head, entries: &[Entry]) -> bool {
-    read(entries).cut || !followed(head, entries)
+/// Whether what came after a head says too little about it: the head is not in it with a
+/// line after it, as when a store that keeps time to the millisecond gave a moment's other
+/// lines first; or it ends in the middle of the head's own fault, or of one that no head
+/// will come for. A fault of another head that it ends in the middle of is read from there.
+fn unfinished(me: Id, entries: &[Entry]) -> bool {
+    let ids = ids(entries);
+    let mine = |(entry, line): &(usize, String)| ids[*entry] == me || !announces(line);
+    read(entries).open.as_ref().is_some_and(mine) || !followed(me, &ids)
 }
 
 /// Whether the head is among the entries with at least one after it: only then do they say
 /// what follows it.
-fn followed(head: &Head, entries: &[Entry]) -> bool {
-    let me = id(head.at, &head.text);
-    entries.iter().position(|entry| id(entry.at, &entry.text) == me).is_some_and(|at| at + 1 < entries.len())
+fn followed(me: Id, among: &[Id]) -> bool {
+    among.iter().position(|id| *id == me).is_some_and(|at| at + 1 < among.len())
 }
 
 /// What is to be done with a head.
@@ -325,16 +372,20 @@ pub struct Narrow<L: Lake> {
     read: Option<Nanos>,
     things: BTreeMap<String, Thing>,
     streams: HashMap<String, Handled>,
-    backlog: VecDeque<Head>,
+    backlog: VecDeque<Held>,
     /// What the store counted, by thing and by step.
     counted: BTreeMap<String, BTreeMap<i64, u64>>,
-    whole: bool,
+    /// Up to which moment the store counted in part, if it did: what it counted of the
+    /// stretch before that moment is not all there is.
+    partial: Option<Nanos>,
     /// The parts of the stretch whose heads are still to be brought over, the oldest first.
     gaps: Vec<Slice>,
-    /// Whether the store cannot count, so that its heads are counted; and whether heads were
-    /// given up for good.
+    /// Whether the store cannot count, so that its heads are counted.
     uncounted: bool,
-    lost: bool,
+    /// The latest moment of which something was given up for good, if anything was: heads
+    /// that could not wait, a moment that held more than can be asked for, a part of the
+    /// stretch the store would not say how to go on in.
+    lost: Option<Nanos>,
     dirty: BTreeSet<String>,
     gone: Vec<String>,
     rounds: u64,
@@ -358,10 +409,10 @@ impl<L: Lake> Narrow<L> {
             streams: HashMap::new(),
             backlog: VecDeque::new(),
             counted: BTreeMap::new(),
-            whole: true,
+            partial: None,
             gaps: Vec::new(),
             uncounted: false,
-            lost: false,
+            lost: None,
             dirty: BTreeSet::new(),
             gone: Vec::new(),
             rounds: 0,
@@ -429,7 +480,7 @@ impl<L: Lake> Narrow<L> {
         self.counted.clear();
         self.dirty.clear();
         self.gaps.clear();
-        (self.whole, self.lost) = (true, false);
+        (self.partial, self.lost) = (None, None);
         self.seen = Seen::default();
     }
 
@@ -440,7 +491,7 @@ impl<L: Lake> Narrow<L> {
         let bounds = self.window.bounds(now, self.lag);
         let budget = self.lake.budget();
         let slice = Slice { from: self.read.map_or(bounds.from, |read| read.max(bounds.from)), to: bounds.to };
-        let mut pending: Vec<Head> = Vec::new();
+        let mut pending: Vec<Held> = Vec::new();
         let mut failed = None;
         let mut brought = 0;
         if slice.to > slice.from {
@@ -452,7 +503,9 @@ impl<L: Lake> Narrow<L> {
             self.read = Some(slice.to);
             match counted {
                 Some(counted) => {
-                    self.whole &= counted.whole;
+                    if !counted.whole {
+                        self.partial = Some(self.partial.map_or(slice.to, |partial| partial.max(slice.to)));
+                    }
                     for (key, at, count) in counted.of {
                         *self.counted.entry(key).or_default().entry(at.div_euclid(self.step)).or_default() += count;
                     }
@@ -471,12 +524,16 @@ impl<L: Lake> Narrow<L> {
                 self.gaps.push(gap);
                 self.gaps.sort_by_key(|gap| gap.to);
                 if self.gaps.len() > GAPS {
-                    self.gaps.remove(0);
-                    self.lost = true;
+                    let oldest = self.gaps.remove(0);
+                    self.lose(oldest.to - 1);
                 }
+            } else if heads.more {
+                // The store says there is more and gave nothing to go on from: the rest of
+                // this part cannot be asked for, and is given up.
+                self.lose(slice.to - 1);
             }
             brought = heads.heads.len();
-            self.bring(heads.heads, &mut pending);
+            self.bring(heads.heads, &mut pending, slice.to);
         }
         // What was left behind is read back, the newest of it first, in a round that has room.
         self.gaps.iter_mut().for_each(|gap| gap.from = gap.from.max(bounds.from));
@@ -493,20 +550,24 @@ impl<L: Lake> Narrow<L> {
                     self.gaps.pop();
                     if let Some(oldest) = oldest.filter(|_| heads.more) {
                         let stuck = oldest + 1 >= gap.to;
-                        self.lost |= stuck;
+                        if stuck {
+                            self.lose(oldest);
+                        }
                         let to = if stuck { oldest } else { oldest + 1 };
                         if to > gap.from {
                             self.gaps.push(Slice { from: gap.from, to });
                         }
+                    } else if heads.more {
+                        self.lose(gap.to - 1);
                     }
-                    self.bring(heads.heads, &mut pending);
+                    self.bring(heads.heads, &mut pending, gap.to);
                 }
                 Err(error) => failed = Some(error),
             }
         }
         self.rounds += 1;
         pending.extend(self.backlog.drain(..));
-        pending.sort_by_key(|head| std::cmp::Reverse(head.at));
+        pending.sort_by_key(|held| std::cmp::Reverse(held.head.at));
         let mut left = budget.bodies;
         // A body is read a little beyond the end of what was asked, so that a fault that
         // began just before it is read whole; what begins beyond it is left for its round.
@@ -516,17 +577,17 @@ impl<L: Lake> Narrow<L> {
             // one head for each sign is read on from. What that gives sorts the rest.
             let (mut fetch, mut wait) = (Vec::new(), Vec::new());
             let mut asked: HashSet<(String, u64)> = HashSet::new();
-            let held = self.pair(&mut pending);
-            for head in pending.drain(..) {
-                if held.contains(&(head.at, hash(&head.text))) {
-                    wait.push(head);
+            self.pair(&mut pending);
+            for held in pending.drain(..) {
+                if held.back {
+                    wait.push(held);
                     continue;
                 }
-                match self.sort(&head) {
+                match self.sort(&held) {
                     Sorted::Done => {}
                     Sorted::Fetch(group) => {
                         let first = group.is_none_or(|group| asked.insert(group));
-                        if first && fetch.len() < left { fetch.push(head) } else { wait.push(head) }
+                        if first && fetch.len() < left { fetch.push(held) } else { wait.push(held) }
                     }
                 }
             }
@@ -545,34 +606,36 @@ impl<L: Lake> Narrow<L> {
                 let lines = unwrap_lines(&head.text);
                 lines.iter().any(|line| line.trim() == TRACEBACK || line.starts_with("panic: "))
             };
-            let mut asking: Vec<(Head, usize)> = fetch
+            let mut asking: Vec<(Held, usize)> = fetch
                 .into_iter()
-                .map(|head| {
-                    let size = begins(&head) as usize;
-                    (head, size)
+                .map(|held| {
+                    let size = begins(&held.head) as usize;
+                    (held, size)
                 })
                 .collect();
             for (size, lines) in sizes.into_iter().enumerate() {
                 let (now, later): (Vec<_>, Vec<_>) = asking.into_iter().partition(|(_, at)| *at == size);
                 asking = later;
-                let heads: Vec<Head> = now.into_iter().map(|(head, _)| head).collect();
-                if heads.is_empty() {
+                if now.is_empty() {
                     continue;
                 }
+                let heads: Vec<Head> = now.iter().map(|(held, _)| held.head.clone()).collect();
                 let bodies = self.lake.bodies(&heads, lines, until);
-                for (head, body) in heads.into_iter().zip(bodies) {
+                for ((held, _), body) in now.into_iter().zip(bodies) {
                     match body {
                         Ok(entries)
-                            if lines < budget.lines && entries.len() >= lines && unfinished(&head, &entries) =>
+                            if lines < budget.lines && entries.len() >= lines && unfinished(held.id, &entries) =>
                         {
                             self.seen.bodies += 1;
                             self.seen.lines += entries.len() as u64;
-                            asking.push((head, size + 1));
+                            asking.push((held, size + 1));
                         }
-                        Ok(entries) => self.take(&head, &entries, bounds.to),
+                        // As many came as were asked for: there may be more, and what was
+                        // read may end where it does only for that.
+                        Ok(entries) => self.take(&held, &entries, entries.len() >= lines),
                         Err(error) => {
                             failed = Some(error);
-                            pending.push(head);
+                            pending.push(held);
                         }
                     }
                 }
@@ -585,24 +648,39 @@ impl<L: Lake> Narrow<L> {
         }
         // What could not be read on from in this round waits for the next, the newest first;
         // of more than can wait, the oldest are given up.
-        pending.sort_by_key(|head| std::cmp::Reverse(head.at));
-        self.seen.unread += pending.len().saturating_sub(BACKLOG) as u64;
-        pending.truncate(BACKLOG);
+        pending.sort_by_key(|held| std::cmp::Reverse(held.head.at));
+        if pending.len() > BACKLOG {
+            self.seen.unread += (pending.len() - BACKLOG) as u64;
+            self.lose(pending[BACKLOG].head.at);
+            pending.truncate(BACKLOG);
+        }
         self.backlog = pending.into();
+        self.forget();
         self.slide(bounds);
         Ok(Round { deltas: self.changes(), tally: self.tally(bounds), failed })
+    }
+
+    /// Something of the stretch was given up for good, at this moment or before it.
+    fn lose(&mut self, at: Nanos) {
+        self.lost = Some(self.lost.map_or(at, |lost| lost.max(at)));
     }
 
     /// Takes heads that came from the store in among those that wait. One that is there
     /// already, because a stretch was asked for again from a moment that had been read, is
     /// not taken twice. For a store that cannot count, each head taken is counted.
-    fn bring(&mut self, heads: Vec<Head>, pending: &mut Vec<Head>) {
-        let me = |head: &Head| (head.stream.clone(), head.at, hash(&head.text));
-        let mut known: HashSet<(String, Nanos, u64)> = pending.iter().chain(&self.backlog).map(me).collect();
+    fn bring(&mut self, heads: Vec<Head>, pending: &mut Vec<Held>, end: Nanos) {
+        let me = |held: &Held| (held.head.stream.clone(), held.id);
+        let mut known: HashSet<(String, Id)> = pending.iter().chain(&self.backlog).map(me).collect();
+        // Heads of one moment come in the order printed: those of a stream that say the
+        // same are told apart by which of them each is.
+        let mut same: HashMap<(String, Nanos, u64), u32> = HashMap::new();
         for head in heads {
-            let dealt =
-                self.streams.get(&head.stream).is_some_and(|handled| handled.set.contains(&id(head.at, &head.text)));
-            if dealt || !known.insert(me(&head)) {
+            let said = hash(&head.text);
+            let nth = same.entry((head.stream.clone(), head.at, said)).or_default();
+            let id = (head.at, said, *nth);
+            *nth += 1;
+            let dealt = self.streams.get(&head.stream).is_some_and(|handled| handled.set.contains(&id));
+            if dealt || !known.insert((head.stream.clone(), id)) {
                 continue;
             }
             self.seen.heads += 1;
@@ -610,7 +688,7 @@ impl<L: Lake> Narrow<L> {
                 let step = head.at.div_euclid(self.step);
                 *self.counted.entry(head.key.clone()).or_default().entry(step).or_default() += 1;
             }
-            pending.push(head);
+            pending.push(Held { head, id, end, back: false });
         }
     }
 
@@ -618,72 +696,67 @@ impl<L: Lake> Narrow<L> {
     /// fault it is; the line it ends with does. Where the first line at the margin after a
     /// beginning, in the same stream and within a moment, is known as the end of a fault,
     /// that fault is counted and neither line is looked at again. Where it is not yet known,
-    /// it is held back until the traceback has been read: it is given here, by its moment
-    /// and what it says.
-    fn pair(&mut self, pending: &mut Vec<Head>) -> HashSet<(Nanos, u64)> {
-        let mut held = HashSet::new();
+    /// it is kept back until the traceback has been read.
+    fn pair(&mut self, pending: &mut Vec<Held>) {
+        let rounds = self.rounds;
         let mut order: Vec<usize> = (0..pending.len()).collect();
         order.sort_by(|one, other| {
-            (&pending[*one].stream, pending[*one].at).cmp(&(&pending[*other].stream, pending[*other].at))
+            let (one, other) = (&pending[*one].head, &pending[*other].head);
+            (&one.stream, one.at).cmp(&(&other.stream, other.at))
         });
         // What each head says at the margin, if anything; one that is dealt with says nothing.
         let says: Vec<Option<String>> = pending
             .iter()
-            .map(|head| {
-                let dealt = self
-                    .streams
-                    .get(&head.stream)
-                    .is_some_and(|handled| handled.set.contains(&id(head.at, &head.text)));
-                let lines = unwrap_lines(&head.text);
+            .map(|held| {
+                let dealt = self.streams.get(&held.head.stream).is_some_and(|handled| handled.set.contains(&held.id));
+                let lines = unwrap_lines(&held.head.text);
                 (!dealt && lines.len() == 1).then(|| lines.into_iter().find(|line| announces(line))).flatten()
             })
             .collect();
-        let mut paired = vec![false; pending.len()];
+        let (mut paired, mut back) = (vec![false; pending.len()], vec![false; pending.len()]);
         for (place, &begin) in order.iter().enumerate() {
             if says[begin].as_deref().map(str::trim) != Some(TRACEBACK) {
                 continue;
             }
             // The next line at the margin of the same stream that came as a head.
-            let mut after =
-                order[place + 1..].iter().copied().take_while(|next| pending[*next].stream == pending[begin].stream);
+            let stream = &pending[begin].head.stream;
+            let mut after = order[place + 1..].iter().copied().take_while(|next| pending[*next].head.stream == *stream);
             let Some(end) = after.find(|next| says[*next].is_some()) else {
                 continue;
             };
             let (first, last) = (&pending[begin], &pending[end]);
             let line = says[end].as_deref().unwrap_or_default();
-            if last.at - first.at > PAIRED || line.trim() == TRACEBACK {
+            if last.head.at - first.head.at > PAIRED || line.trim() == TRACEBACK {
                 continue;
             }
-            let known = self.things.get(&first.key).and_then(|thing| match thing.signs.get(&sign(line)) {
+            let known = self.things.get(&first.head.key).and_then(|thing| match thing.signs.get(&sign(line)) {
                 Some(Sign::Closes(mark)) if thing.marks.contains_key(mark) => Some(*mark),
                 _ => None,
             });
             match known {
                 Some(mark) => {
-                    let handled = self.streams.entry(first.stream.clone()).or_default();
-                    handled.add(id(first.at, &first.text));
-                    handled.add(id(last.at, &last.text));
-                    let (key, at) = (first.key.clone(), first.at);
+                    let handled = self.streams.entry(first.head.stream.clone()).or_default();
+                    handled.add(first.id, rounds);
+                    handled.add(last.id, rounds);
+                    let (key, at) = (first.head.key.clone(), first.head.at);
                     self.seen.signed += 1;
                     self.again(&key, mark, at);
                     (paired[begin], paired[end]) = (true, true);
                 }
-                None => {
-                    held.insert(id(last.at, &last.text));
-                }
+                None => back[end] = true,
             }
         }
         let mut at = 0;
-        pending.retain(|_| {
+        pending.retain_mut(|held| {
             at += 1;
+            held.back = back[at - 1];
             !paired[at - 1]
         });
-        held
     }
 
     /// Decides what is to be done with a head, and does it where nothing has to be asked.
-    fn sort(&mut self, head: &Head) -> Sorted {
-        let (rounds, me) = (self.rounds, id(head.at, &head.text));
+    fn sort(&mut self, held: &Held) -> Sorted {
+        let (rounds, me, head) = (self.rounds, held.id, &held.head);
         let handled = self.streams.entry(head.stream.clone()).or_default();
         handled.used = rounds;
         if handled.set.contains(&me) {
@@ -696,7 +769,7 @@ impl<L: Lake> Narrow<L> {
             let whole: Vec<Entry> = vec![Entry { at: head.at, text: head.text.clone() }];
             let found = read(&whole).found;
             if !found.is_empty() {
-                handled.add(me);
+                handled.add(me, rounds);
                 for found in found {
                     self.record(&head.key, found.fault, head.at);
                 }
@@ -705,7 +778,7 @@ impl<L: Lake> Narrow<L> {
         }
         let Some(line) = lines.iter().find(|line| announces(line)) else {
             // The store gave it for a word it holds; it is a call, a line of code or a cause.
-            handled.add(me);
+            handled.add(me, rounds);
             self.seen.nothing += 1;
             return Sorted::Done;
         };
@@ -719,23 +792,26 @@ impl<L: Lake> Narrow<L> {
         match thing.signs.get_mut(&mark) {
             Some(Sign::Fault(fault)) if thing.marks.contains_key(fault) => {
                 let fault = *fault;
-                handled.add(me);
+                handled.add(me, rounds);
                 self.seen.signed += 1;
                 self.again(&head.key, fault, head.at);
                 Sorted::Done
             }
             // The end of a traceback whose beginning was dealt with, or never came.
             Some(Sign::Closes(_)) => {
-                handled.add(me);
+                handled.add(me, rounds);
                 self.seen.nothing += 1;
                 Sorted::Done
             }
             Some(Sign::Nothing(times)) => {
-                *times += 1;
-                if *times % AGAIN == 0 {
+                // Every so many times it is looked at again. Its coming is counted when it
+                // is done with, here or after the look: a head that has to wait for its look
+                // is sorted again in every pass, and is still one coming.
+                if (*times + 1).is_multiple_of(AGAIN) {
                     return Sorted::Fetch(Some((head.key.clone(), mark)));
                 }
-                handled.add(me);
+                *times += 1;
+                handled.add(me, rounds);
                 self.seen.nothing += 1;
                 Sorted::Done
             }
@@ -744,24 +820,38 @@ impl<L: Lake> Narrow<L> {
     }
 
     /// Takes in what a stream printed from a head on. What was announced at or after the end
-    /// of the stretch that was asked for is not taken: its head comes with a later round.
-    fn take(&mut self, head: &Head, entries: &[Entry], end: Nanos) {
+    /// of the stretch the head was asked for with is not taken: it has a head of its own, in
+    /// another asking. `full` says that as many entries came as were asked for, so that
+    /// there may be more.
+    fn take(&mut self, held: &Held, entries: &[Entry], full: bool) {
         self.seen.bodies += 1;
         self.seen.lines += entries.len() as u64;
-        let me = id(head.at, &head.text);
-        let read = read(entries);
+        let (head, me, end, rounds) = (&held.head, held.id, held.end, self.rounds);
+        let ids = ids(entries);
+        let mut read = read(entries);
+        // Where there may be more, what was read may end in the middle of a fault only
+        // because no more was asked for. Half a fault is taken for this head's own, which
+        // will not be read further; and for one that no head will ever come for. Any other
+        // is left to its own head, to be read whole from there.
+        if let Some((tail, line)) = read.open.as_ref().filter(|_| read.tail && full)
+            && ids[*tail] != me
+            && announces(line)
+        {
+            read.found.pop();
+            read.settled[*tail..].iter_mut().for_each(|settled| *settled = false);
+        }
         let mut own = false;
         for found in read.found {
             let entry = &entries[found.entry];
             if entry.at >= end {
                 continue;
             }
-            let announcer = id(entry.at, &entry.text);
+            let announcer = ids[found.entry];
             own |= announcer == me;
             let mark = found.fault.mark();
             // A head that was counted by its sign before its body was read is not counted
             // again; any other fault in what was read is.
-            let fresh = self.streams.entry(head.stream.clone()).or_default().add(announcer);
+            let fresh = self.streams.entry(head.stream.clone()).or_default().add(announcer, rounds);
             if fresh {
                 self.record(&head.key, found.fault, entry.at);
             }
@@ -774,29 +864,93 @@ impl<L: Lake> Narrow<L> {
             }
         }
         let handled = self.streams.entry(head.stream.clone()).or_default();
-        handled.add(me);
-        for (entry, settled) in entries.iter().zip(&read.settled) {
+        handled.add(me, rounds);
+        for ((entry, settled), id) in entries.iter().zip(&read.settled).zip(&ids) {
             if *settled && entry.at < end && worded(&entry.text) {
-                handled.add(id(entry.at, &entry.text));
+                handled.add(*id, rounds);
             }
         }
+        // The head is not among what its stream gave from its moment on: the store holds a
+        // moment of more lines than may be read, or no longer what it gave the head from.
+        // What follows it is not known, and that is said.
+        if !ids.contains(&me) {
+            self.seen.unread += 1;
+            self.lose(head.at);
+        }
         let thing = self.things.entry(head.key.clone()).or_default();
+        // What the head says, and whether that was known to announce nothing before this
+        // look at it.
+        let said = unwrap_lines(&head.text).into_iter().find(|line| announces(line));
+        let looked = said.as_ref().is_some_and(|line| matches!(thing.signs.get(&sign(line)), Some(Sign::Nothing(_))));
         for (entry, line) in read.nothing {
-            if entries[entry].at < end && !thing.signs.contains_key(&sign(&line)) {
+            if entries[entry].at < end && line.trim() != TRACEBACK && !thing.signs.contains_key(&sign(&line)) {
                 thing.learn(sign(&line), Sign::Nothing(1));
             }
         }
         // The head itself announced nothing, if what follows it was read and no fault began
         // at it.
-        let said = unwrap_lines(&head.text).into_iter().find(|line| announces(line));
-        let judged = !own && followed(head, entries);
+        let judged = !own && followed(me, &ids);
         if let Some(line) = said.filter(|line| judged && line.trim() != TRACEBACK) {
             let mark = sign(&line);
-            if !matches!(thing.signs.get(&mark), Some(Sign::Nothing(_))) {
-                thing.signs.remove(&mark);
-                thing.learnt.retain(|learnt| *learnt != mark);
-                thing.learn(mark, Sign::Nothing(1));
+            match thing.signs.get_mut(&mark) {
+                // Looked at again, and nothing again: this coming is counted now.
+                Some(Sign::Nothing(times)) if looked => *times += 1,
+                Some(Sign::Nothing(_)) => {}
+                _ => {
+                    thing.signs.remove(&mark);
+                    thing.learnt.retain(|learnt| *learnt != mark);
+                    thing.learn(mark, Sign::Nothing(1));
+                }
             }
+        }
+    }
+
+    /// Lets go of what was dealt with of a stream, beyond what is remembered, where it can
+    /// no longer come again. It can while its moment lies in a part of the stretch that is
+    /// still to be read back, which is asked for from a moment that was read; while a head
+    /// of its stream from before it still waits, whose lines are read on through it; and in
+    /// the round it was dealt with and the one after. Forgotten sooner, it would be counted
+    /// again when it came.
+    fn forget(&mut self) {
+        if !self.streams.values().any(|handled| handled.order.len() > HANDLED) {
+            return;
+        }
+        let rounds = self.rounds;
+        // From which moment on each stream may still be read on from.
+        let mut waits: HashMap<&str, Nanos> = HashMap::new();
+        for held in &self.backlog {
+            let from = waits.entry(held.head.stream.as_str()).or_insert(held.head.at);
+            *from = (*from).min(held.head.at);
+        }
+        let gaps = &self.gaps;
+        let mut gave: Option<Nanos> = None;
+        for (stream, handled) in &mut self.streams {
+            let mut excess = handled.order.len().saturating_sub(HANDLED);
+            let from = waits.get(stream.as_str()).copied();
+            let mut kept = Vec::new();
+            while excess > 0 {
+                let Some((id, added)) = handled.order.pop_front() else {
+                    break;
+                };
+                let comes = added + 1 >= rounds
+                    || from.is_some_and(|from| id.0 >= from)
+                    || gaps.iter().any(|gap| gap.from <= id.0 && id.0 < gap.to);
+                // More is not kept of one stream whatever may come: what is let go of then
+                // may be counted again, so that is said.
+                if comes && kept.len() + handled.order.len() < HELD {
+                    kept.push((id, added));
+                    continue;
+                }
+                if comes {
+                    gave = Some(gave.map_or(id.0, |gave: Nanos| gave.max(id.0)));
+                }
+                handled.set.remove(&id);
+                excess -= 1;
+            }
+            kept.into_iter().rev().for_each(|entry| handled.order.push_front(entry));
+        }
+        if let Some(at) = gave {
+            self.lose(at);
         }
     }
 
@@ -852,6 +1006,14 @@ impl<L: Lake> Narrow<L> {
         if !self.window.follows() {
             return;
         }
+        // What was given up, and what was counted in part, lies behind the stretch by now:
+        // all that is in it was read, and counted whole.
+        if self.lost.is_some_and(|lost| lost < bounds.from) {
+            self.lost = None;
+        }
+        if self.partial.is_some_and(|partial| partial <= bounds.from) {
+            self.partial = None;
+        }
         let floor = bounds.from.div_euclid(self.step);
         for (key, thing) in &mut self.things {
             for (slot, kept) in thing.kept.iter_mut().enumerate().filter(|(_, kept)| kept.live) {
@@ -876,8 +1038,12 @@ impl<L: Lake> Narrow<L> {
         let counted = &self.counted;
         self.things.retain(|key, thing| counted.contains_key(key) || thing.kept.iter().any(|kept| kept.live));
         if self.rounds.is_multiple_of(64) {
-            let rounds = self.rounds;
-            self.streams.retain(|_, handled| handled.used + IDLE > rounds);
+            // A stream nothing came of for long is forgotten, unless a part of the stretch
+            // that is still to be read back holds what was dealt with of it.
+            let (rounds, gaps) = (self.rounds, &self.gaps);
+            let waited = |id: &Id| gaps.iter().any(|gap| gap.from <= id.0 && id.0 < gap.to);
+            self.streams
+                .retain(|_, handled| handled.used + IDLE > rounds || handled.order.iter().any(|(id, _)| waited(id)));
         }
     }
 
@@ -938,22 +1104,25 @@ impl<L: Lake> Narrow<L> {
         }
         self.seen.counted = counted;
         let seen = self.seen();
-        // A store that counts has counted all there is. Heads that were counted in its place
-        // are all there is once none are left behind and none were given up.
-        let whole = self.whole && !(self.uncounted && (self.lost || !self.gaps.is_empty()));
+        // A store that counts has counted all there is, unless it said it counted in part.
+        // Heads that were counted in its place are all there is once none are left behind
+        // and none were given up.
+        let whole = self.partial.is_none() && !(self.uncounted && (self.lost.is_some() || !self.gaps.is_empty()));
         let least = if whole { "" } else { "at least " };
-        let mut note = format!("{least}{counted} in the store, {} brought over", seen.heads);
-        if seen.bodies > 0 {
-            note.push_str(&format!(", {} read on from", seen.bodies));
-        }
-        if seen.unread > 0 {
-            note.push_str(&format!(", {} not read", seen.unread));
-        }
+        // What is said beside the count: how many there are in the stretch, and how far the
+        // reading of them has come. Everything in it is of the stretch that is shown.
+        let faults = seen.faults;
+        let mut note =
+            format!("{least}{counted} in the store, {faults} {}", if faults == 1 { "fault" } else { "faults" });
         if seen.waiting > 0 {
-            note.push_str(&format!(", {} waiting", seen.waiting));
+            note.push_str(&format!(", {} lines waiting to be read on from", seen.waiting));
         }
         if let Some(gap) = self.gaps.last() {
             note.push_str(&format!(", reading back from {}", clock(gap.to / MILLI)));
+        }
+        // Whatever the store counted, faults among what was given up are not shown.
+        if self.lost.is_some() {
+            note.push_str(", some not read");
         }
         let tally = Tally {
             what: "lines that may announce a fault".into(),

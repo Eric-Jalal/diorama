@@ -115,11 +115,14 @@ pub trait Lake {
     fn count(&mut self, slice: Slice, step: Nanos) -> Result<Option<Counted>, String>;
 
     /// The entries of a stretch of time that hold one of the words: the newest of them, or
-    /// the oldest, and no more than so many; and whether there were more.
+    /// the oldest, and no more than so many; and whether there were more. They are given the
+    /// oldest first whichever were asked for, and those of one stream and one moment in the
+    /// order they were printed: two that say the same are told apart by that order alone.
     fn heads(&mut self, slice: Slice, most: usize, newest: bool) -> Result<Heads, String>;
 
     /// For each head, what its stream printed from the moment of the head on and before
-    /// another moment: every entry, in the order printed, and no more than so many.
+    /// another moment: every entry, in the order printed, beginning with the first of the
+    /// head's moment, and no more than so many.
     fn bodies(&mut self, of: &[Head], most: usize, until: Nanos) -> Vec<Result<Vec<Entry>, String>>;
 
     fn budget(&self) -> Budget;

@@ -240,6 +240,8 @@ pub struct Reader {
     reading: Reading,
     /// The line before this one, where a fault may have been announced.
     before: String,
+    /// How many times it began to read a fault.
+    begun: u32,
 }
 
 impl Reader {
@@ -253,6 +255,13 @@ impl Reader {
     /// Whether it is between faults, with none half read.
     pub fn idle(&self) -> bool {
         matches!(self.reading, Reading::Plain)
+    }
+
+    /// How many times it began to read a fault, whether or not a fault came of it. A number
+    /// that is another after a line says that the line began one: what was being read before
+    /// it, if no fault was given, came to nothing.
+    pub fn begun(&self) -> u32 {
+        self.begun
     }
 
     /// Takes the next line. Gives a fault when this line shows that one has ended.
@@ -353,13 +362,16 @@ impl Reader {
             if let Some(call) = called(line).filter(|_| announced) {
                 let (kind, message) = thrown(&self.before);
                 self.before.clear();
+                self.begun = self.begun.wrapping_add(1);
                 self.reading = Reading::Thrown { kind, message, frames: vec![call], cause: None };
             }
             return None;
         }
         if first == b'T' && line.trim() == "Traceback (most recent call last):" {
+            self.begun = self.begun.wrapping_add(1);
             self.reading = Reading::Python(Vec::new());
         } else if first == b'p' && line.starts_with("panic: ") {
+            self.begun = self.begun.wrapping_add(1);
             self.reading = Reading::Panicked(line["panic: ".len()..].trim().to_string(), 0);
         } else {
             let mut cut = line.len().min(Reader::KEPT);

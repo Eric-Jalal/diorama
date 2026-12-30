@@ -258,6 +258,25 @@ fn a_reader_says_when_it_is_between_faults() {
 }
 
 #[test]
+fn a_reader_says_when_it_began_to_read_a_fault_whether_or_not_one_came_of_it() {
+    let mut reader = Reader::default();
+    assert_eq!(reader.begun(), 0);
+    // The beginning of a traceback, and no call under it: it came to nothing.
+    assert!(reader.feed("Traceback (most recent call last):").is_none());
+    assert_eq!((reader.begun(), reader.idle()), (1, false));
+    assert!(reader.feed("INFO nothing came of it").is_none());
+    assert_eq!((reader.begun(), reader.idle()), (1, true), "it is between faults again, and none was given");
+    // A fault begins with its first call, not with the line that announces it.
+    assert!(reader.feed("java.lang.IllegalStateException: no connection to the store").is_none());
+    assert_eq!(reader.begun(), 1);
+    assert!(reader.feed("\tat com.shop.cart.CartService.reserve(CartService.java:88)").is_none());
+    assert_eq!(reader.begun(), 2);
+    // The line that ends one may begin the next.
+    assert!(reader.feed("panic: out of cheese").is_some());
+    assert_eq!((reader.begun(), reader.idle()), (3, false));
+}
+
+#[test]
 fn a_fault_waits_for_the_thing_it_is_of_and_is_no_part_of_the_world_until_it_comes() {
     let fault: Fault = faults(JAVA).remove(0);
     let mut world = World::new();
