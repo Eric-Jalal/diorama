@@ -154,7 +154,10 @@ fn what_elasticsearch_is_asked_is_a_search_by_words_a_count_by_fields_and_one_co
     assert_eq!(heads.heads[1].at, START + SECOND + MILLI, "the moment, to the nanosecond");
     let call = reader.wire().calls[0].clone();
     assert_eq!(call.method, "POST");
-    assert_eq!(call.url, "http://es.test:9200/logs-*,filebeat-*/_search?ignore_unavailable=true&allow_no_indices=true");
+    assert_eq!(
+        call.url,
+        "http://es.test:9200/logs-*,filebeat-*/_search?ignore_unavailable=true&allow_no_indices=true&allow_partial_search_results=false"
+    );
     assert_eq!(
         call.headers,
         [
@@ -174,7 +177,9 @@ fn what_elasticsearch_is_asked_is_a_search_by_words_a_count_by_fields_and_one_co
     let filter = json!([
         {"range": {"@timestamp": {"gte": from, "lt": to, "format": "epoch_millis"}}},
         announcing,
-        {"term": {"kubernetes.namespace": "shop"}}
+        {"term": {"kubernetes.namespace": "shop"}},
+        {"exists": {"field": "kubernetes.namespace"}},
+        {"exists": {"field": "kubernetes.pod.name"}}
     ]);
     let asked = reader.wire().searches();
     assert_eq!(
@@ -302,6 +307,9 @@ fn what_elasticsearch_refuses_or_answers_in_part_is_said_and_taken_for_no_answer
     assert_eq!(slow.heads(slice, 100, true).unwrap_err(), "elasticsearch ran out of time and answered in part");
     let mut torn = reader(FakeElastic { ailing: Some("shard"), ..FakeElastic::default() }, Fields::ecs());
     assert_eq!(torn.count(slice, SECOND).unwrap_err(), "elasticsearch answered in part: 1 shards failed");
+    // A shard that is not there at all is counted neither as answering nor as failing.
+    let mut short = reader(FakeElastic { ailing: Some("unassigned"), ..FakeElastic::default() }, Fields::ecs());
+    assert_eq!(short.heads(slice, 100, true).unwrap_err(), "elasticsearch answered in part: 1 shards did not answer");
     let mut down = reader(FakeElastic { ailing: Some("down"), ..FakeElastic::default() }, Fields::ecs());
     assert!(down.bodies(&[], 64, slice.to).is_empty(), "nothing asked for, nothing sent");
     assert!(
@@ -312,4 +320,64 @@ fn what_elasticsearch_refuses_or_answers_in_part_is_said_and_taken_for_no_answer
     let mut mixed = reader(FakeElastic::default(), Fields::ecs());
     mixed.wire().fluent(PODS[0], START + SECOND, "java.lang.IllegalStateException: boom");
     assert_eq!(mixed.heads(slice, 100, true).unwrap().heads.len(), 0, "its lines are said under another name");
+}
+
+#[test]
+fn fields_named_as_they_are_stored_make_a_key_and_are_counted_by_their_whole_twins() {
+    // The key is given with the fields' own names, as the store holds them, with the ending
+    // of the twin that is kept whole or without it.
+    let own = [
+        "k8s/demo/pod/{kubernetes.namespace_name}/{kubernetes.pod_name}",
+        "k8s/demo/pod/{kubernetes.namespace_name.keyword}/{kubernetes.pod_name.keyword}",
+    ];
+    for own in own {
+        let mut store = FakeElastic::default();
+        for (place, line) in JAVA.lines().chain(["INFO carried on"]).enumerate() {
+            store.fluent(PODS[0], START + SECOND + place as Nanos * MILLI, line);
+        }
+        let key = Template::read(own).unwrap();
+        let mut reader = Elastic::new(store, "http://es.test:9200", "logstash-*", key, Fields::fluent(), Vec::new());
+        let slice = Slice { from: START, to: START + 60 * SECOND };
+        let heads = reader.heads(slice, 100, true).unwrap();
+        let keys: Vec<&str> = heads.heads.iter().map(|head| head.key.as_str()).collect();
+        assert_eq!(keys, ["k8s/demo/pod/shop/cart-1"; 3], "{own}");
+        let counted = reader.count(slice, 10 * SECOND).unwrap().unwrap();
+        assert_eq!(counted.of, [("k8s/demo/pod/shop/cart-1".to_string(), START, 3)], "{own}");
+        let sources = reader.wire().searches()[1]["aggs"]["lines"]["composite"]["sources"].clone();
+        assert_eq!(sources[0]["n0"]["terms"]["field"], "kubernetes.namespace_name.keyword");
+        assert_eq!(reader.bodies(&heads.heads[1..2], 64, START + 62 * SECOND)[0].as_ref().unwrap().len(), 8);
+    }
+}
+
+#[test]
+fn lines_of_one_millisecond_come_in_the_order_printed_whichever_way_they_were_asked_for() {
+    // A store that keeps time to the millisecond. One container prints a traceback within a
+    // millisecond, and 300 ms later another kind of traceback, within a millisecond too.
+    // Asked for the newest first, the end of each must still stand after its beginning.
+    let mut store = FakeElastic { nanos: false, ..FakeElastic::default() };
+    let mut offset = 0;
+    let mut lines: Vec<String> = Vec::new();
+    for round in 0..6 {
+        for (trace, at) in [(PYTHON, 0), (RAISED, 300)] {
+            for line in trace.lines().chain(["INFO carried on"]) {
+                store.ecs(PODS[0], START + (round * 2000 + at + 1000) * MILLI, line, offset);
+                lines.push(line.to_string());
+                offset += 80;
+            }
+        }
+    }
+    let all = told(faults(&lines.join("\n")));
+    assert_eq!(
+        all.iter().map(|fault| (fault.0.as_str(), fault.4)).collect::<Vec<_>>(),
+        [("KeyError", 6), ("ValueError", 6)]
+    );
+    let slice = Slice { from: START, to: START + 60 * SECOND };
+    let mut reader = reader(store, Fields::ecs());
+    let newest = reader.heads(slice, 100, true).unwrap().heads;
+    let oldest = reader.heads(slice, 100, false).unwrap().heads;
+    assert_eq!(newest, oldest, "the same lines in the same order");
+    assert!(newest[0].text.starts_with("Traceback") && newest[1].text.starts_with("KeyError"), "{:?}", &newest[..2]);
+    let mut narrow = Narrow::new(reader, Window::Between(START, START + 60 * SECOND)).lagging(0);
+    settle(&mut narrow, START + 120 * SECOND);
+    assert_eq!(told(narrow.faults(&name(0))), all, "neither is taken for the other");
 }

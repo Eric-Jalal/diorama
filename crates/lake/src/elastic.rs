@@ -28,6 +28,10 @@ pub struct Fields {
     /// The field of a line's place in its file, where a shipper wrote one: it puts the lines
     /// of one moment in order.
     pub order: String,
+    /// What is added to the name of a field of text to name its twin that is kept whole,
+    /// where the index has such twins: a field that is none of the known ones is counted and
+    /// picked by its twin.
+    pub twin: String,
 }
 
 impl Fields {
@@ -45,6 +49,7 @@ impl Fields {
             ],
             telling: vec![("kubernetes.container.name".into(), "kubernetes.container.name".into())],
             order: "log.offset".into(),
+            twin: String::new(),
         }
     }
 
@@ -63,6 +68,7 @@ impl Fields {
             ],
             telling: vec![("kubernetes.container_name".into(), "kubernetes.container_name.keyword".into())],
             order: "log.offset".into(),
+            twin: ".keyword".into(),
         }
     }
 
@@ -75,10 +81,18 @@ impl Fields {
     }
 
     /// The field a name of the key is read from, and the one it is counted by. A name that
-    /// is none of the known ones is taken to be a field itself.
+    /// is none of the known ones is taken to be a field itself: it is read under its name,
+    /// and counted by its twin that is kept whole where the index has twins, whether the
+    /// name was given with the twin's ending or without.
     fn of(&self, name: &str) -> (String, String) {
-        let known = self.names.iter().find(|(known, ..)| known == name);
-        known.map_or((name.to_string(), name.to_string()), |(_, read, counted)| (read.clone(), counted.clone()))
+        if let Some((_, read, counted)) = self.names.iter().find(|(known, ..)| known == name) {
+            return (read.clone(), counted.clone());
+        }
+        let read = match self.twin.as_str() {
+            "" => name,
+            twin => name.strip_suffix(twin).unwrap_or(name),
+        };
+        (read.to_string(), format!("{read}{}", self.twin))
     }
 }
 
@@ -107,8 +121,10 @@ pub struct Elastic<W: Wire> {
 }
 
 impl<W: Wire> Elastic<W> {
-    /// How many pages of counts are asked for at most in one counting.
+    /// How many pages of counts are asked for at most in one counting, and how many pairs of
+    /// a thing and a step a page holds.
     const PAGES: usize = 10;
+    const PAGE: usize = 1000;
 
     pub fn new(
         wire: W,
@@ -177,8 +193,14 @@ impl<W: Wire> Elastic<W> {
         json!({"range": {&self.fields.time: {"gte": from, "lt": to, "format": "epoch_millis"}}})
     }
 
+    /// What every line that is asked for has to have: the value that was said to be the only
+    /// one read, and a value in each field the key is made of. A store holds lines that are
+    /// of no pod, of a host or of another service: they are not what is asked for, and a
+    /// page must not be spent on them.
     fn picked(&self) -> Vec<Value> {
-        self.only.iter().map(|(field, value)| json!({"term": {field: value}})).collect()
+        let only = self.only.iter().map(|(field, value)| json!({"term": {field: value}}));
+        let keyed = self.key.names().into_iter().map(|name| json!({"exists": {"field": self.fields.of(name).0}}));
+        only.chain(keyed).collect()
     }
 
     /// The order lines are put in: by their moment, to the nanosecond where it is kept so,
@@ -195,7 +217,10 @@ impl<W: Wire> Elastic<W> {
     fn search(&self, body: Value) -> Call {
         let target: String =
             self.target.split(',').map(|part| encoded(part.trim()).replace("%2A", "*")).collect::<Vec<_>>().join(",");
-        let url = format!("{}/{target}/_search?ignore_unavailable=true&allow_no_indices=true", self.base);
+        // An answer in part is not wanted: where a shard cannot answer, Elasticsearch is to
+        // say so and not give what the others have.
+        let how = "ignore_unavailable=true&allow_no_indices=true&allow_partial_search_results=false";
+        let url = format!("{}/{target}/_search?{how}", self.base);
         Call::post(url, body.to_string()).with(&self.headers)
     }
 
@@ -254,9 +279,14 @@ fn read(answer: Result<Answer, String>) -> Result<Value, String> {
     if said["timed_out"] == true {
         return Err("elasticsearch ran out of time and answered in part".into());
     }
-    match said["_shards"]["failed"].as_u64() {
-        Some(failed) if failed > 0 => Err(format!("elasticsearch answered in part: {failed} shards failed")),
-        _ => Ok(said),
+    // A shard that failed is counted as failed; one that is not there is counted nowhere:
+    // then fewer answered than there are.
+    let shards = |name: &str| said["_shards"][name].as_u64().unwrap_or(0);
+    let (failed, missing) = (shards("failed"), shards("total").saturating_sub(shards("successful") + shards("failed")));
+    match (failed, missing) {
+        (0, 0) => Ok(said),
+        (0, missing) => Err(format!("elasticsearch answered in part: {missing} shards did not answer")),
+        (failed, _) => Err(format!("elasticsearch answered in part: {failed} shards failed")),
     }
 }
 
@@ -278,7 +308,7 @@ impl<W: Wire> Lake for Elastic<W> {
         let mut of = Vec::new();
         let mut after: Option<Value> = None;
         for _ in 0..Self::PAGES {
-            let mut composite = json!({"size": 1000, "sources": sources});
+            let mut composite = json!({"size": Self::PAGE, "sources": sources});
             if let Some(after) = after.take() {
                 composite["after"] = after;
             }
@@ -301,10 +331,13 @@ impl<W: Wire> Lake for Elastic<W> {
                 let (key, at, count) =
                     (self.key.fill(&named), bucket["key"]["at"].as_i64(), bucket["doc_count"].as_u64());
                 if let (Some(key), Some(at), Some(count)) = (key, at, count) {
-                    of.push((key, at * MILLI, count));
+                    of.push((key, at.saturating_mul(MILLI), count));
                 }
             }
-            after = lines.get("after_key").filter(|key| !key.is_null()).cloned();
+            // Elasticsearch gives a key to ask on from with every page that holds anything,
+            // the last too: a page that is not full is the last.
+            let full = lines["buckets"].as_array().is_some_and(|buckets| buckets.len() >= Self::PAGE);
+            after = lines.get("after_key").filter(|key| full && !key.is_null()).cloned();
             if after.is_none() {
                 return Ok(Some(Counted { of, whole: true }));
             }
@@ -327,8 +360,12 @@ impl<W: Wire> Lake for Elastic<W> {
         let call = self.search(body);
         let said = self.ask(vec![call]).pop().unwrap_or_else(|| Err("elasticsearch was not asked".into()))?;
         let hits = said["hits"]["hits"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        // Asked for the newest first, the lines come the newest first, those of one moment
+        // too: they are gone through backwards, so that the lines of a moment stand in the
+        // order they were printed.
+        let in_order: Vec<&Value> = if newest { hits.iter().rev().collect() } else { hits.iter().collect() };
         let mut heads = Vec::new();
-        for hit in hits {
+        for hit in in_order {
             let source = &hit["_source"];
             let text_of = |field: &str| at_field(source, field).and_then(Value::as_str).map(String::from);
             let key = self.key.fill(&|name| text_of(&self.fields.of(name).0));

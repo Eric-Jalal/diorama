@@ -237,7 +237,15 @@ impl FakeElastic {
         if let Some(ailing) = self.ailing {
             return match ailing {
                 "slow" => Answer { status: 200, body: json!({"took": 20000, "timed_out": true, "_shards": {"total": 3, "successful": 3, "failed": 0}, "hits": {"hits": []}}).to_string() },
-                "shard" => Answer { status: 200, body: json!({"took": 5, "timed_out": false, "_shards": {"total": 3, "successful": 2, "failed": 1}, "hits": {"hits": []}}).to_string() },
+                "shard" => Answer {
+                    status: 200,
+                    body: json!({"took": 5, "timed_out": false, "_shards": {"total": 3, "successful": 2, "failed": 1}, "hits": {"hits": []}}).to_string(),
+                },
+                // A shard that is not there is neither successful nor failed.
+                "unassigned" => Answer {
+                    status: 200,
+                    body: json!({"took": 5, "timed_out": false, "_shards": {"total": 5, "successful": 4, "skipped": 0, "failed": 0}, "hits": {"hits": []}}).to_string(),
+                },
                 _ => refuse(503, "cluster_block_exception", "blocked by: [SERVICE_UNAVAILABLE/1/state not recovered / initialized];"),
             };
         }
@@ -310,7 +318,8 @@ impl FakeElastic {
             let buckets: Vec<Value> =
                 rest.iter().take(page).map(|(key, count)| json!({"key": key, "doc_count": count})).collect();
             let mut lines = json!({"buckets": buckets});
-            if let Some((last, _)) = rest.iter().take(page).next_back().filter(|_| rest.len() > page) {
+            // A key to ask on from comes with every page that holds anything, the last too.
+            if let Some((last, _)) = rest.iter().take(page).next_back() {
                 lines["after_key"] = Value::Object(last.clone());
             }
             said["aggregations"] = json!({"lines": lines});
