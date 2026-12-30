@@ -28,13 +28,16 @@ impl Window {
     /// The stretch as it stands at a moment. A store has not yet got what was printed just
     /// now: what is asked for ends a while before now, on a whole second.
     pub fn bounds(self, now: Nanos, lag: Nanos) -> Slice {
-        let ready = (now - lag).div_euclid(SECOND) * SECOND;
+        // A stretch may be asked for by any program, with any moments: none of this may run
+        // over, whatever they are.
+        let whole = |moment: Nanos| moment.div_euclid(SECOND).saturating_mul(SECOND);
+        let ready = whole(now.saturating_sub(lag));
         match self {
-            Window::Last(span) => Slice { from: ready - span.div_euclid(SECOND) * SECOND, to: ready },
+            Window::Last(span) => Slice { from: ready.saturating_sub(whole(span)), to: ready },
             // A stretch that stands still begins and ends on whole seconds too, and takes in
             // the seconds it touches: stores count by the second.
             Window::Between(from, to) => {
-                let (from, to) = (from.div_euclid(SECOND) * SECOND, (to + SECOND - 1).div_euclid(SECOND) * SECOND);
+                let (from, to) = (whole(from), whole(to.saturating_add(SECOND - 1)));
                 Slice { from, to: to.min(ready).max(from) }
             }
         }
@@ -43,7 +46,7 @@ impl Window {
     pub fn span(self) -> Nanos {
         match self {
             Window::Last(span) => span,
-            Window::Between(from, to) => to - from,
+            Window::Between(from, to) => to.saturating_sub(from),
         }
     }
 
@@ -187,18 +190,32 @@ type Id = (Nanos, u64, u32);
 /// to announce nothing.
 #[derive(Default)]
 struct Handled {
-    set: HashSet<Id>,
+    /// What is dealt with, and of each whether it came as a head: a reading meets entries
+    /// that no asking has brought yet.
+    set: HashMap<Id, bool>,
     /// In the order they were dealt with, each with the round it was.
     order: VecDeque<(Id, u64)>,
     used: u64,
 }
 
 impl Handled {
-    /// Marks an entry as dealt with, in a round. Says whether it was not so before.
+    /// Marks a head that came as dealt with, in a round. Says whether it was not so before.
     fn add(&mut self, id: Id, round: u64) -> bool {
-        if !self.set.insert(id) {
+        match self.set.insert(id, true) {
+            Some(_) => false,
+            None => {
+                self.order.push_back((id, round));
+                true
+            }
+        }
+    }
+
+    /// Marks an entry that a reading met as dealt with. Says whether it was not so before.
+    fn met(&mut self, id: Id, round: u64) -> bool {
+        if self.set.contains_key(&id) {
             return false;
         }
+        self.set.insert(id, false);
         self.order.push_back((id, round));
         true
     }
@@ -532,8 +549,15 @@ impl<L: Lake> Narrow<L> {
                 // this part cannot be asked for, and is given up.
                 self.lose(slice.to - 1);
             }
-            brought = heads.heads.len();
-            self.bring(heads.heads, &mut pending, slice.to);
+            // Asked for the newest first, a page that does not hold all may end in the
+            // middle of its oldest moment, the first lines of that moment missing. Its heads
+            // would then be told apart wrongly, the second taken for the first. They are
+            // left for the asking of what is left, which begins with that moment whole.
+            let cut = heads.between.filter(|_| newest && heads.more).map(|(oldest, _)| oldest);
+            let mut came = heads.heads;
+            came.retain(|head| Some(head.at) != cut);
+            brought = came.len();
+            self.bring(came, &mut pending, slice.to);
         }
         // What was left behind is read back, the newest of it first, in a round that has room.
         self.gaps.iter_mut().for_each(|gap| gap.from = gap.from.max(bounds.from));
@@ -544,10 +568,12 @@ impl<L: Lake> Narrow<L> {
             match self.lake.heads(gap, budget.heads - brought, true) {
                 Ok(heads) => {
                     let oldest = heads.between.map(|(oldest, _)| oldest);
-                    // What is still left lies before the oldest that came; where that is no
-                    // further back than before, a moment holds more than can be asked for,
-                    // and the rest of that moment is given up.
+                    // What is still left lies at and before the oldest moment that came,
+                    // which may have come in part: it is asked for again, whole. Where that
+                    // is no further back than before, a moment holds more than can be asked
+                    // for at once, and that moment is given up.
                     self.gaps.pop();
+                    let mut came = heads.heads;
                     if let Some(oldest) = oldest.filter(|_| heads.more) {
                         let stuck = oldest + 1 >= gap.to;
                         if stuck {
@@ -557,10 +583,11 @@ impl<L: Lake> Narrow<L> {
                         if to > gap.from {
                             self.gaps.push(Slice { from: gap.from, to });
                         }
+                        came.retain(|head| head.at != oldest);
                     } else if heads.more {
                         self.lose(gap.to - 1);
                     }
-                    self.bring(heads.heads, &mut pending, gap.to);
+                    self.bring(came, &mut pending, gap.to);
                 }
                 Err(error) => failed = Some(error),
             }
@@ -679,8 +706,21 @@ impl<L: Lake> Narrow<L> {
             let nth = same.entry((head.stream.clone(), head.at, said)).or_default();
             let id = (head.at, said, *nth);
             *nth += 1;
-            let dealt = self.streams.get(&head.stream).is_some_and(|handled| handled.set.contains(&id));
-            if dealt || !known.insert((head.stream.clone(), id)) {
+            // One that is dealt with is not taken again. Where a reading met it before any
+            // asking brought it, it comes now for the first time: it is a line the store
+            // holds, and is counted as one.
+            if let Some(came) = self.streams.get_mut(&head.stream).and_then(|handled| handled.set.get_mut(&id)) {
+                if !*came {
+                    *came = true;
+                    self.seen.heads += 1;
+                    if self.uncounted {
+                        let step = head.at.div_euclid(self.step);
+                        *self.counted.entry(head.key.clone()).or_default().entry(step).or_default() += 1;
+                    }
+                }
+                continue;
+            }
+            if !known.insert((head.stream.clone(), id)) {
                 continue;
             }
             self.seen.heads += 1;
@@ -708,7 +748,8 @@ impl<L: Lake> Narrow<L> {
         let says: Vec<Option<String>> = pending
             .iter()
             .map(|held| {
-                let dealt = self.streams.get(&held.head.stream).is_some_and(|handled| handled.set.contains(&held.id));
+                let dealt =
+                    self.streams.get(&held.head.stream).is_some_and(|handled| handled.set.contains_key(&held.id));
                 let lines = unwrap_lines(&held.head.text);
                 (!dealt && lines.len() == 1).then(|| lines.into_iter().find(|line| announces(line))).flatten()
             })
@@ -759,7 +800,9 @@ impl<L: Lake> Narrow<L> {
         let (rounds, me, head) = (self.rounds, held.id, &held.head);
         let handled = self.streams.entry(head.stream.clone()).or_default();
         handled.used = rounds;
-        if handled.set.contains(&me) {
+        if let Some(came) = handled.set.get_mut(&me) {
+            // Met by a reading while it waited here: it came as a head all the same.
+            *came = true;
             return Sorted::Done;
         }
         let lines = unwrap_lines(&head.text);
@@ -851,7 +894,7 @@ impl<L: Lake> Narrow<L> {
             let mark = found.fault.mark();
             // A head that was counted by its sign before its body was read is not counted
             // again; any other fault in what was read is.
-            let fresh = self.streams.entry(head.stream.clone()).or_default().add(announcer, rounds);
+            let fresh = self.streams.entry(head.stream.clone()).or_default().met(announcer, rounds);
             if fresh {
                 self.record(&head.key, found.fault, entry.at);
             }
@@ -867,13 +910,14 @@ impl<L: Lake> Narrow<L> {
         handled.add(me, rounds);
         for ((entry, settled), id) in entries.iter().zip(&read.settled).zip(&ids) {
             if *settled && entry.at < end && worded(&entry.text) {
-                handled.add(*id, rounds);
+                handled.met(*id, rounds);
             }
         }
-        // The head is not among what its stream gave from its moment on: the store holds a
-        // moment of more lines than may be read, or no longer what it gave the head from.
-        // What follows it is not known, and that is said.
-        if !ids.contains(&me) {
+        // The head is not among what its stream gave from its moment on, or is the last of
+        // as many lines as may be read: the store holds a moment of more lines than that, or
+        // no longer what it gave the head from. What follows it is not known, and that is
+        // said.
+        if !ids.contains(&me) || (full && !followed(me, &ids)) {
             self.seen.unread += 1;
             self.lose(head.at);
         }

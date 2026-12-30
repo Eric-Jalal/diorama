@@ -18,14 +18,19 @@ pub struct Follow<L: Lake + Send + 'static> {
 /// The stretch a question asks for: from a moment to another, or with no end, as long a
 /// stretch as lies between that moment and now, moving on with time.
 fn asked(from: i64, to: Option<i64>, now: Nanos) -> Window {
-    // What is asked may come from any program: a moment that does not fit is taken as far as
-    // it goes.
-    let from = from.saturating_mul(MILLI);
+    // What is asked may come from any program. A moment before 1970 or beyond the year 2200
+    // is taken for the nearest that a store's clock holds: further off, the arithmetic of a
+    // stretch would not hold either.
+    let moment = |millis: i64| millis.saturating_mul(MILLI).clamp(0, FARTHEST);
+    let from = moment(from);
     match to {
-        Some(to) => Window::Between(from, to.saturating_mul(MILLI).max(from)),
-        None => Window::Last(now.saturating_sub(from).max(SECOND)),
+        Some(to) => Window::Between(from, moment(to).max(from)),
+        None => Window::Last(now.saturating_sub(from).clamp(SECOND, FARTHEST)),
     }
 }
+
+/// The beginning of the year 2200, in nanoseconds since 1970.
+const FARTHEST: Nanos = 7_258_118_400 * SECOND;
 
 impl<L: Lake + Send + 'static> Follow<L> {
     /// How long is waited at most before a store that did not answer is asked again.

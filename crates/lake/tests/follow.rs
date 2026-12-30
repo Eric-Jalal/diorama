@@ -93,6 +93,14 @@ fn a_lake_is_a_source_that_tells_faults_and_counts_and_shows_another_stretch_whe
     };
     assert!(hear(&heard, &mut world, &mut tally, &mut states, &back));
     assert_eq!(states, [SourceState::Live], "nothing failed on the way");
+    // Asked by any program for moments no clock holds, it takes the nearest it can and goes
+    // on: it neither stops nor shows a stretch turned inside out.
+    for (from, to) in [(i64::MIN, Some(i64::MAX)), ((now - hour) / MILLI, Some(i64::MAX)), (i64::MAX, None)] {
+        ask.send(Request::Window { from, to }).unwrap();
+    }
+    ask.send(Request::Window { from: (START - hour / 2) / MILLI, to: Some((START + hour / 2) / MILLI) }).unwrap();
+    assert!(hear(&heard, &mut world, &mut tally, &mut states, &shown), "{tally:?}");
+    assert_eq!(states, [SourceState::Live], "and it is still there to be asked");
 }
 
 #[test]
