@@ -124,7 +124,7 @@ milliseconds since 1970. A source that knows nothing of time ignores the questio
 [research/narrow.md](research/narrow.md).
 
 ```
-out  {"event":"tally","source":"logs","tally":{"what":"lines that may announce a fault","from":1798545600000,"step":15000,"steps":3,"of":[["dc/rack1/h7",[0,4,1]]],"follows":true,"whole":true,"note":""}}
+out  {"event":"tally","source":"logs","tally":{"what":"lines that may announce a fault","from":1798545600000,"step":15000,"steps":3,"of":[["dc/rack1/h7",[0,4,1]]],"found":[["dc/rack1/h7/fault-0",[0,1,0]]],"stretch":[1798545605000,1798545640000],"follows":true,"whole":true,"note":""}}
 in   {"ask":"window","from":1798545600000,"to":null}
 ```
 

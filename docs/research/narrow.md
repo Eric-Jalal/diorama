@@ -286,8 +286,9 @@ four centuries there and back.
   name with the same message; it counts a bare line that says the same.
 - **A traceback longer than three hundred lines is not read**, and one that ends with a
   line that holds none of the words is read every time and never counted by pairing.
-- Added 2026-12-30: **the count through time is told and not yet drawn.** A source says it
-  (D150); nothing on the screen shows it.
+- Added 2026-12-30: ~~**the count through time is told and not yet drawn.** A source says it
+  (D150); nothing on the screen shows it.~~ Obsolete since 2026-12-30: it is drawn as a strip of
+  time (D166 below).
 - **Sixteen different faults are kept for a thing**, as in the reading of files; further
   ones are counted as others.
 - **Ten seconds are allowed for a line to reach the store.** A line that arrives later than
@@ -897,3 +898,77 @@ of it; and it now counts how often faults were thrown: 603 times.
   the reader of whole logs takes the last of those lines for the one that announces. The
   line that comes as a head is the first, and it then announced nothing: such a fault is
   counted when a reading happens to hold it, and not every time it is thrown.
+
+## Added 2026-12-30: the strip of time
+
+![The simulated cluster with a store of logs beside it: a strip of bars at the foot of the screen, one for every ten seconds of the last quarter of an hour](../shots/75-time-strip.png)
+![A pod chosen: its own lines in the strip over all lines, its two faults on its card](../shots/76-time-strip-pod.png)
+![A fault chosen in a stretch that stands still: when it was first and last seen, and the times it was seen in the strip](../shots/77-time-strip-fault.png)
+
+The frames are of the simulated cluster with the made-up Loki of D158 beside it.
+
+**D166, 2026-12-30. The count through time is drawn as a strip at the foot of the screen.**
+([`strips`](https://github.com/Eric-Jalal/diorama/blob/0658ae98c5bfc3755ad16e7edd97c56e640da7ac/crates/app/src/hud.rs#L245), [`counts`](https://github.com/Eric-Jalal/diorama/blob/0658ae98c5bfc3755ad16e7edd97c56e640da7ac/crates/app/src/hud.rs#L83))
+A source that knows when things happened says so with a tally (D150); until now nothing
+drew it. It is drawn over the note at the foot of the screen, on a panel as solid as the
+card: a bar for every step of the stretch, as high as there was much in it, in the colour
+of what is unwell; under them when the stretch begins and ends, in UTC, and whether it ends
+now; over them what is counted, how many there are, and how far the reading of them has
+come. Where a thing is chosen, what of each bar is its own is drawn over it in the
+program's own colour: a pod has its own lines, what holds pods has theirs together, and a
+fault has the times it was seen. Under the pointer a bar says when it was and how much.
+Two stores make two strips.
+
+**D167, 2026-12-30. Keys move through time.** ([`moved`](https://github.com/Eric-Jalal/diorama/blob/0658ae98c5bfc3755ad16e7edd97c56e640da7ac/crates/app/src/hud.rs#L106),
+[`stretch`](https://github.com/Eric-Jalal/diorama/blob/0658ae98c5bfc3755ad16e7edd97c56e640da7ac/crates/app/src/app.rs#L293))
+`[` asks the sources for the stretch half its length earlier, `]` for the one half its
+length later, `\` for the one that ends now. A step later that would pass now is the
+stretch that ends now, and moves on with it. The keys are written in the strip, where the
+time is, and not among the other keys, which no longer fit the screen. The stretch is moved
+by its own length and not by the steps that cover it: moved there and back, it is where it
+was, by test. A source that knows nothing of time ignores the question; a store of logs
+takes back what it read of the stretch before and reads the new one from its end (D149).
+So the faults of an hour ago can be looked at on the map of now. What is shown beside them
+is still the cluster as it is now: only what was read out of logs has a time.
+
+**D168, 2026-12-30. A tally keeps apart what was counted and what was found in it.**
+([`Tally`](https://github.com/Eric-Jalal/diorama/blob/0658ae98c5bfc3755ad16e7edd97c56e640da7ac/crates/model/src/when.rs#L11), [`tally`](https://github.com/Eric-Jalal/diorama/blob/0658ae98c5bfc3755ad16e7edd97c56e640da7ac/crates/lake/src/narrow.rs#L1137))
+Lines that announce and faults are counts of different kinds: fifty lines may be five
+faults. They were told in one list and had to be told apart by their keys. Now a tally has
+what was counted (`of`) and what was found in it (`found`), and the strip adds only the
+first. It also says the stretch itself beside the steps that cover it: an hour that ends
+ten seconds ago touches sixty-one minutes, and what is moved is the hour. Its note is the
+one of D162, which speaks only of the stretch that is shown and so can stand in the strip
+as it is. And since a source may be any program, a tally that says it has more steps
+than a screen has points is taken to 4,096 of them, and its moments are added without
+overflow ([`STEPS`](https://github.com/Eric-Jalal/diorama/blob/0658ae98c5bfc3755ad16e7edd97c56e640da7ac/crates/model/src/when.rs#L44)).
+
+### Found on the way
+
+- The simulated cluster answered a question for the details of anything under a pod with a
+  made-up log, as if it were a container: also of a fault that stands in the pod. The card
+  of a fault read out of a store showed a log nobody printed. It makes one up for a
+  container only now ([`detail`](https://github.com/Eric-Jalal/diorama/blob/0658ae98c5bfc3755ad16e7edd97c56e640da7ac/crates/kube/src/sim.rs#L591)).
+
+### Tests added
+
+- In `crates/app/src/hud.rs`: the strip shows all that was counted and over it what is the
+  chosen thing's, for a pod, for what holds pods, for a fault, and for a thing that has
+  none; the stretch moves by half its length, there and back, and ends now at the latest.
+- In `crates/app/src/app.rs`: with a source that tells a count through time, the keys ask
+  every source for the stretch earlier, later, and the one that ends now; before any source
+  has told of time they ask for nothing; the strip is a panel, and the pointer on it is not
+  on the stage.
+- In `crates/model/tests/when.rs`: a tally that says absurd things of itself is not believed.
+- In `crates/kube/tests/sim.rs`: a fault in a pod has no made-up log.
+
+### The limits, added
+
+- **Only what was read out of logs has a time.** The cluster beside it is the cluster now:
+  a pod that was there an hour ago and is gone is not shown, and its faults wait (D139).
+- **The strip has no scale.** A bar is as high as its count is of the highest; the numbers
+  are under the pointer, not on an axis.
+- **Times are in UTC.** The machine's own zone is not read.
+- **Two strips at most** are drawn, the first two sources that told of time; the keys move
+  all sources but work out the stretch from the first.
+- **Not looked at in a window by a person yet:** the frames above were drawn to files.

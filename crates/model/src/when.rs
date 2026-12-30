@@ -18,6 +18,15 @@ pub struct Tally {
     pub steps: u32,
     /// For each thing, its count in each step.
     pub of: Vec<(Key, Vec<u32>)>,
+    /// What was made of what was counted: for each thing that was found in it, as a fault is
+    /// found among lines, how many times it was found in each step. These are counts of
+    /// another kind and are not added to the others.
+    #[serde(default)]
+    pub found: Vec<(Key, Vec<u32>)>,
+    /// The stretch itself, from a moment to another. The steps cover it: the first may begin
+    /// before it and the last end after it.
+    #[serde(default)]
+    pub stretch: (i64, i64),
     /// Whether the stretch ends now and moves on with time.
     #[serde(default)]
     pub follows: bool,
@@ -30,14 +39,27 @@ pub struct Tally {
 }
 
 impl Tally {
-    /// When the stretch ends.
+    /// How many steps are taken of a tally at most: a source may be any program, and one that
+    /// says it has more steps than a screen has points is not believed.
+    pub const STEPS: usize = 4096;
+
+    /// When the steps end.
     pub fn to(&self) -> i64 {
-        self.from + self.step * i64::from(self.steps)
+        self.from.saturating_add(self.step.saturating_mul(i64::from(self.steps)))
+    }
+
+    /// How many steps it has, as far as they are taken.
+    pub fn len(&self) -> usize {
+        (self.steps as usize).min(Tally::STEPS)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.steps == 0
     }
 
     /// The counts of every thing together, step by step.
     pub fn all(&self) -> Vec<u64> {
-        let mut sum = vec![0u64; self.steps as usize];
+        let mut sum = vec![0u64; self.len()];
         for (_, counts) in &self.of {
             for (total, count) in sum.iter_mut().zip(counts) {
                 *total += u64::from(*count);

@@ -222,6 +222,10 @@ fn details_come_for_pods_and_containers() {
     assert!(matches!(&log.sections[0], Section::Text { title, body } if title == "Log" && body.lines().count() == 14));
     assert!(sim.detail("k8s/demo/pod/none/none").is_none());
     assert!(sim.detail("nothing").is_none());
+    // What stands in a pod and is no container of it has no log: a fault, its own or one
+    // that another source read out of a store.
+    assert!(sim.detail(&format!("{}/fault", pod.key)).is_none());
+    assert!(sim.detail(&format!("{}/fault-loki-0", pod.key)).is_none());
 }
 
 #[test]

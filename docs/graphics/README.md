@@ -119,3 +119,6 @@ the commit they were written against.
   fault is named by the name that announces it, what is said in a line of JSON is one
   line, a fault that waits is told on. Marked in place: D139, D140, D143, D144, D146, D147,
   D148, D150, and a figure of the result of the narrowing.
+- 2026-12-30: D166 to D168 are in [../research/narrow.md](../research/narrow.md): the count through time
+  is drawn as a strip at the foot of the screen with the chosen thing's part over it, `[`,
+  `]` and `\` move through time, and a tally keeps apart what was counted and what was found.

@@ -1,6 +1,6 @@
 use crate::feeds::Feeds;
 use crate::stage::{Stage, tint};
-use diorama_model::{Detail, FAULT, FRAME, Key, Section, SourceState, Status};
+use diorama_model::{Detail, FAULT, FRAME, Key, Section, SourceState, Status, Tally, clock, utc};
 use diorama_render::{Painter, hex};
 
 use std::collections::HashSet;
@@ -75,6 +75,43 @@ pub struct Hud {
 enum Fold {
     Part(String),
     List(String),
+}
+
+/// The counts of a tally step by step: of all that was counted, and of what is chosen. What
+/// is chosen has its own counts if it is one of the things found (a fault: the times it was
+/// seen); else it has the counts of all it holds (a namespace: the lines of its pods).
+pub fn counts(tally: &Tally, stage: &Stage) -> (Vec<u64>, Vec<u64>) {
+    let steps = tally.len();
+    let (mut all, mut chosen) = (vec![0u64; steps], vec![0u64; steps]);
+    let selected = stage.selected.as_deref();
+    let found = |key: &str| tally.found.iter().find(|(found, _)| found == key);
+    for (key, series) in &tally.of {
+        let within = selected
+            .is_some_and(|selected| key == selected || stage.world.ancestors(key).any(|above| above.key == selected));
+        for (step, count) in series.iter().take(steps).enumerate() {
+            all[step] += u64::from(*count);
+            chosen[step] += u64::from(*count) * u64::from(within);
+        }
+    }
+    if let Some((_, series)) = selected.and_then(found) {
+        chosen = series.iter().take(steps).map(|count| u64::from(*count)).collect();
+        chosen.resize(steps, 0);
+    }
+    (all, chosen)
+}
+
+/// The stretch of time a step back or on from the one a tally shows, half its length at a
+/// time, or the one that ends now: from when, and to when if it stands still. A step on
+/// that would pass now is the stretch that ends now, and moves on with it.
+pub fn moved(tally: &Tally, way: i8, now: i64) -> (i64, Option<i64>) {
+    let (from, to) = tally.stretch;
+    let span = to.saturating_sub(from).max(1000);
+    let by = i64::from(way).saturating_mul(span / 2);
+    let (from, to) = (from.saturating_add(by), to.saturating_add(by));
+    match way <= 0 || to < now {
+        true if way != 0 => (from, Some(to)),
+        _ => (now.saturating_sub(span), None),
+    }
 }
 
 fn ink(color: u32, alpha: f32) -> [f32; 4] {
@@ -182,6 +219,7 @@ impl Hud {
 
         let title = self.title(painter, stage, feeds, [margin, margin], pad, step);
         painter.text(margin, tall - margin - step, note, 0.85, ink(FAINT, 1.0));
+        self.strips(painter, stage, feeds, pointer, tall - margin - step * 1.6, pad, step);
 
         let mut room = wide;
         if let Some(key) = stage.selected.clone() {
@@ -196,6 +234,84 @@ impl Hud {
         }
         if let Some(query) = self.search.clone() {
             self.finder(painter, stage, pointer, &query, step, room);
+        }
+    }
+
+    /// Paints the counts through time that sources told, each as a strip of bars over the
+    /// note at the foot of the screen: a bar for every step of the stretch, as high as there
+    /// was much in it, and over it in the program's own colour what of that is the chosen
+    /// thing's. Under the pointer a bar says when it was and how much.
+    #[allow(clippy::too_many_arguments)]
+    fn strips(
+        &mut self,
+        painter: &mut Painter,
+        stage: &Stage,
+        feeds: &Feeds,
+        pointer: &Pointer,
+        foot: f32,
+        pad: f32,
+        step: f32,
+    ) {
+        let unit = pointer.scale;
+        let wide = pointer.screen[0];
+        let (high, small) = (step * 2.2, 0.82);
+        let mut foot = foot;
+        for (source, tally) in feeds.tallies.iter().filter(|(_, tally)| !tally.is_empty()).take(2) {
+            let steps = tally.len();
+            let bar = ((wide * 0.42 - 2.0 * pad) / steps as f32).clamp(2.0 * unit, 8.0 * unit).floor();
+            let (inner, tall) = (bar * steps as f32, pad + step * 2.0 + high);
+            let area = [14.0 * unit, foot - tall, inner + 2.0 * pad, tall];
+            painter.rect(area, 12.0 * unit, ink(GROUND, 1.0));
+            self.panels.push(area);
+            let (x, top) = (area[0] + pad, area[1] + pad / 2.0);
+            let base = top + step + high;
+            let (all, chosen) = counts(tally, stage);
+            let most = all.iter().copied().max().unwrap_or(0).max(1) as f32;
+            // The bar under the pointer, if it is over the bars.
+            let over = [x, top + step, inner, high + step * 0.3];
+            let under = inside(over, pointer.cursor).then(|| (((pointer.cursor[0] - x) / bar) as usize).min(steps - 1));
+            let columns = (inner / (painter.font.advance * small)) as usize;
+            let head = match under {
+                Some(at) => {
+                    let begins = tally.from.saturating_add(tally.step.saturating_mul(at as i64));
+                    let of_chosen = if stage.selected.is_some() {
+                        format!(", {} of what is chosen", chosen[at])
+                    } else {
+                        String::new()
+                    };
+                    format!("{} to {}: {}{of_chosen}", clock(begins), clock(begins.saturating_add(tally.step)), all[at])
+                }
+                None => format!("{source} · {} · {}", tally.what, tally.note),
+            };
+            painter.text(x, top, &fit(&head, columns), small, ink(if under.is_some() { PLAIN } else { QUIET }, 1.0));
+            for at in 0..steps {
+                let height = |count: u64| match count {
+                    0 => 0.0,
+                    count => (count as f32 / most * high).max(1.5 * unit).round(),
+                };
+                let (whole, own) = (height(all[at]), height(chosen[at].min(all[at].max(chosen[at]))));
+                let left = x + bar * at as f32;
+                let width = (bar - unit).max(unit);
+                if under == Some(at) {
+                    painter.rect([left, top + step, width, high], 0.0, ink(BRIGHT, HOVER * 2.0));
+                }
+                painter.rect([left, base - whole, width, whole], 0.0, ink(UNWELL, 0.55));
+                painter.rect([left, base - own.min(high), width, own.min(high)], 0.0, ink(OWN, 1.0));
+            }
+            painter.rect([x, base, inner, unit], 0.0, ink(FAINT, 0.5));
+            // When the stretch begins and ends: the day once, then the time of day.
+            let (begins, ends) = tally.stretch;
+            let ends = format!("{} UTC{}", clock(ends), if tally.follows { " · now" } else { "" });
+            painter.text(x, base + step * 0.2, &utc(begins)[..16], small, ink(FAINT, 1.0));
+            let right = x + inner - painter.font.width(&ends, small);
+            painter.text(right, base + step * 0.2, &ends, small, ink(FAINT, 1.0));
+            // The keys that move through time, said where the time is.
+            let keys = "[ earlier · later ] · \\ now";
+            let middle = x + (inner - painter.font.width(keys, small)) / 2.0;
+            if middle > x + painter.font.width(&utc(begins)[..16], small) + pad {
+                painter.text(middle, base + step * 0.2, keys, small, ink(FAINT, 1.0));
+            }
+            foot = area[1] - 6.0 * unit;
         }
     }
 
@@ -834,5 +950,65 @@ mod tests {
         }
         let other = said(&hud, &stage, "db");
         assert!(other.contains(&"← api".to_string()), "the far end lists it too, as coming in: {other:?}");
+    }
+
+    /// A count through a minute in six steps: two pods of a namespace, and a fault found in one.
+    fn counted() -> Tally {
+        Tally {
+            what: "lines that may announce a fault".into(),
+            from: 1_798_545_600_000,
+            step: 10_000,
+            steps: 6,
+            of: vec![("shop/a".into(), vec![0, 4, 1, 0, 0, 2]), ("shop/b".into(), vec![3, 0, 0, 0, 0, 0])],
+            found: vec![("shop/a/fault-0".into(), vec![0, 2, 1, 0, 0, 0])],
+            stretch: (1_798_545_602_000, 1_798_545_657_000),
+            ..Tally::default()
+        }
+    }
+
+    #[test]
+    fn the_strip_shows_all_that_was_counted_and_over_it_what_is_the_chosen_things() {
+        use diorama_model::{Delta, Entity, fault_kinds};
+        let mut stage = Stage::new();
+        stage.world.apply_all(fault_kinds().map(Delta::Kind));
+        stage.world.apply(Delta::Put(Entity::new("shop", "thing")));
+        for pod in ["shop/a", "shop/b"] {
+            stage.world.apply(Delta::Put(Entity::new(pod, "thing").inside("shop")));
+        }
+        stage.world.apply(Delta::Put(Entity::new("shop/a/fault-0", FAULT).inside("shop/a")));
+        let tally = counted();
+        let all = [3, 4, 1, 0, 0, 2];
+        assert_eq!(counts(&tally, &stage), (all.to_vec(), vec![0; 6]), "with nothing chosen, all there is");
+        // A pod has its own lines; what holds pods has theirs together.
+        stage.selected = Some("shop/a".into());
+        assert_eq!(counts(&tally, &stage).1, [0, 4, 1, 0, 0, 2]);
+        stage.selected = Some("shop".into());
+        assert_eq!(counts(&tally, &stage), (all.to_vec(), all.to_vec()));
+        // A fault has the times it was seen, which are counts of another kind: they are shown
+        // over the lines and not added to them.
+        stage.selected = Some("shop/a/fault-0".into());
+        assert_eq!(counts(&tally, &stage), (all.to_vec(), vec![0, 2, 1, 0, 0, 0]));
+        stage.selected = Some("elsewhere".into());
+        assert_eq!(counts(&tally, &stage).1, [0; 6]);
+    }
+
+    #[test]
+    fn the_stretch_of_time_moves_by_half_its_length_and_ends_now_at_the_latest() {
+        let tally = counted();
+        let (from, to) = tally.stretch;
+        let now = to + 3_600_000;
+        // Back and on by half of the fifty-five seconds it is long, by the stretch itself and
+        // not by the steps that cover it: moved there and back, it is where it was.
+        assert_eq!(moved(&tally, -1, now), (from - 27_500, Some(to - 27_500)));
+        assert_eq!(moved(&tally, 1, now), (from + 27_500, Some(to + 27_500)));
+        // A step on that would pass now is the stretch that ends now, and moves on with it.
+        assert_eq!(moved(&tally, 1, to + 10_000), (to + 10_000 - 55_000, None));
+        assert_eq!(moved(&tally, 0, now), (now - 55_000, None), "and so is the stretch that is asked to end now");
+        let following = Tally { follows: true, ..tally };
+        assert_eq!(
+            moved(&following, -1, now),
+            (from - 27_500, Some(to - 27_500)),
+            "going back, a stretch stops following"
+        );
     }
 }

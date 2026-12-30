@@ -588,6 +588,14 @@ impl Sim {
         }
         let (pod, container) = key.rsplit_once('/')?;
         let owner = self.pods.get(pod)?;
+        // Only a container has a log, be it the pod's own, a sidecar or the one that ran
+        // first: a fault that stands in the pod, the pod's own or one another source read out
+        // of a store of logs, has none to make up.
+        let work = &WORKLOADS[owner.workload];
+        let runs = work.containers.iter().chain(work.sidecars).any(|name| *name == container);
+        if !runs && !(work.init && container == "migrate") {
+            return None;
+        }
         let mut log = String::new();
         for line in 0..14u64 {
             let moment = self.tick.saturating_sub(13 - line);
