@@ -12,10 +12,16 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The labels that tell one container's lines from another's, beside those the key is built
-/// from: where a line has them they are held to when its stream is read on.
-const TELLING: [&str; 3] = ["container", "stream", "filename"];
-/// Of how many containers the labels are kept at most.
+/// from: where a line has them they are held to when its stream is read on. A container is
+/// named so by the shippers that are in use: `container` by Promtail and Alloy,
+/// `container_name` and `k8s_container_name` where the names of Kubernetes or of
+/// OpenTelemetry are kept. Any other label that differs within a pod is taken to differ from
+/// line to line, as a level does.
+const TELLING: [&str; 5] = ["container", "container_name", "k8s_container_name", "stream", "filename"];
+/// Of how many containers the labels are kept at most, and of how many streams what they are
+/// indexed under. Past that all are let go of, and asked for again as they are needed.
 const CAME: usize = 20_000;
+const STREAMS: usize = 20_000;
 
 pub struct Loki<W: Wire> {
     wire: W,
@@ -167,6 +173,11 @@ impl<W: Wire> Loki<W> {
         serde_json::to_string(&told).unwrap_or_default()
     }
 
+    /// What was given to pick streams by, as its two parts: the selector, and what follows it.
+    pub fn selects(&self) -> (&str, &str) {
+        (self.selector(), self.steps())
+    }
+
     /// What follows the selector in what was given to pick streams by: steps that every line
     /// goes through, which may make the very labels a key is built from.
     fn steps(&self) -> &str {
@@ -175,15 +186,21 @@ impl<W: Wire> Loki<W> {
 
     /// The selector alone, without what may follow it.
     fn selector(&self) -> &str {
-        let mut quoted = false;
-        let mut before = ' ';
-        for (at, letter) in self.select.char_indices() {
-            match letter {
-                '"' if before != '\\' => quoted = !quoted,
-                '}' if !quoted => return &self.select[..=at],
-                _ => {}
+        // A value stands in double quotes, where a backslash takes the letter after it with
+        // it, or in backticks, where nothing does. A brace inside a value closes nothing.
+        let mut quote: Option<char> = None;
+        let mut letters = self.select.char_indices();
+        while let Some((at, letter)) = letters.next() {
+            match (quote, letter) {
+                (Some('"'), '\\') => {
+                    letters.next();
+                }
+                (Some(open), close) if open == close => quote = None,
+                (Some(_), _) => {}
+                (None, '"' | '`') => quote = Some(letter),
+                (None, '}') => return &self.select[..=at],
+                (None, _) => {}
             }
-            before = letter;
         }
         &self.select
     }
@@ -223,6 +240,12 @@ impl<W: Wire> Loki<W> {
                 let told = data.as_array().into_iter().flatten();
                 let streams =
                     told.filter_map(|stream| serde_json::from_value::<BTreeMap<String, String>>(stream.clone()).ok());
+                // Streams come and go with the pods that print them. What was told of them
+                // is not kept without end: past a number all is let go of, and what Loki
+                // says now is what is known.
+                if self.streams.len() > STREAMS {
+                    self.streams.clear();
+                }
                 self.streams.extend(streams.map(|mut stream| {
                     stream.retain(|name, _| !name.starts_with("__"));
                     stream

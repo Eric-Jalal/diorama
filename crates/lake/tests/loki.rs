@@ -441,3 +441,86 @@ fn a_container_whose_lines_lie_in_several_streams_is_read_whole() {
         "{read_on:?}"
     );
 }
+
+#[test]
+fn a_selector_whose_values_hold_braces_and_quotes_is_told_from_what_follows_it() {
+    // A pattern in backticks with a repetition in braces, and after the selector a filter.
+    let mut loki = FakeLoki::default();
+    for (place, line) in JAVA.lines().chain(["INFO carried on"]).enumerate() {
+        let labels = [("namespace", "shop"), ("pod", "cart-7f9c4d2b1a-x8k2p"), ("container", "app")];
+        loki.print(&labels, &[], START + SECOND + place as Nanos * MILLI, line);
+    }
+    let selects = [
+        r#"{pod=~`cart-[a-f0-9]{8,10}-\w{5}`} != "healthz""#,
+        r#"{pod=~"cart-[a-f0-9]{8,10}-\\w{5}", namespace="shop"} != "healthz""#,
+        r#"{namespace="shop", pod=~"cart-.+\\"} != "healthz""#,
+    ];
+    for select in &selects[..2] {
+        let mut reader = Loki::new(std::mem::take(&mut loki), "http://loki.test:3100", select, key(), Vec::new());
+        let slice = Slice { from: START, to: START + 60 * SECOND };
+        let heads = reader.heads(slice, 100, true).unwrap();
+        assert_eq!(heads.heads.len(), 1, "{select}");
+        let body = reader.bodies(&heads.heads, 64, START + 62 * SECOND).remove(0).unwrap();
+        assert_eq!(body.len(), 8, "{select}");
+        let asked = reader.wire().queries();
+        assert_eq!(
+            asked.last().unwrap(),
+            r#"{container="app", namespace="shop", pod="cart-7f9c4d2b1a-x8k2p"} != "healthz""#,
+            "what follows the selector, and nothing of the selector, is carried on: {select}"
+        );
+        loki = std::mem::take(reader.wire());
+    }
+    // A value that ends in a backslash that is itself written with one: the quote after it
+    // closes the value.
+    let reader = Loki::new(loki, "http://loki.test:3100", selects[2], key(), Vec::new());
+    assert_eq!(reader.selects(), (r#"{namespace="shop", pod=~"cart-.+\\"}"#, r#"!= "healthz""#));
+}
+
+#[test]
+fn lines_of_one_moment_in_one_stream_come_in_the_order_printed_whichever_way_they_were_asked_for() {
+    // A shipper that stamps a batch with one moment: a traceback's two ends share it.
+    let mut loki = FakeLoki::default();
+    let labels = [("namespace", "shop"), ("pod", "cart-1"), ("container", "app")];
+    for round in 0..3 {
+        for line in PYTHON.lines().chain(["INFO carried on"]) {
+            loki.print(&labels, &[], START + (round + 1) * SECOND, line);
+        }
+    }
+    let mut reader = reader(loki);
+    let slice = Slice { from: START, to: START + 60 * SECOND };
+    let newest = reader.heads(slice, 100, true).unwrap().heads;
+    let oldest = reader.heads(slice, 100, false).unwrap().heads;
+    assert_eq!(newest, oldest);
+    let said: Vec<&str> = newest.iter().map(|head| head.text.as_str()).collect();
+    assert_eq!(said, ["Traceback (most recent call last):", "KeyError: 'acc-991'"].repeat(3));
+}
+
+#[test]
+fn two_containers_of_a_pod_are_told_apart_by_the_name_their_shipper_gave_the_label() {
+    // A shipper that keeps the names of OpenTelemetry: the container is `k8s_container_name`.
+    let mut loki = FakeLoki::default();
+    let mut printed: Vec<Vec<String>> = vec![Vec::new(), Vec::new()];
+    for round in 0..6 {
+        for (container, trace) in [(0, JAVA), (1, NODE)] {
+            for (place, line) in trace.lines().chain(["INFO carried on"]).enumerate() {
+                let name = ["app", "sidecar"][container];
+                let labels = [("k8s_namespace_name", "shop"), ("k8s_pod_name", "cart-1"), ("k8s_container_name", name)];
+                // The lines of the two lie between each other in time.
+                loki.print(
+                    &labels,
+                    &[],
+                    START + SECOND + round * 100 * MILLI + (place * 2 + container) as Nanos * MILLI,
+                    line,
+                );
+                printed[container].push(line.to_string());
+            }
+        }
+    }
+    let key = Template::read("k8s/demo/pod/{k8s_namespace_name}/{k8s_pod_name}").unwrap();
+    let reader = Loki::new(loki, "http://loki.test:3100", r#"{k8s_namespace_name=~".+"}"#, key, Vec::new());
+    let mut narrow = Narrow::new(reader, Window::Between(START, START + 60 * SECOND)).lagging(0);
+    settle(&mut narrow, START + 120 * SECOND);
+    let mut all = faults(&printed[0].join("\n"));
+    all.extend(faults(&printed[1].join("\n")));
+    assert_eq!(told(narrow.faults("k8s/demo/pod/shop/cart-1")), told(all), "each container read by itself");
+}
