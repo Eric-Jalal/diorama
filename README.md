@@ -77,6 +77,9 @@ cargo run -p diorama -- --plain --by node             # set out by node: a node 
 cargo run -p diorama -- --file my-estate.jsonl --kube CONTEXT --inside net/dev/apps
 cargo run -p diorama -- --feed "python3 examples/docker/feed.py"
 cargo run -p diorama -- --kube CONTEXT --logs all.log            # log lines, each "key<TAB>line": faults are counted and shown
+cargo run -p diorama -- --kube CONTEXT --loki https://loki.example.com --tenant team-a --auth LOKI_PROOF
+cargo run -p diorama -- --kube CONTEXT --elastic https://es.example.com:9200 --auth ES_PROOF --since 2h
+cargo run -p diorama -- --kube CONTEXT --cloudwatch eu-north-1 --profile reader
 cargo run -p diorama -- --file examples/shapes/roles.jsonl   # every shape for what a thing does
 cargo run -p diorama -- --legend aws                         # every kind of thing AWS has, as it is drawn
 cargo run -p diorama -- --file examples/aws/estate.jsonl     # a made-up AWS account; examples/gcp for Google Cloud
@@ -85,6 +88,20 @@ cargo run -p diorama -- --help
 
 Towards a cluster Diorama only reads: `get`, `list`, `watch` and logs. The context must be
 named; it never uses whichever one happens to be current.
+
+A store of logs (Loki, Elasticsearch, CloudWatch Logs) is not read either: it is asked how
+many lines announce a fault, for those lines, and once for each new fault for what was
+printed after its line. Of two million made-up lines one in 668 came over, and the faults
+found were those that reading all of them finds. What is shown is a stretch of time:
+`--since 15m`, moving on with now, or `--from` and `--to`. Who asks is named: the variable
+that holds the proof, the profile whose keys sign. See [docs/research/narrow.md](docs/research/narrow.md).
+To try it without a store, a made-up Loki that holds lines for the pods of the simulated
+cluster, and the map asking it:
+
+```
+cargo run -p diorama -- --plain --dump 1 | cargo run -p diorama-lake --example made-up-loki -- 3100
+cargo run -p diorama -- --plain --loki http://127.0.0.1:3100
+```
 
 ## Use
 

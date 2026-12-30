@@ -12,8 +12,9 @@ mod window;
 use diorama_catalog::{Legend, Provider};
 use diorama_feed::{Fixed, Lines, Logs, Pipe};
 use diorama_kube::{By, Cluster, Options, Sim};
+use diorama_lake::{CloudWatch, Elastic, Fields, Follow, Http, Keys, Loki, Template, Window};
 use diorama_layout::View;
-use diorama_model::{Delta, Source, World};
+use diorama_model::{Delta, Source, World, length, moment};
 use feeds::Feeds;
 use shot::Shot;
 use std::io::Write;
@@ -60,6 +61,27 @@ diorama: a cluster mapped into space
   --log KEY=FILE               log lines that are all one thing's
                                both may be given more than once, beside any other source
 
+  --loki URL                   a Loki that holds the logs. It is not read: it is asked how many lines
+                               announce a fault, for those lines, and once for each new fault for what
+                               was printed after its line. May be given more than once
+  --elastic URL                an Elasticsearch, asked the same way
+  --cloudwatch REGION          CloudWatch Logs in a Region, asked the same way
+    --select TEXT              which logs: for Loki a selector of streams ({namespace=\"shop\"}), for
+                               Elasticsearch a pattern of indices (logs-*), for CloudWatch a log group
+    --as KEY                   the key of the thing a line is of, with the line's labels or fields in
+                               braces (k8s/NAME/pod/{namespace}/{pod}, NAME being the one cluster shown)
+    --auth VARIABLE            the name of the variable of the environment that holds what proves who
+                               asks: a whole Authorization value, user:password, or a token. Never the
+                               secret itself: it is not sent in the clear to another machine
+    --tenant ID                for Loki, whose logs: sent as X-Scope-OrgID
+    --fields ecs|fluent        for Elasticsearch, how the shipper named things (ecs)
+    --profile NAME             for CloudWatch, whose keys sign: a profile of the shared credentials
+                               file, or env for AWS_ACCESS_KEY_ID and the others. It has to be said
+                               each of these follows the store it is about
+  --since LENGTH               how far back from now the logs of a store are read, as 15m, 2h or 1d;
+                               then they are followed, and what lies further back is let go (15m)
+  --from TIME --to TIME        or a stretch that stands still, as 2026-12-29T10:00:00Z
+
   --dump SECONDS               print the world as lines of JSON after watching this long, and stop
 
   --shot FILE.png              draw one frame to a file instead of opening a window
@@ -79,6 +101,32 @@ diorama: a cluster mapped into space
                                takes the settings of --shot, and draws no file unless --shot is given
 ";
 
+/// The last moment, and the longest length of time, that is taken: in milliseconds since
+/// 1970, the first day of 2200. Stores count time in nanoseconds, which run out in 2262.
+const FARTHEST: i64 = 7_258_118_400_000;
+
+/// Which kind of store of logs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Keeps {
+    Loki,
+    Elastic,
+    CloudWatch,
+}
+
+/// A store of logs that is to be asked: where it is, and what was said of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Store {
+    keeps: Keeps,
+    /// Its address, or for CloudWatch its Region.
+    at: String,
+    select: Option<String>,
+    key: Option<String>,
+    auth: Option<String>,
+    tenant: Option<String>,
+    fields: Option<String>,
+    profile: Option<String>,
+}
+
 struct Plan {
     nodes: usize,
     seed: u64,
@@ -89,6 +137,11 @@ struct Plan {
     /// Files of log lines, each with the thing all its lines are of, or with none where each
     /// line names its thing.
     logs: Vec<(Option<String>, PathBuf)>,
+    /// The stores of logs to ask, and the stretch of time to ask them for: so far back from
+    /// now, or from a moment to another, in milliseconds.
+    stores: Vec<Store>,
+    since: Option<i64>,
+    between: (Option<i64>, Option<i64>),
     kubeconfig: Option<PathBuf>,
     namespace: Option<String>,
     inside: Option<String>,
@@ -98,6 +151,15 @@ struct Plan {
     view: View,
     dump: Option<f32>,
     shot: Option<Shot>,
+}
+
+/// The log group the pods of a cluster are logged to where nothing else was said: the one
+/// Container Insights writes. A cluster is often known by its ARN, as Amazon's own tool
+/// names the context of one; the log group has the cluster's name alone, which the ARN ends
+/// with.
+fn insights(cluster: &str) -> String {
+    let name = cluster.rsplit_once("cluster/").map_or(cluster, |(_, name)| name);
+    format!("/aws/containerinsights/{name}/application")
 }
 
 impl Plan {
@@ -112,6 +174,102 @@ impl Plan {
         };
         sources.extend(self.logs.iter().map(logs));
         sources
+    }
+
+    /// The one cluster that is shown, by its name in keys: logs are taken to be its pods'
+    /// unless it is said otherwise.
+    fn cluster(&self) -> Option<&str> {
+        match (self.clusters.as_slice(), self.files.is_empty() && self.feeds.is_empty() && self.plain) {
+            ([one], _) => Some(one),
+            ([], true) => Some("demo"),
+            _ => None,
+        }
+    }
+
+    /// The stretch of time the stores are asked for.
+    fn window(&self) -> Window {
+        const MILLI: i64 = 1_000_000;
+        match self.between {
+            (Some(from), Some(to)) => Window::Between(from * MILLI, to * MILLI),
+            _ => Window::Last(self.since.unwrap_or(15 * 60_000) * MILLI),
+        }
+    }
+
+    /// The stores of logs as sources. What is needed to ask one is looked up now: a key, a
+    /// variable, a profile. `of` gives the variables of the environment.
+    fn lakes(&self, of: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Box<dyn Source>>, String> {
+        let mut sources: Vec<Box<dyn Source>> = Vec::new();
+        for store in &self.stores {
+            let cluster = self.cluster();
+            let key = match (&store.key, cluster) {
+                (Some(key), _) => key.clone(),
+                (None, Some(cluster)) => format!("k8s/{cluster}/pod/{{namespace}}/{{pod}}"),
+                (None, None) => return Err("--as is needed: of which cluster's pods are these logs?".into()),
+            };
+            let key = Template::read(&key).map_err(|error| format!("--as: {error}"))?;
+            let mut headers: Vec<(String, String)> = Vec::new();
+            if let Some(variable) = &store.auth {
+                let kept = of(variable).filter(|kept| !kept.trim().is_empty());
+                let kept = kept.ok_or_else(|| format!("--auth: the variable {variable} is not set"))?;
+                headers.push(("Authorization".into(), diorama_lake::proof(&kept)));
+            }
+            // A second store of a kind is told from the first by its number.
+            let kind = match store.keeps {
+                Keeps::Loki => "loki",
+                Keeps::Elastic => "elasticsearch",
+                Keeps::CloudWatch => "cloudwatch",
+            };
+            let before = sources.iter().filter(|source| source.name().starts_with(kind)).count();
+            let name = if before == 0 { kind.to_string() } else { format!("{kind} {}", before + 1) };
+            let window = self.window();
+            let source: Box<dyn Source> = match store.keeps {
+                Keeps::Loki => {
+                    headers.extend(store.tenant.iter().map(|tenant| ("X-Scope-OrgID".to_string(), tenant.clone())));
+                    let all = match &self.namespace {
+                        Some(namespace) => format!("{{namespace=\"{namespace}\"}}"),
+                        None => "{namespace=~\".+\"}".to_string(),
+                    };
+                    let select = store.select.clone().unwrap_or(all);
+                    Box::new(
+                        Follow::new(Loki::new(Http::new(4)?, &store.at, &select, key, headers), window).named(&name),
+                    )
+                }
+                Keeps::Elastic => {
+                    let named = store.fields.as_deref().unwrap_or("ecs");
+                    let fields = Fields::named(named).ok_or("--fields is ecs or fluent")?;
+                    let usual = if named == "ecs" { "logs-*,filebeat-*" } else { "logstash-*,fluent-bit*" };
+                    let target = store.select.as_deref().unwrap_or(usual);
+                    let mut lake = Elastic::new(Http::new(4)?, &store.at, target, key, fields, headers);
+                    if let Some(namespace) = &self.namespace {
+                        lake = lake.only("namespace", namespace);
+                    }
+                    Box::new(Follow::new(lake, window).named(&name))
+                }
+                Keeps::CloudWatch => {
+                    let whose = store.profile.as_deref().ok_or(
+                        "--profile is needed: whose keys sign what CloudWatch is asked? a profile of the credentials file, or env",
+                    )?;
+                    let keys = match whose {
+                        "env" => Keys::of_variables(of)?,
+                        profile => {
+                            let home = of("HOME").unwrap_or_default();
+                            let path = of("AWS_SHARED_CREDENTIALS_FILE").unwrap_or(format!("{home}/.aws/credentials"));
+                            let file = std::fs::read_to_string(&path).map_err(|error| format!("{path}: {error}"))?;
+                            Keys::of_profile(&file, profile)?
+                        }
+                    };
+                    let group = match (&store.select, cluster) {
+                        (Some(group), _) => group.clone(),
+                        (None, Some(cluster)) => insights(cluster),
+                        (None, None) => return Err("--select is needed: which log group?".into()),
+                    };
+                    let lake = CloudWatch::new(Http::new(1)?, &store.at, &group, key, keys)?;
+                    Box::new(Follow::new(lake, window).named(&name))
+                }
+            };
+            sources.push(source);
+        }
+        Ok(sources)
     }
 
     fn described(&self) -> Vec<Box<dyn Source>> {
@@ -188,6 +346,9 @@ fn plan(mut words: impl Iterator<Item = String>) -> Result<Option<Plan>, String>
         files: Vec::new(),
         feeds: Vec::new(),
         logs: Vec::new(),
+        stores: Vec::new(),
+        since: None,
+        between: (None, None),
         kubeconfig: None,
         namespace: None,
         inside: None,
@@ -213,6 +374,45 @@ fn plan(mut words: impl Iterator<Item = String>) -> Result<Option<Plan>, String>
                 let named: String = number(&word, words.next())?;
                 let (thing, path) = named.split_once('=').ok_or("--log is KEY=FILE")?;
                 plan.logs.push((Some(thing.to_string()), path.into()));
+            }
+            "--loki" | "--elastic" | "--cloudwatch" => {
+                let keeps = match word.as_str() {
+                    "--loki" => Keeps::Loki,
+                    "--elastic" => Keeps::Elastic,
+                    _ => Keeps::CloudWatch,
+                };
+                let at: String = number(&word, words.next())?;
+                let none = (None, None, None, None, None, None);
+                let (select, key, auth, tenant, fields, profile) = none;
+                plan.stores.push(Store { keeps, at, select, key, auth, tenant, fields, profile });
+            }
+            "--select" | "--as" | "--auth" | "--tenant" | "--fields" | "--profile" => {
+                let said: String = number(&word, words.next())?;
+                let about = format!("{word} follows the store it is about: --loki, --elastic or --cloudwatch");
+                let store = plan.stores.last_mut().ok_or(about)?;
+                let place = match word.as_str() {
+                    "--select" => &mut store.select,
+                    "--as" => &mut store.key,
+                    "--auth" => &mut store.auth,
+                    "--tenant" => &mut store.tenant,
+                    "--fields" => &mut store.fields,
+                    _ => &mut store.profile,
+                };
+                *place = Some(said);
+            }
+            "--since" => {
+                let said: String = number(&word, words.next())?;
+                let long = length(&said).filter(|long| *long <= FARTHEST);
+                plan.since = Some(long.ok_or("--since is a length of time, as 15m, 2h or 1d")?);
+            }
+            "--from" | "--to" => {
+                let said: String = number(&word, words.next())?;
+                let at = moment(&said).filter(|at| (0..=FARTHEST).contains(at));
+                let at = at.ok_or(format!("{word} is a moment, as 2026-12-29T10:00:00Z"))?;
+                match word.as_str() {
+                    "--from" => plan.between.0 = Some(at),
+                    _ => plan.between.1 = Some(at),
+                }
             }
             "--kubeconfig" => plan.kubeconfig = Some(number::<String>(&word, words.next())?.into()),
             "--namespace" => plan.namespace = Some(number(&word, words.next())?),
@@ -257,6 +457,12 @@ fn plan(mut words: impl Iterator<Item = String>) -> Result<Option<Plan>, String>
             other => return Err(format!("{other} is not something diorama knows; try --help")),
         }
     }
+    match plan.between {
+        (Some(from), Some(to)) if to <= from => return Err("--to is later than --from".into()),
+        (Some(_), None) | (None, Some(_)) => return Err("--from and --to are given together".into()),
+        (Some(_), Some(_)) if plan.since.is_some() => return Err("--since, or --from and --to: not both".into()),
+        _ => {}
+    }
     shot.view = plan.view;
     plan.shot = (shot.path.is_some() || shot.bench > 0).then_some(shot);
     Ok(Some(plan))
@@ -274,7 +480,14 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let sources = plan.sources();
+    let mut sources = plan.sources();
+    match plan.lakes(&|name| std::env::var(name).ok()) {
+        Ok(lakes) => sources.extend(lakes),
+        Err(error) => {
+            eprintln!("diorama: {error}");
+            return ExitCode::from(2);
+        }
+    }
     let done = match (&plan.shot, plan.dump) {
         (_, Some(seconds)) => dump(sources, seconds),
         (Some(shot), None) => shot::shoot(sources, shot),
@@ -380,5 +593,92 @@ mod tests {
         assert_eq!(plan.logs[1], (Some("k8s/demo/pod/shop/api-1".to_string()), PathBuf::from("/tmp/api.log")));
         assert_eq!(plan.sources().len(), 3, "the simulated cluster, and each file of logs beside it");
         assert!(super::plan(words("--log /tmp/api.log")).is_err_and(|error| error.contains("KEY=FILE")));
+    }
+
+    #[test]
+    fn stores_of_logs_are_named_with_what_is_said_of_each() {
+        let line = "--plain --loki http://localhost:3100 --tenant team-a --select {app=\"shop\"} \
+                    --elastic https://es.example.com:9200 --fields fluent --auth ES_PROOF \
+                    --cloudwatch eu-north-1 --profile env --as k8s/demo/pod/{namespace}/{pod} --since 2h";
+        let plan = plan(words(line)).unwrap().unwrap();
+        assert_eq!(plan.stores.len(), 3);
+        let loki = &plan.stores[0];
+        assert_eq!(
+            (loki.keeps, loki.at.as_str(), loki.tenant.as_deref()),
+            (Keeps::Loki, "http://localhost:3100", Some("team-a"))
+        );
+        assert_eq!((loki.select.as_deref(), loki.auth.as_deref()), (Some("{app=\"shop\"}"), None));
+        let elastic = &plan.stores[1];
+        assert_eq!(
+            (elastic.keeps, elastic.fields.as_deref(), elastic.auth.as_deref()),
+            (Keeps::Elastic, Some("fluent"), Some("ES_PROOF"))
+        );
+        let cloudwatch = &plan.stores[2];
+        assert_eq!(
+            (cloudwatch.keeps, cloudwatch.at.as_str(), cloudwatch.profile.as_deref()),
+            (Keeps::CloudWatch, "eu-north-1", Some("env"))
+        );
+        assert_eq!(cloudwatch.key.as_deref(), Some("k8s/demo/pod/{namespace}/{pod}"));
+        assert_eq!(plan.window(), Window::Last(7_200_000_000_000));
+        // What proves who asks is looked up by name, and each store becomes a source.
+        let kept = |name: &str| match name {
+            "ES_PROOF" => Some("reader:secret".to_string()),
+            "AWS_ACCESS_KEY_ID" => Some("AKIDEXAMPLE".to_string()),
+            "AWS_SECRET_ACCESS_KEY" => Some("example".to_string()),
+            _ => None,
+        };
+        let names: Vec<String> = plan.lakes(&kept).unwrap().iter().map(|source| source.name()).collect();
+        assert_eq!(names, ["loki", "elasticsearch", "cloudwatch"]);
+        assert!(
+            plan.lakes(&|_| None).is_err_and(|error| error.contains("ES_PROOF is not set")),
+            "a secret that is not there"
+        );
+        let twice = super::plan(words("--plain --loki http://a:3100 --loki http://b:3100")).unwrap().unwrap();
+        let names: Vec<String> = twice.lakes(&|_| None).unwrap().iter().map(|source| source.name()).collect();
+        assert_eq!(names, ["loki", "loki 2"]);
+        assert_eq!(twice.window(), Window::Last(900_000_000_000), "a quarter of an hour, if nothing is said");
+    }
+
+    #[test]
+    fn what_a_store_needs_and_is_not_given_is_said() {
+        let wrong = |line: &str| super::plan(words(line)).err().unwrap_or_default();
+        assert!(wrong("--select logs-*").contains("follows the store it is about"));
+        assert!(wrong("--loki").contains("needs a value"));
+        assert!(wrong("--loki http://a --since soon").contains("length of time"));
+        assert!(wrong("--loki http://a --from yesterday --to 2026-12-29T10:00:00Z").contains("is a moment"));
+        assert!(wrong("--loki http://a --from 2026-12-29T10:00:00Z").contains("given together"));
+        assert!(wrong("--loki http://a --from 2026-12-29T10:00:00Z --to 2026-12-29T09:00:00Z").contains("later than"));
+        assert!(
+            wrong("--loki http://a --since 1h --from 2026-12-29T10:00:00Z --to 2026-12-29T11:00:00Z")
+                .contains("not both")
+        );
+        // A moment or a length that does not fit the clock of a store is refused, not wrapped round;
+        // and so is a day its month does not have.
+        assert!(wrong("--loki http://a --from 2026-12-29T10:00:00Z --to 2300-01-01T00:00:00Z").contains("is a moment"));
+        assert!(wrong("--loki http://a --since 110000d").contains("length of time"));
+        assert!(wrong("--loki http://a --from 2026-02-30T10:00:00Z --to 2026-03-01T00:00:00Z").contains("is a moment"));
+        let still = super::plan(words("--plain --loki http://a --from 2026-12-29T10:00:00Z --to 2026-12-29T11:00:00Z"));
+        let still = still.unwrap().unwrap();
+        assert_eq!(still.window(), Window::Between(1_798_538_400_000_000_000, 1_798_542_000_000_000_000));
+        let built = |line: &str| match super::plan(words(line)).unwrap().unwrap().lakes(&|_| None) {
+            Ok(_) => String::new(),
+            Err(error) => error,
+        };
+        // With two simulated clusters, or two real ones, it has to be said whose pods the logs are of.
+        assert!(built("--loki http://a").contains("--as is needed"));
+        assert!(built("--kube one --kube two --loki http://a").contains("--as is needed"));
+        assert_eq!(built("--kube one --loki http://a"), "", "with one cluster they are its");
+        assert!(built("--plain --loki http://a --as k8s/{pod").contains("--as: "));
+        assert!(built("--plain --elastic http://a --fields beats").contains("ecs or fluent"));
+        // Keys are never taken without being named.
+        assert!(built("--plain --cloudwatch eu-north-1").contains("--profile is needed"));
+        assert!(built("--plain --cloudwatch eu-north-1 --profile env").contains("AWS_ACCESS_KEY_ID"));
+        assert!(built("--plain --cloudwatch Europe --profile env").contains("AWS_ACCESS_KEY_ID"));
+        // The log group of a cluster's pods is named after the cluster, not after its ARN.
+        assert_eq!(super::insights("demo"), "/aws/containerinsights/demo/application");
+        assert_eq!(
+            super::insights("arn:aws:eks:eu-north-1:123456789012:cluster/demo"),
+            "/aws/containerinsights/demo/application"
+        );
     }
 }

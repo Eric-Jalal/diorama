@@ -1,94 +1,10 @@
-use diorama_lake::{Budget, Lake, MILLI, Memory, Nanos, Narrow, SECOND, Window};
+mod common;
+
+use common::*;
+use diorama_lake::{
+    Body, Budget, Counted, Head, Heads, Lake, MILLI, Memory, Nanos, Narrow, SECOND, Slice, Spent, Window,
+};
 use diorama_model::{Delta, Entity, FAULT, Fault, World, fault_kinds, faults};
-
-const JAVA: &str = "12:00:02 ERROR c.s.cart.CartController - request failed
-java.lang.IllegalStateException: no connection to the store
-\tat com.shop.cart.CartService.reserve(CartService.java:88)
-\tat com.shop.cart.CartController.add(CartController.java:41)
-\tat org.springframework.web.servlet.FrameworkServlet.service(FrameworkServlet.java:885)
-Caused by: java.sql.SQLTransientConnectionException: pool timed out after 30000ms
-\tat com.zaxxer.hikari.pool.HikariPool.getConnection(HikariPool.java:197)
-\t... 12 more";
-
-const OTHER: &str = "java.lang.IllegalArgumentException: no such item 5521
-\tat com.shop.cart.Items.find(Items.java:23)
-\tat com.shop.cart.CartController.add(CartController.java:39)";
-
-const PYTHON: &str = "Traceback (most recent call last):
-  File \"/app/ledger/api.py\", line 52, in post_entry
-    balance = accounts[entry.account]
-  File \"/app/ledger/store.py\", line 17, in __getitem__
-    return self.rows[key]
-KeyError: 'acc-991'";
-
-const RAISED: &str = "Traceback (most recent call last):
-  File \"/app/ledger/api.py\", line 71, in close
-    raise ValueError(\"the books do not balance\")
-ValueError: the books do not balance";
-
-const GO: &str = "panic: runtime error: invalid memory address or nil pointer dereference
-[signal SIGSEGV: segmentation violation code=0x1 addr=0x18 pc=0x4a2f1d]
-
-goroutine 34 [running]:
-panic({0x6f1a20, 0x9c2a10})
-\t/usr/local/go/src/runtime/panic.go:884 +0x213
-main.(*Gateway).route(0x0, {0x7ffd1c2e, 0x9})
-\t/src/cmd/gateway/route.go:42 +0x1d
-main.main()
-\t/src/cmd/gateway/main.go:17 +0x25
-exit status 2";
-
-const NODE: &str = "TypeError: Cannot read properties of undefined (reading 'id')
-    at getUser (/app/src/users.js:14:22)
-    at /app/src/server.js:40:5
-    at Layer.handle [as handle_request] (/app/node_modules/express/lib/router/layer.js:95:5)";
-
-/// Lines that are no fault.
-const PLAIN: [&str; 6] = [
-    "INFO handled request path=/v1/items status=200 took=12ms",
-    "GET /healthz 200 1ms",
-    "DEBUG cache hit key=item-4411",
-    "INFO posted entry=17",
-    "handled request path=/v1/cart status=201 took=31ms",
-    "",
-];
-
-/// Lines that hold a word that announces a fault, and announce nothing.
-const WORDED: [&str; 3] = [
-    "WARN retrying: Error talking to the cache, attempt #",
-    "INFO no Exception was raised by nightly check #",
-    "    Error: indented, and so no line that announces (#)",
-];
-
-/// A number after another, the same every time: what is random here is so only in looks.
-struct Dice(u64);
-
-impl Dice {
-    fn roll(&mut self, below: usize) -> usize {
-        self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
-        ((self.0 >> 33) as usize) % below
-    }
-}
-
-const START: Nanos = 1_798_545_600 * SECOND;
-
-/// A log of ordinary lines with faults among them, as lines. One line in sixty-four holds a
-/// word that announces and is no fault.
-fn log(dice: &mut Dice, lines: usize, traces: &[&str], every: usize) -> Vec<String> {
-    let mut out = Vec::new();
-    while out.len() < lines {
-        if dice.roll(every) == 0 {
-            out.extend(traces[dice.roll(traces.len())].lines().map(String::from));
-            // A line at the margin after it: no log ends on a fault for long.
-            out.push("INFO carried on".into());
-        } else if dice.roll(64) == 0 {
-            out.push(WORDED[dice.roll(WORDED.len())].replace('#', &dice.roll(1000).to_string()));
-        } else {
-            out.push(PLAIN[dice.roll(PLAIN.len())].to_string());
-        }
-    }
-    out
-}
 
 /// Prints lines to a stream of a lake, a few milliseconds apart, from a moment on.
 fn print(lake: &mut Memory, dice: &mut Dice, stream: &str, key: &str, lines: &[String], from: Nanos) -> Nanos {
@@ -98,24 +14,6 @@ fn print(lake: &mut Memory, dice: &mut Dice, stream: &str, key: &str, lines: &[S
         lake.print(stream, key, at, line);
     }
     at
-}
-
-/// What is known of a fault, to compare by: all but the order they were found in.
-fn told(mut found: Vec<Fault>) -> Vec<(String, String, usize, Option<String>, u32)> {
-    found.sort_by(|one, other| (&one.kind, &one.message).cmp(&(&other.kind, &other.message)));
-    found.into_iter().map(|fault| (fault.kind, fault.message, fault.frames.len(), fault.cause, fault.times)).collect()
-}
-
-/// Rounds until nothing waits to be read on from.
-fn settle<L: Lake>(narrow: &mut Narrow<L>, now: Nanos) -> Vec<Delta> {
-    let mut deltas = Vec::new();
-    for _ in 0..200 {
-        deltas.extend(narrow.round(now).unwrap().deltas);
-        if narrow.settled() {
-            return deltas;
-        }
-    }
-    panic!("it never settles");
 }
 
 #[test]
@@ -454,14 +352,16 @@ fn of_more_heads_than_may_be_brought_over_at_once_the_rest_is_read_back_in_later
         let mut narrow = Narrow::new(lake, Window::Between(START, START + 60 * SECOND)).lagging(0);
         let round = narrow.round(START + 120 * SECOND).unwrap();
         let (seen, found) = (narrow.seen(), narrow.faults("pod/cart"));
-        assert_eq!((seen.heads, found[0].times), (100, 100), "the newest hundred came, and are what is counted");
+        // The oldest of the newest hundred is asked for again with what is left: the page
+        // may have ended in the middle of its moment.
+        assert_eq!((seen.heads, found[0].times), (99, 99), "the newest came, and are what is counted");
         assert!(!narrow.settled());
         let tally = round.tally.unwrap();
         assert!(tally.note.contains("reading back from 12:00:07"), "{}", tally.note);
         // A store that counts has counted all four hundred already; one that cannot has
         // counted what came, and says that there is at least that.
         let counted: u32 = tally.of.iter().find(|(key, _)| key == "pod/cart").unwrap().1.iter().sum();
-        assert_eq!((counted, tally.whole), if uncounted { (100, false) } else { (400, true) });
+        assert_eq!((counted, tally.whole), if uncounted { (99, false) } else { (400, true) });
         let mut last = None;
         while !narrow.settled() {
             last = narrow.round(START + 120 * SECOND).unwrap().tally.or(last);
@@ -522,6 +422,7 @@ fn how_much_of_a_lake_comes_over() {
         }
         let took = began.elapsed();
         let same = (0..200).all(|pod| told(narrow.faults(&format!("pod/{pod}"))) == whole[pod]);
+        let thrown: u32 = whole.iter().flatten().map(|fault| fault.4).sum();
         let (seen, lake) = (narrow.seen(), narrow.lake());
         let spent = lake.spent();
         println!("a store asked {}:", if broad { "for words only" } else { "narrowly" });
@@ -538,6 +439,7 @@ fn how_much_of_a_lake_comes_over() {
         println!("  the store looked through {} bytes to answer", spent.looked);
         println!("  {seen:?}");
         println!("  the same faults as reading all of it: {same}; took {took:?}, the store's own looking included");
+        println!("  faults were thrown {thrown} times, as reading all of it counts them");
     }
 }
 
@@ -606,4 +508,604 @@ fn heads_that_wait_for_one_of_their_kind_to_be_read_are_counted_when_it_is() {
         assert_eq!(&told(narrow.faults(&format!("pod/{pod}"))), all, "pod {pod}");
     }
     assert_eq!(narrow.seen().unread, 0);
+}
+
+/// A lake that answers as the one in memory does, but for what a test has it answer otherwise.
+struct Odd {
+    lake: Memory,
+    /// The next asking for heads gives nothing, and says that there is more.
+    nowhere: bool,
+    /// The next count is said not to be all there is.
+    partly: bool,
+    /// What a stream printed is given without the line it was asked from.
+    headless: bool,
+}
+
+impl Odd {
+    fn of(lake: Memory) -> Odd {
+        Odd { lake, nowhere: false, partly: false, headless: false }
+    }
+}
+
+impl Lake for Odd {
+    fn name(&self) -> String {
+        self.lake.name()
+    }
+
+    fn count(&mut self, slice: Slice, step: Nanos) -> Result<Option<Counted>, String> {
+        let partly = std::mem::take(&mut self.partly);
+        Ok(self.lake.count(slice, step)?.map(|counted| Counted { whole: counted.whole && !partly, ..counted }))
+    }
+
+    fn heads(&mut self, slice: Slice, most: usize, newest: bool) -> Result<Heads, String> {
+        let heads = self.lake.heads(slice, most, newest)?;
+        Ok(if std::mem::take(&mut self.nowhere) {
+            Heads { heads: Vec::new(), more: true, between: None }
+        } else {
+            heads
+        })
+    }
+
+    fn bodies(&mut self, of: &[Head], most: usize, until: Nanos) -> Vec<Result<Body, String>> {
+        let mut bodies = self.lake.bodies(of, most, until);
+        if self.headless {
+            for (head, body) in of.iter().zip(&mut bodies) {
+                if let Ok(body) = body {
+                    body.entries.retain(|entry| entry.text != head.text);
+                }
+            }
+        }
+        bodies
+    }
+
+    fn budget(&self) -> Budget {
+        self.lake.budget()
+    }
+
+    fn spent(&self) -> Spent {
+        self.lake.spent()
+    }
+}
+
+#[test]
+fn a_line_printed_twice_in_one_moment_is_two_lines() {
+    // A store that keeps time to the millisecond, and a program that throws the same thing
+    // twice within one: the same lines stand twice in one moment of one stream.
+    for uncounted in [false, true] {
+        let mut lake = if uncounted { Memory::new().uncounted() } else { Memory::new() };
+        let mut lines = Vec::new();
+        for round in 0..20 {
+            for _ in 0..2 {
+                for line in OTHER.lines().chain(["INFO carried on"]) {
+                    lake.print("cart", "pod/cart", START + (round + 1) * SECOND, line);
+                    lines.push(line.to_string());
+                }
+            }
+        }
+        let mut narrow = Narrow::new(lake, Window::Between(START, START + 60 * SECOND)).lagging(0);
+        let mut tally = None;
+        for _ in 0..50 {
+            tally = narrow.round(START + 120 * SECOND).unwrap().tally.or(tally);
+        }
+        let all = told(faults(&lines.join("\n")));
+        assert_eq!(all[0].4, 40);
+        assert_eq!(told(narrow.faults("pod/cart")), all, "forty, as reading all of it gives");
+        let tally = tally.unwrap();
+        let counted: u32 = tally.of.iter().find(|(key, _)| key == "pod/cart").unwrap().1.iter().sum();
+        assert_eq!((counted, tally.whole), (40, true), "and forty lines that announce, whoever counts");
+    }
+}
+
+#[test]
+fn what_was_given_up_is_said_and_is_no_longer_said_when_it_has_left_the_stretch() {
+    for uncounted in [false, true] {
+        let mut lake = if uncounted { Memory::new().uncounted() } else { Memory::new() };
+        for (line, text) in JAVA.lines().chain(["INFO carried on"]).enumerate() {
+            lake.print("cart", "pod/cart", START + SECOND + line as Nanos * MILLI, text);
+        }
+        // A store that says there is more, and gives nothing to go on from.
+        let mut narrow = Narrow::new(Odd::of(lake), Window::Last(60 * SECOND)).lagging(0);
+        narrow.lake_mut().nowhere = true;
+        let tally = narrow.round(START + 10 * SECOND).unwrap().tally.unwrap();
+        assert!(tally.note.ends_with(", some not read"), "{}", tally.note);
+        assert_eq!(tally.whole, !uncounted, "a store that counted has counted all the same");
+        // While the moment it was given up at is in the stretch, it stays said.
+        let tally = narrow.round(START + 30 * SECOND).unwrap().tally.unwrap();
+        assert!(tally.note.ends_with(", some not read"), "{}", tally.note);
+        // The stretch moves on past it: all that is in it now was read.
+        let tally = narrow.round(START + 100 * SECOND).unwrap().tally.unwrap();
+        assert!(!tally.note.contains("not read") && tally.whole, "{}", tally.note);
+    }
+    // The same of a count that was not all there is.
+    let mut lake = Memory::new();
+    lake.print("cart", "pod/cart", START + SECOND, "java.lang.IllegalStateException: boom");
+    let mut narrow = Narrow::new(Odd::of(lake), Window::Last(60 * SECOND)).lagging(0);
+    narrow.lake_mut().partly = true;
+    let tally = narrow.round(START + 10 * SECOND).unwrap().tally.unwrap();
+    assert!(!tally.whole && tally.note.starts_with("at least 1 "), "{}", tally.note);
+    let tally = narrow.round(START + 100 * SECOND).unwrap().tally.unwrap();
+    assert!(tally.whole && tally.note.starts_with("0 in the store"), "{}", tally.note);
+}
+
+#[test]
+fn a_head_that_is_not_among_what_its_stream_gave_is_said_not_to_be_read() {
+    let mut lake = Memory::new();
+    for (line, text) in JAVA.lines().chain(["INFO carried on"]).enumerate() {
+        lake.print("cart", "pod/cart", START + SECOND + line as Nanos * MILLI, text);
+    }
+    let mut narrow = Narrow::new(Odd::of(lake), Window::Between(START, START + 60 * SECOND)).lagging(0);
+    narrow.lake_mut().headless = true;
+    let mut tally = None;
+    for _ in 0..5 {
+        tally = narrow.round(START + 120 * SECOND).unwrap().tally.or(tally);
+    }
+    let seen = narrow.seen();
+    assert_eq!((seen.unread, seen.faults), (1, 0), "{seen:?}");
+    let note = tally.unwrap().note;
+    assert!(note.ends_with(", some not read"), "{note}");
+}
+
+#[test]
+fn a_beginning_that_nothing_came_of_does_not_name_the_fault_after_it() {
+    // A line that begins a traceback and is followed by none; then a fault, and under it at
+    // once another. Read from the first line, the fault is not the traceback's, and the line
+    // that ended it is not the end of a traceback: it announces a fault of its own.
+    let once = [
+        "Traceback (most recent call last):",
+        "INFO nothing came of it",
+        "java.lang.IllegalStateException: no connection to the store",
+        "\tat com.shop.cart.CartService.reserve(CartService.java:88)",
+        "\tat com.shop.cart.CartController.add(CartController.java:41)",
+        "java.lang.IllegalArgumentException: no such item 5521",
+        "\tat com.shop.cart.Items.find(Items.java:23)",
+        "INFO carried on",
+    ];
+    let mut lake = Memory::new();
+    let mut lines: Vec<String> = Vec::new();
+    for text in once {
+        lake.print("cart", "pod/cart", START + SECOND + lines.len() as Nanos * MILLI, text);
+        lines.push(text.to_string());
+    }
+    let mut narrow = Narrow::new(lake, Window::Last(3600 * SECOND)).lagging(0);
+    settle(&mut narrow, START + 10 * SECOND);
+    assert_eq!(told(narrow.faults("pod/cart")), told(faults(&lines.join("\n"))), "each once");
+    // The second fault again, later: it is still known for a fault.
+    for round in 1..=3 {
+        for text in &once[5..] {
+            let at = START + round * 20 * SECOND + lines.len() as Nanos * MILLI;
+            narrow.lake_mut().print("cart", "pod/cart", at, text);
+            lines.push(text.to_string());
+        }
+        settle(&mut narrow, START + (round * 20 + 10) * SECOND);
+    }
+    let all = told(faults(&lines.join("\n")));
+    assert_eq!(all.iter().map(|fault| fault.4).collect::<Vec<_>>(), [4, 1]);
+    assert_eq!(told(narrow.faults("pod/cart")), all);
+}
+
+#[test]
+fn a_fault_cut_off_where_a_reading_ends_is_left_for_its_own_head() {
+    // A fault of eleven lines, and under it at once another with a cause. As many lines as
+    // may be read after a head end in the middle of the second.
+    let first = [
+        "java.lang.IllegalStateException: no connection to the store",
+        "\tat com.shop.cart.CartService.reserve(CartService.java:88)",
+        "\tat com.shop.cart.CartController.add(CartController.java:41)",
+        "\tat com.shop.web.Filters.auth(Filters.java:19)",
+        "\tat com.shop.web.Filters.trace(Filters.java:33)",
+        "\tat com.shop.web.Server.handle(Server.java:71)",
+        "\tat com.shop.web.Server.accept(Server.java:52)",
+        "\tat com.shop.web.Server.run(Server.java:40)",
+        "Caused by: java.sql.SQLTransientConnectionException: pool timed out after 30000ms",
+        "\tat com.zaxxer.hikari.pool.HikariPool.getConnection(HikariPool.java:197)",
+        "\t... 12 more",
+    ];
+    let second = [
+        "java.lang.IllegalArgumentException: no such item 5521",
+        "\tat com.shop.cart.Items.find(Items.java:23)",
+        "\tat com.shop.cart.CartController.add(CartController.java:39)",
+        "\tat com.shop.web.Server.handle(Server.java:71)",
+        "Caused by: java.io.IOException: no space left on the device",
+        "\tat java.io.FileOutputStream.write(FileOutputStream.java:1)",
+        "INFO carried on",
+    ];
+    let lines: Vec<String> = first.iter().chain(&second).map(|line| line.to_string()).collect();
+    let all = told(faults(&lines.join("\n")));
+    assert_eq!(all[0].2, 3, "the second has three calls, and a cause: {all:?}");
+    assert!(all[0].3.is_some());
+    // Followed as it is printed, with room for two heads a round: the first fault's head and
+    // its cause come, and the second fault's head is left for a later round.
+    let lake = Memory::new().with(Budget { heads: 2, bodies: 4, lines: 13 });
+    let mut narrow = Narrow::new(lake, Window::Last(3600 * SECOND)).lagging(0);
+    narrow.round(START).unwrap();
+    for (place, line) in lines.iter().enumerate() {
+        narrow.lake_mut().print("cart", "pod/cart", START + SECOND + place as Nanos * MILLI, line);
+    }
+    let round = narrow.round(START + 10 * SECOND).unwrap();
+    assert!(round.failed.is_none() && !narrow.settled());
+    assert_eq!(narrow.faults("pod/cart").len(), 1, "the first fault, and not half of the second");
+    settle(&mut narrow, START + 10 * SECOND);
+    assert_eq!(told(narrow.faults("pod/cart")), all, "the second is read from its own head, whole");
+}
+
+/// Prints a line to the one stream of a lake that is being followed, a millisecond after the
+/// one before, and keeps it for the reading of all of it.
+fn say(narrow: &mut Narrow<Memory>, at: &mut Nanos, lines: &mut Vec<String>, text: &str) {
+    *at += MILLI;
+    narrow.lake_mut().print("cart", "pod/cart", *at, text);
+    lines.push(text.to_string());
+}
+
+/// What is compared of faults where one is counted many times and each time says another
+/// number: what was thrown, how many calls it has, and how many times it was seen.
+fn kinds(found: Vec<Fault>) -> Vec<(String, usize, u32)> {
+    told(found).into_iter().map(|fault| (fault.0, fault.2, fault.4)).collect()
+}
+
+#[test]
+fn what_was_dealt_with_is_not_forgotten_while_it_may_be_read_again() {
+    // One body a round. A fault whose head has to wait, round after round, behind newer ones
+    // of other kinds; and after it in its stream thousands of one fault, counted by their
+    // sign meanwhile. When its turn comes, the lines after it hold faults that were counted.
+    let lake = Memory::new().with(Budget { heads: 5000, bodies: 1, lines: 300 });
+    let mut narrow = Narrow::new(lake, Window::Last(3600 * SECOND)).lagging(0);
+    let (mut lines, mut at): (Vec<String>, Nanos) = (Vec::new(), START);
+    // The fault that is thrown in thousands is three lines long: the eight lines that are
+    // read after the head that waited hold one of them whole.
+    let stock = |narrow: &mut Narrow<Memory>, at: &mut Nanos, lines: &mut Vec<String>| {
+        for _ in 0..1500 {
+            let item = lines.len();
+            say(narrow, at, lines, &format!("java.lang.IllegalStateException: no stock for item {item}"));
+            say(narrow, at, lines, "\tat com.shop.cart.CartService.reserve(CartService.java:88)");
+            say(narrow, at, lines, "INFO carried on");
+        }
+    };
+    for text in NODE.lines().chain(["done"]) {
+        say(&mut narrow, &mut at, &mut lines, text);
+    }
+    stock(&mut narrow, &mut at, &mut lines);
+    for text in GO.lines().chain(["done"]) {
+        say(&mut narrow, &mut at, &mut lines, text);
+    }
+    // The newest is read on from first: the panic, then one of the many.
+    at += SECOND;
+    narrow.round(at).unwrap();
+    narrow.round(at).unwrap();
+    assert_eq!(narrow.seen().waiting, 1, "the oldest still waits");
+    // Three rounds, each with fifteen hundred more of the many and one of a new kind.
+    for kind in ["Timeout", "Refused", "Closed"] {
+        stock(&mut narrow, &mut at, &mut lines);
+        say(&mut narrow, &mut at, &mut lines, &format!("com.shop.net.{kind}Exception: upstream"));
+        let call = format!("\tat com.shop.net.Client.{}(Client.java:12)", kind.to_lowercase());
+        say(&mut narrow, &mut at, &mut lines, &call);
+        say(&mut narrow, &mut at, &mut lines, "INFO carried on");
+        at += SECOND;
+        narrow.round(at).unwrap();
+        assert_eq!(narrow.seen().waiting, 1, "the oldest still waits, behind the {kind}");
+    }
+    settle(&mut narrow, at);
+    let all = kinds(faults(&lines.join("\n")));
+    assert_eq!(all.iter().find(|fault| fault.0 == "java.lang.IllegalStateException").unwrap().2, 6000);
+    assert_eq!(kinds(narrow.faults("pod/cart")), all, "none of the many is counted twice");
+}
+
+#[test]
+fn a_head_whose_calls_come_after_more_set_in_lines_than_are_first_read_is_read_further() {
+    // What was thrown says more over further lines, set in, before its calls begin.
+    let mut lines: Vec<String> = vec!["org.postgresql.util.PSQLException: the statement failed".into()];
+    lines.extend((1..=9).map(|line| format!("  Detail: line {line} of what the database said")));
+    lines.push("\tat org.postgresql.core.QueryExecutor.execute(QueryExecutor.java:310)".into());
+    lines.push("\tat com.shop.ledger.Entries.post(Entries.java:57)".into());
+    lines.push("INFO carried on".into());
+    let all = told(faults(&lines.join("\n")));
+    assert_eq!((all.len(), all[0].2), (1, 2), "a fault with two calls: {all:?}");
+    let mut lake = Memory::new();
+    for (place, line) in lines.iter().enumerate() {
+        lake.print("ledger", "pod/ledger", START + SECOND + place as Nanos * MILLI, line);
+    }
+    let mut narrow = Narrow::new(lake, Window::Between(START, START + 60 * SECOND)).lagging(0);
+    settle(&mut narrow, START + 120 * SECOND);
+    assert_eq!(told(narrow.faults("pod/ledger")), all);
+    assert_eq!(narrow.lake().bodies, 2, "eight lines said too little; the next reading was enough");
+}
+
+#[test]
+fn a_line_that_announced_nothing_is_looked_at_again_though_it_had_to_wait_for_it() {
+    // A line that announces, and nothing under it: sixty-three times. The sixty-fourth time
+    // calls stand under it. One body a round, and a newer head of another kind goes first.
+    let lake = Memory::new().with(Budget { heads: 1000, bodies: 1, lines: 300 });
+    let mut narrow = Narrow::new(lake, Window::Last(3600 * SECOND)).lagging(0);
+    let (mut lines, mut at): (Vec<String>, Nanos) = (Vec::new(), START);
+    let slow = "java.util.concurrent.TimeoutException: the cache was slow";
+    say(&mut narrow, &mut at, &mut lines, slow);
+    say(&mut narrow, &mut at, &mut lines, "INFO went on without it");
+    at += SECOND;
+    settle(&mut narrow, at);
+    assert_eq!((narrow.lake().bodies, narrow.seen().nothing), (1, 0), "looked at once: it announced nothing");
+    for _ in 0..62 {
+        say(&mut narrow, &mut at, &mut lines, slow);
+        say(&mut narrow, &mut at, &mut lines, "INFO went on without it");
+    }
+    at += SECOND;
+    settle(&mut narrow, at);
+    assert_eq!((narrow.lake().bodies, narrow.seen().nothing), (1, 62), "sixty-two times more, and not read");
+    // The sixty-fourth, this time a fault; and after it another kind of fault, newer.
+    say(&mut narrow, &mut at, &mut lines, slow);
+    say(&mut narrow, &mut at, &mut lines, "\tat com.shop.cache.Client.get(Client.java:77)");
+    say(&mut narrow, &mut at, &mut lines, "INFO carried on");
+    for text in OTHER.lines().chain(["INFO carried on"]) {
+        say(&mut narrow, &mut at, &mut lines, text);
+    }
+    at += SECOND;
+    let round = narrow.round(at).unwrap();
+    assert!(round.failed.is_none());
+    assert_eq!((narrow.lake().bodies, narrow.seen().waiting), (2, 1), "the newer was read; the other waits");
+    settle(&mut narrow, at);
+    let all = told(faults(&lines.join("\n")));
+    assert_eq!(all.len(), 2, "{all:?}");
+    assert_eq!(told(narrow.faults("pod/cart")), all, "it was looked at when its turn came");
+}
+
+#[test]
+fn a_head_read_back_late_is_not_read_on_into_what_newer_askings_counted() {
+    // A round brings more heads than it may: the oldest thousand come, the rest is left to
+    // be read back. Seven rounds follow that are each too full for that, and in them
+    // thousands of one fault are counted by their sign, more than are remembered. Then the
+    // rest is read back. The last head in it is of a new kind, and the lines after it are
+    // faults of the rounds between, long counted and long forgotten.
+    let lake = Memory::new().with(Budget { heads: 1000, bodies: 4, lines: 300 });
+    let mut narrow = Narrow::new(lake, Window::Last(3600 * SECOND)).lagging(0);
+    let (mut lines, mut at): (Vec<String>, Nanos) = (Vec::new(), START);
+    let stock = |narrow: &mut Narrow<Memory>, at: &mut Nanos, lines: &mut Vec<String>, many: usize| {
+        for _ in 0..many {
+            let item = lines.len();
+            say(narrow, at, lines, &format!("java.lang.IllegalStateException: no stock for item {item}"));
+            say(narrow, at, lines, "\tat com.shop.cart.CartService.reserve(CartService.java:88)");
+            say(narrow, at, lines, "INFO carried on");
+        }
+    };
+    narrow.round(at).unwrap();
+    stock(&mut narrow, &mut at, &mut lines, 1500);
+    say(&mut narrow, &mut at, &mut lines, "com.shop.net.ClosedException: upstream");
+    say(&mut narrow, &mut at, &mut lines, "\tat com.shop.net.Client.closed(Client.java:12)");
+    at = (at / SECOND + 2) * SECOND;
+    narrow.round(at).unwrap();
+    assert!(!narrow.settled(), "five hundred and one heads are left to be read back");
+    for _ in 0..7 {
+        stock(&mut narrow, &mut at, &mut lines, 900);
+        at = (at / SECOND + 2) * SECOND;
+        narrow.round(at).unwrap();
+        assert!(!narrow.settled(), "a round that brought nine hundred has no room to read back");
+    }
+    let before = kinds(narrow.faults("pod/cart"));
+    assert_eq!(before.len(), 1, "the new kind is still among what is left: {before:?}");
+    at += 2 * SECOND;
+    settle(&mut narrow, at);
+    let all = kinds(faults(&lines.join("\n")));
+    assert_eq!(all.iter().map(|fault| fault.2).collect::<Vec<_>>(), [1, 7800]);
+    assert_eq!(kinds(narrow.faults("pod/cart")), all, "each once: what came later was counted when it came");
+}
+
+#[test]
+fn a_page_that_ends_in_the_middle_of_a_moment_does_not_take_one_traceback_for_another() {
+    // A store that keeps time to the millisecond. Two tracebacks of different kinds are
+    // printed within one moment, and a second later the second kind again. Four heads come
+    // at a time: the newest four begin with the second traceback of the moment, its first
+    // lines missing from the page.
+    let mut lake = Memory::new().with(Budget { heads: 4, bodies: 4, lines: 300 });
+    let mut lines: Vec<String> = Vec::new();
+    for line in PYTHON.lines().chain(RAISED.lines()) {
+        lake.print("ledger", "pod/ledger", START + SECOND, line);
+        lines.push(line.to_string());
+    }
+    for (place, line) in RAISED.lines().chain(["INFO carried on"]).enumerate() {
+        lake.print("ledger", "pod/ledger", START + 2 * SECOND + place as Nanos * MILLI, line);
+        lines.push(line.to_string());
+    }
+    let all = told(faults(&lines.join("\n")));
+    assert_eq!(
+        all.iter().map(|fault| (fault.0.as_str(), fault.4)).collect::<Vec<_>>(),
+        [("KeyError", 1), ("ValueError", 2)]
+    );
+    let mut narrow = Narrow::new(lake, Window::Between(START, START + 60 * SECOND)).lagging(0);
+    settle(&mut narrow, START + 120 * SECOND);
+    assert_eq!(told(narrow.faults("pod/ledger")), all);
+}
+
+#[test]
+fn a_line_that_a_reading_met_before_it_came_is_counted_when_it_comes() {
+    // A store that cannot count, and two heads to a round. The second head's fault has a
+    // cause, which is a line the store gives too: the reading of the fault meets it before
+    // any asking has brought it.
+    let lake = Memory::new().uncounted().with(Budget { heads: 2, bodies: 4, lines: 300 });
+    let mut narrow = Narrow::new(lake, Window::Last(3600 * SECOND)).lagging(0);
+    let (mut lines, mut at): (Vec<String>, Nanos) = (Vec::new(), START);
+    narrow.round(at).unwrap();
+    let printed = OTHER.lines().chain(["INFO carried on"]).chain(JAVA.lines().skip(1)).chain(["INFO carried on"]);
+    for text in printed.chain(NODE.lines()).chain(["done"]) {
+        say(&mut narrow, &mut at, &mut lines, text);
+    }
+    at = (at / SECOND + 2) * SECOND;
+    let mut tally = None;
+    for _ in 0..8 {
+        tally = narrow.round(at).unwrap().tally.or(tally);
+    }
+    assert!(narrow.settled());
+    assert_eq!(told(narrow.faults("pod/cart")), told(faults(&lines.join("\n"))));
+    let tally = tally.unwrap();
+    let counted: u32 = tally.of.iter().find(|(key, _)| key == "pod/cart").unwrap().1.iter().sum();
+    assert_eq!((counted, tally.whole), (4, true), "four lines that announce or say a cause: {}", tally.note);
+    assert_eq!(narrow.seen().heads, 4);
+}
+
+#[test]
+fn a_head_that_is_the_last_of_as_many_lines_as_may_be_read_is_said_not_to_be_read() {
+    // Eight lines may be read after a head, and its moment holds seven before it.
+    let mut lake = Memory::new().with(Budget { heads: 100, bodies: 4, lines: 8 });
+    for _ in 0..7 {
+        lake.print("cart", "pod/cart", START + SECOND, "INFO handled a request");
+    }
+    for line in OTHER.lines().chain(["INFO carried on"]) {
+        lake.print("cart", "pod/cart", START + SECOND, line);
+    }
+    let mut narrow = Narrow::new(lake, Window::Between(START, START + 60 * SECOND)).lagging(0);
+    let mut tally = None;
+    for _ in 0..4 {
+        tally = narrow.round(START + 120 * SECOND).unwrap().tally.or(tally);
+    }
+    let seen = narrow.seen();
+    assert_eq!((seen.unread, seen.faults), (1, 0), "{seen:?}");
+    assert!(tally.unwrap().note.ends_with(", some not read"));
+}
+
+#[test]
+fn a_reading_is_carried_on_for_the_heads_own_fault_and_not_for_the_one_after_it() {
+    // A fault that is known by its sign, a hundred times and with nothing between, under a
+    // fault that is new. Eight lines from the new one end in the middle of a known one: that
+    // one has a head of its own, and is not what the reading is for.
+    let mut narrow = Narrow::new(Memory::new(), Window::Last(3600 * SECOND)).lagging(0);
+    let (mut lines, mut at): (Vec<String>, Nanos) = (Vec::new(), START);
+    let stock = |narrow: &mut Narrow<Memory>, at: &mut Nanos, lines: &mut Vec<String>| {
+        let item = lines.len();
+        say(narrow, at, lines, &format!("java.lang.IllegalStateException: no stock for item {item}"));
+        say(narrow, at, lines, "\tat com.shop.cart.CartService.reserve(CartService.java:88)");
+        say(narrow, at, lines, "\tat com.shop.cart.CartController.add(CartController.java:41)");
+        say(narrow, at, lines, "\tat com.shop.web.Server.handle(Server.java:71)");
+    };
+    stock(&mut narrow, &mut at, &mut lines);
+    say(&mut narrow, &mut at, &mut lines, "INFO carried on");
+    at += SECOND;
+    settle(&mut narrow, at);
+    let (bodies, handed) = (narrow.lake().bodies, narrow.lake().handed);
+    for text in OTHER.lines() {
+        say(&mut narrow, &mut at, &mut lines, text);
+    }
+    for _ in 0..100 {
+        stock(&mut narrow, &mut at, &mut lines);
+    }
+    say(&mut narrow, &mut at, &mut lines, "INFO carried on");
+    at += SECOND;
+    settle(&mut narrow, at);
+    assert_eq!(kinds(narrow.faults("pod/cart")), kinds(faults(&lines.join("\n"))), "one, and a hundred and one");
+    let lake = narrow.lake();
+    assert_eq!(lake.bodies - bodies, 1, "the new fault was read on from, once");
+    assert_eq!(lake.handed - handed, 101 + 8, "a hundred and one heads, and eight lines after the new one");
+}
+
+#[test]
+fn a_moment_that_fits_a_page_is_not_given_up_because_a_round_had_little_room() {
+    // Four heads to a page. One moment holds four heads, two tracebacks; a second later
+    // there is one more. The newest four are that one and three of the moment: those three
+    // are set aside, and what is left is asked for at once. Asked for with the room the
+    // round has left, the moment would not fit, and would be taken to hold more than a page.
+    let mut lake = Memory::new().with(Budget { heads: 4, bodies: 4, lines: 300 });
+    let mut lines: Vec<String> = Vec::new();
+    for line in PYTHON.lines().chain(RAISED.lines()) {
+        lake.print("ledger", "pod/ledger", START + SECOND, line);
+        lines.push(line.to_string());
+    }
+    for (place, line) in OTHER.lines().chain(["INFO carried on"]).enumerate() {
+        lake.print("ledger", "pod/ledger", START + 2 * SECOND + place as Nanos * MILLI, line);
+        lines.push(line.to_string());
+    }
+    let mut narrow = Narrow::new(lake, Window::Between(START, START + 60 * SECOND)).lagging(0);
+    let mut tally = None;
+    for _ in 0..6 {
+        tally = narrow.round(START + 120 * SECOND).unwrap().tally.or(tally);
+    }
+    assert!(narrow.settled());
+    assert_eq!(told(narrow.faults("pod/ledger")), told(faults(&lines.join("\n"))), "three faults, each once");
+    let note = tally.unwrap().note;
+    assert!(!note.contains("not read"), "{note}");
+}
+
+#[test]
+fn a_page_of_what_is_left_that_ends_in_the_middle_of_a_moment_is_asked_for_again_too() {
+    // Four heads to a page. In one moment two tracebacks of different kinds; after it two
+    // faults of another kind, then the second kind of traceback once more, then a fault.
+    // The first page ends before the two; the page of what is left holds them and the
+    // second traceback of the moment, the moment's first lines missing from it.
+    let mut lake = Memory::new().with(Budget { heads: 4, bodies: 4, lines: 300 });
+    let mut lines: Vec<String> = Vec::new();
+    let mut at = START + SECOND;
+    for line in PYTHON.lines().chain(RAISED.lines()) {
+        lake.print("ledger", "pod/ledger", at, line);
+        lines.push(line.to_string());
+    }
+    for trace in [OTHER, OTHER, RAISED, OTHER] {
+        at += SECOND;
+        for (place, line) in trace.lines().chain(["INFO carried on"]).enumerate() {
+            lake.print("ledger", "pod/ledger", at + place as Nanos * MILLI, line);
+            lines.push(line.to_string());
+        }
+    }
+    let all = told(faults(&lines.join("\n")));
+    let counts: Vec<(&str, u32)> = all.iter().map(|fault| (fault.0.as_str(), fault.4)).collect();
+    assert_eq!(counts, [("KeyError", 1), ("ValueError", 2), ("java.lang.IllegalArgumentException", 3)]);
+    let mut narrow = Narrow::new(lake, Window::Between(START, START + 60 * SECOND)).lagging(0);
+    settle(&mut narrow, START + 120 * SECOND);
+    assert_eq!(told(narrow.faults("pod/ledger")), all);
+}
+
+#[test]
+fn a_fault_still_open_where_as_many_lines_as_may_be_read_end_is_said_not_to_be_read() {
+    // Eight lines may be read after a head. Four lines stand before a panic in its moment:
+    // the eight end after the line that names the goroutine, before any call. Nothing can
+    // be made of that, and nothing is concluded from it.
+    let lake = Memory::new().with(Budget { heads: 100, bodies: 4, lines: 8 });
+    let mut narrow = Narrow::new(lake, Window::Last(3600 * SECOND)).lagging(0);
+    for _ in 0..4 {
+        narrow.lake_mut().print("gateway", "pod/gateway", START + SECOND, "INFO handled a request");
+    }
+    for line in GO.lines().chain(["done"]) {
+        narrow.lake_mut().print("gateway", "pod/gateway", START + SECOND, line);
+    }
+    let mut tally = None;
+    for _ in 0..4 {
+        tally = narrow.round(START + 10 * SECOND).unwrap().tally.or(tally);
+    }
+    let seen = narrow.seen();
+    assert_eq!((seen.unread, seen.faults), (1, 0), "{seen:?}");
+    assert!(tally.unwrap().note.ends_with(", some not read"));
+    // The same panic later, with nothing before it in its moment: its line was not learnt
+    // to announce nothing, so it is read on from, and is a fault.
+    for line in GO.lines().chain(["done"]) {
+        narrow.lake_mut().print("gateway", "pod/gateway", START + 20 * SECOND, line);
+    }
+    settle(&mut narrow, START + 30 * SECOND);
+    let found = narrow.faults("pod/gateway");
+    assert_eq!(found.iter().map(|fault| (fault.kind.as_str(), fault.times)).collect::<Vec<_>>(), [("panic", 1)]);
+}
+
+#[test]
+fn a_head_that_waited_and_was_met_by_a_reading_is_counted_once_when_it_comes_again() {
+    // A store that cannot count, two heads to a round. A traceback and after it a fault:
+    // the traceback's two ends come first, and its last line waits while its first is read
+    // on from, which meets it. Then what is left is asked for from that line on.
+    let lake = Memory::new().uncounted().with(Budget { heads: 2, bodies: 4, lines: 300 });
+    let mut narrow = Narrow::new(lake, Window::Last(3600 * SECOND)).lagging(0);
+    let (mut lines, mut at): (Vec<String>, Nanos) = (Vec::new(), START);
+    narrow.round(at).unwrap();
+    for text in PYTHON.lines().chain(["INFO carried on"]).chain(OTHER.lines()).chain(["INFO carried on"]) {
+        say(&mut narrow, &mut at, &mut lines, text);
+    }
+    at = (at / SECOND + 2) * SECOND;
+    let mut tally = None;
+    for _ in 0..6 {
+        tally = narrow.round(at).unwrap().tally.or(tally);
+    }
+    assert!(narrow.settled());
+    assert_eq!(told(narrow.faults("pod/cart")), told(faults(&lines.join("\n"))));
+    let tally = tally.unwrap();
+    let counted: u32 = tally.of.iter().find(|(key, _)| key == "pod/cart").unwrap().1.iter().sum();
+    assert_eq!((counted, tally.whole, narrow.seen().heads), (3, true, 3), "three lines came, each counted once");
+}
+
+#[test]
+fn no_stretch_begins_before_1970() {
+    // As long a stretch as lies between 1970 and now, moving on: its beginning is 1970, and
+    // not the ten seconds before it that a store is given to receive a line in.
+    let now = START + 5 * SECOND;
+    assert_eq!(Window::Last(now).bounds(now, 10 * SECOND).from, 0);
+    assert_eq!(Window::Between(-3 * SECOND, START).bounds(now, 0).from, 0);
 }

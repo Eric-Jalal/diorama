@@ -517,6 +517,7 @@ dependencies = [
  "diorama-catalog",
  "diorama-feed",
  "diorama-kube",
+ "diorama-lake",
  "diorama-layout",
  "diorama-model",
  "diorama-render",
@@ -559,9 +560,19 @@ dependencies = [
 name = "diorama-lake"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "bytes",
  "diorama-feed",
  "diorama-model",
+ "http",
+ "http-body-util",
+ "hyper-rustls",
+ "hyper-util",
+ "regex",
+ "ring",
+ "rustls",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

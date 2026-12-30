@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 const SAID: [&str; 7] = ["message", "msg", "@m", "@mt", "Message", "short_message", "body"];
 /// The keys it carries the calls of a fault under, as text or as a list of lines. A name with
 /// a dot in it may be one key, or a key within an object.
-const CALLS: [&str; 10] = [
+pub const CALLS: [&str; 10] = [
     "stack_trace",
     "error.stack_trace",
     "exception.stacktrace",
@@ -27,7 +27,8 @@ const DEEP: u8 = 3;
 
 /// Gives each line of what was printed, in order. Text that is not a JSON object is given as
 /// its lines; a line the runtime or a shipper wrapped is taken out of its `log`; a structured
-/// event gives its message and then the calls of its fault, as a console would have shown them.
+/// event gives its message, as one line, and then the calls of its fault, as a console would
+/// have shown them.
 pub fn unwrapped(text: &str, each: &mut dyn FnMut(&str)) {
     unwrap(text, DEEP, each);
 }
@@ -51,13 +52,45 @@ fn unwrap(text: &str, deeper: u8, each: &mut dyn FnMut(&str)) {
         }
         let said = SAID.iter().find_map(|key| event.get(*key).and_then(Value::as_str));
         let calls = CALLS.iter().find_map(|key| at(&event, key).and_then(lines_of));
+        // What is said may itself be the line a program printed, carried on by a shipper
+        // that did not look into it: then that line is what is unwrapped. Only such an event
+        // is looked into so. A program's own message is what it was told to say, by anybody:
+        // looked into, a request that is a line of JSON with calls in it would put a fault
+        // on the map. And a shipper's record into which the program's event was taken apart
+        // holds the program's message, not its line.
+        if shipped(&event)
+            && let (Some(carried), None) = (said.filter(|said| said.trim_start().starts_with('{')), &calls)
+            && serde_json::from_str::<Value>(carried).is_ok_and(|inner| inner.is_object())
+        {
+            return unwrap(carried, deeper - 1, each);
+        }
         if said.is_some() || calls.is_some() {
-            said.into_iter().for_each(|said| plain(said, each));
+            // A message is one line, whatever line ends are written in it. A logger that
+            // writes JSON keeps what it is told on its one line, and what an outsider got it
+            // to say must not become lines of their own: with a line end and a made-up call
+            // in a name or an address, anybody could put a fault on the map. Only what is
+            // carried as calls is read as calls.
+            if let Some(said) = said {
+                each(&said.replace(['\n', '\r'], " "));
+            }
             calls.iter().flatten().for_each(|line| plain(line, each));
             return;
         }
     }
     plain(text, each);
+}
+
+/// What Vector writes into the event of a line it read from a pod, and nothing else: the
+/// line is carried on under `message`, raw.
+const CARRIED: [&str; 6] = ["file", "kubernetes", "message", "source_type", "stream", "timestamp"];
+
+/// Whether an event is a shipper's that carries a printed line on under `message`, as
+/// Vector does: it says what kind of source it read, and holds nothing but what such a
+/// shipper writes of itself. One key more, and the program's own event was taken apart
+/// into it: what it says is then the program's message. Nobody a program logs for can add
+/// a key to its event or take one away.
+fn shipped(event: &Map<String, Value>) -> bool {
+    event.get("source_type").is_some_and(Value::is_string) && event.keys().all(|key| CARRIED.contains(&key.as_str()))
 }
 
 /// Text as its lines. An empty text is one empty line: a blank line ends some faults.

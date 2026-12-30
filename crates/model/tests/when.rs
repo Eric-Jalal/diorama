@@ -20,12 +20,24 @@ fn a_moment_is_read_as_it_is_usually_written() {
     assert_eq!(moment("2026-12-29T14:00:02.118+02:00"), Some(1_798_545_602_118), "an offset is taken off");
     assert_eq!(moment("2026-12-29T06:30:02.118-05:30"), Some(1_798_545_602_118));
     assert_eq!(moment("1969-12-31T23:59:59Z"), Some(-1000));
-    // Every day of four centuries reads back as it was written.
-    for day in (-200_000..200_000).step_by(37) {
+    // Every day of four centuries, from 1770 to 2170, reads back as it was written.
+    for day in -73_049..73_049 {
         let at = day * 86_400_000 + 45_296_000;
         assert_eq!(moment(&utc(at)), Some(at), "{}", utc(at));
     }
-    for wrong in ["", "yesterday", "2026-12-29", "2026-13-01T00:00:00Z", "2026-12-29T25:00:00Z", "12:00:02"] {
+    assert_eq!(moment("2024-02-29T00:00:00Z"), Some(1_709_164_800_000), "a leap day is a day");
+    let wrong = [
+        "",
+        "yesterday",
+        "2026-12-29",
+        "2026-13-01T00:00:00Z",
+        "2026-12-29T25:00:00Z",
+        "12:00:02",
+        "2026-02-30T00:00:00Z",
+        "2026-11-31T00:00:00Z",
+        "2025-02-29T00:00:00Z",
+    ];
+    for wrong in wrong {
         assert_eq!(moment(wrong), None, "{wrong}");
     }
 }

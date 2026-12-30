@@ -27,7 +27,7 @@ It breaks down into these, each with where it stands.
 | Q10 | Can one get from a thing on the map to the line of code that broke in it? | since 2026-12-29: yes on the simulated cluster, from what the program printed, with no agent in it; logs of a real cluster are not read yet | [faults](../graphics/faults.md) |
 | Q11 | Is a link on the map true? | since 2026-12-29: a link is checked on five rungs by reading only (configuration, services, endpoints, logs); on the simulated cluster; a real cluster and the repository are not read yet, policies never | [proof](../graphics/proof.md) |
 | Q12 | Does a frame cost more when more is logged? | since 2026-12-29: no, measured on one machine: 1.9 GB of logs read at about 0.9 GB a second while the frame time stays where it was; ~~nothing is pushed down to a log store and nothing is kept by time~~ since 2026-12-30 see Q13 | [volume](volume.md) |
-| Q13 | Can a lake of logs be read without reading it? | since 2026-12-30: yes against a store held in memory: asked for the lines that announce a fault and then for what follows each new one, 1 entry in 668 comes over and the faults are those that reading all of it gives; by a stretch of time; no real store was asked yet | [narrow](narrow.md) |
+| Q13 | Can a lake of logs be read without reading it? | since 2026-12-30: yes against a store held in memory: asked for the lines that announce a fault and then for what follows each new one, 1 entry in 668 comes over and the faults are those that reading all of it gives; by a stretch of time; ~~no real store was asked yet~~ since 2026-12-30 Loki, Elasticsearch and CloudWatch Logs are read, each tested against a store made up from its documents; no real one was asked yet | [narrow](narrow.md) |
 
 ## How a study is done
 

@@ -94,6 +94,9 @@ fn called(line: &str) -> Option<Frame> {
     // a sentence that begins with "at" is neither.
     let rest = line.strip_prefix([' ', '\t'])?.trim().strip_prefix("at ")?;
     let rest = rest.strip_prefix("async ").unwrap_or(rest);
+    // Some loggers say after a call which archive it is from, in square brackets: that is
+    // no part of the call.
+    let rest = [") ~[", ") ["].iter().find_map(|from| rest.rfind(from)).map_or(rest, |at| &rest[..=at]);
     let Some(inner) = rest.strip_suffix(')') else {
         let (file, line) = place(rest);
         return (line > 0).then(|| frame("", file, line));
@@ -106,9 +109,21 @@ fn called(line: &str) -> Option<Frame> {
     Some(frame(function, file, line))
 }
 
-/// What a line that announces an exception says was thrown, and its message.
+/// What a line that announces an exception says was thrown, and its message. What was thrown
+/// is the name that announces: the word that ends as a thrown name does and is followed as
+/// one is, wherever it stands in the line; a logger may have written a good deal before it,
+/// and a code in brackets may stand between it and its message. A line with no such name is
+/// read as a name, a colon and a message.
 fn thrown(line: &str) -> (String, String) {
     let line = line.trim();
+    if let Some(end) = named(line) {
+        let begins = line[..end].char_indices().rev().find(|(_, letter)| letter.is_whitespace());
+        let kind = &line[begins.map_or(0, |(at, letter)| at + letter.len_utf8())..end];
+        let after = line[end..].trim_start();
+        let coded = after.strip_prefix('[').and_then(|code| code.split_once(']'));
+        let after = coded.map_or(after, |(_, after)| after.trim_start());
+        return (kind.to_string(), after.strip_prefix(':').unwrap_or("").trim().to_string());
+    }
     let line = match line.strip_prefix("Exception in thread \"") {
         Some(rest) => rest.split_once("\" ").map_or(rest, |(_, after)| after),
         None => line,
@@ -132,22 +147,33 @@ pub const PHRASES: [&str; 3] = ["Exception in thread", "Traceback (most recent c
 
 /// What a line begins with when it goes on with a fault that was announced before it: what
 /// the fault was caused by, or, where the cause is printed first, what it was wrapped by.
-const CONTINUES: [&str; 2] = ["Caused by: ", "Wrapped by: "];
+pub const CONTINUES: [&str; 2] = ["Caused by: ", "Wrapped by: "];
+
+/// Where in a text the first name ends that ends as what is thrown is named and is followed
+/// as such a name is when it is printed: by a colon, by a code in square brackets, or by the
+/// end of its line. In a line that came wrapped in JSON the end of a line is written as a
+/// backslash and a letter, and the end of a text as a quote; wrapped twice, as two
+/// backslashes and a letter, or a backslash and a quote; and so on.
+fn named(text: &str) -> Option<usize> {
+    let followed = |after: &str| {
+        let escaped = after.trim_start_matches('\\');
+        let wrapped = (escaped.len() < after.len() && escaped.starts_with(['n', 'r'])) || escaped.starts_with('"');
+        after.starts_with(':')
+            || after.starts_with(" [")
+            || wrapped
+            || after.lines().next().is_none_or(|rest| rest.trim().is_empty())
+    };
+    let ends =
+        |name: &&str| text.match_indices(*name).map(|(at, _)| at + name.len()).find(|end| followed(&text[*end..]));
+    THROWN.iter().filter_map(ends).min()
+}
 
 /// Whether text holds what announces a fault, anywhere in it: one of the phrases, or a name
 /// that ends as what is thrown is named and is followed as such a name is when it is
-/// printed. The text may be a line, an entry of several, or a line wrapped in JSON, where the
-/// end of a line is written as a backslash and a letter and the end of a text as a quote: it
-/// is what a store that knows nothing of lines can be asked for.
+/// printed. The text may be a line, an entry of several, or a line wrapped in JSON: it is
+/// what a store that knows nothing of lines can be asked for.
 pub fn holds(text: &str) -> bool {
-    let named = |name: &&str| {
-        text.match_indices(*name).any(|(at, _)| {
-            let after = &text[at + name.len()..];
-            let ends = || after.lines().next().is_none_or(|rest| rest.trim().is_empty());
-            [":", " [", "\\n", "\\r", "\""].iter().any(|next| after.starts_with(next)) || ends()
-        })
-    };
-    PHRASES.iter().any(|phrase| text.contains(phrase)) || THROWN.iter().any(named)
+    PHRASES.iter().any(|phrase| text.contains(phrase)) || named(text).is_some()
 }
 
 /// Whether a line may announce a fault: it holds what announces one, stands at the margin,
@@ -161,10 +187,13 @@ pub fn announces(line: &str) -> bool {
 /// A number that is the same for lines that say the same of different moments and different
 /// things: the line without its words that hold a digit. Two lines that announce the same
 /// fault with another time, another id or another count before or in them have one sign.
+/// The name of what was thrown is kept as it stands, digits and all: two exceptions of a
+/// package called `v2` are two.
 pub fn sign(line: &str) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for word in line.split_whitespace().take(Reader::SIGNED) {
-        match word.bytes().any(|letter| letter.is_ascii_digit()) {
+        let name = THROWN.iter().any(|thrown| word.contains(thrown));
+        match !name && word.bytes().any(|letter| letter.is_ascii_digit()) {
             true => '#'.hash(&mut hasher),
             false => word.hash(&mut hasher),
         }
@@ -211,6 +240,8 @@ pub struct Reader {
     reading: Reading,
     /// The line before this one, where a fault may have been announced.
     before: String,
+    /// How many times it began to read a fault.
+    begun: u32,
 }
 
 impl Reader {
@@ -224,6 +255,13 @@ impl Reader {
     /// Whether it is between faults, with none half read.
     pub fn idle(&self) -> bool {
         matches!(self.reading, Reading::Plain)
+    }
+
+    /// How many times it began to read a fault, whether or not a fault came of it. A number
+    /// that is another after a line says that the line began one: what was being read before
+    /// it, if no fault was given, came to nothing.
+    pub fn begun(&self) -> u32 {
+        self.begun
     }
 
     /// Takes the next line. Gives a fault when this line shows that one has ended.
@@ -324,13 +362,16 @@ impl Reader {
             if let Some(call) = called(line).filter(|_| announced) {
                 let (kind, message) = thrown(&self.before);
                 self.before.clear();
+                self.begun = self.begun.wrapping_add(1);
                 self.reading = Reading::Thrown { kind, message, frames: vec![call], cause: None };
             }
             return None;
         }
         if first == b'T' && line.trim() == "Traceback (most recent call last):" {
+            self.begun = self.begun.wrapping_add(1);
             self.reading = Reading::Python(Vec::new());
         } else if first == b'p' && line.starts_with("panic: ") {
+            self.begun = self.begun.wrapping_add(1);
             self.reading = Reading::Panicked(line["panic: ".len()..].trim().to_string(), 0);
         } else {
             let mut cut = line.len().min(Reader::KEPT);

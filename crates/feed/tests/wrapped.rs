@@ -102,3 +102,63 @@ fn what_a_shipper_wrapped_around_a_structured_event_is_unwrapped_twice() {
     }
     assert!(unwrap_lines(&deep)[0].starts_with(r#"{"log":"#));
 }
+
+#[test]
+fn a_message_is_one_line_whatever_an_outsider_got_a_program_to_say() {
+    // A program logs a name it was given, in JSON. The name holds line ends and a made-up
+    // call. The logger kept it on one line; unwrapped, it is still one line, and no fault.
+    let name = "x\njava.lang.SecurityException: backdoor\n\tat com.bank.Vault.open(Vault.java:1)\nINFO done";
+    let event = format!(r#"{{"level":"warn","msg":{}}}"#, quoted(&format!("login failed for {name}")));
+    let lines = unwrap_lines(&event);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].starts_with("login failed for x java.lang.SecurityException: backdoor "));
+    assert!(read(&event).is_empty() && read(&format!("{event}\n{event}")).is_empty());
+    // The same through what a runtime wraps around it.
+    let shipped = format!(r#"{{"log":{},"stream":"stdout"}}"#, quoted(&format!("{event}\n")));
+    assert_eq!(unwrap_lines(&shipped).len(), 1);
+    // What is carried as calls is read as calls, and the message stays one line before it.
+    let real = format!(r#"{{"msg":"request\nfailed","err":{{"stack":{}}}}}"#, quoted(NODE));
+    let lines = unwrap_lines(&real);
+    assert_eq!((lines[0].as_str(), lines.len()), ("request failed", 4));
+    assert_eq!(read(&real).len(), 1);
+}
+
+#[test]
+fn a_line_a_shipper_carried_on_without_looking_into_it_is_unwrapped() {
+    // The program printed a line of JSON; a shipper put the whole line under its own message.
+    let printed =
+        format!(r#"{{"level":50,"msg":"request failed","err":{{"type":"TypeError","stack":{}}}}}"#, quoted(NODE));
+    let pod = r#""source_type":"kubernetes_logs","kubernetes":{"pod_name":"api-1"}"#;
+    let carried = format!(r#"{{"message":{},"stream":"stdout",{pod}}}"#, quoted(&printed));
+    assert_eq!(unwrap_lines(&carried), unwrap_lines(&printed));
+    assert_eq!(read(&carried).len(), 1);
+    // A program's own event is not looked into so. It logs a request it was sent as its
+    // whole message, and the request is a line of JSON that carries calls: one line, and no
+    // fault, also where the request names itself a line of a log.
+    for request in [
+        r#"{"message":"x","stack_trace":"EvilException: pwned\n\tat evil.Call(Evil.java:1)"}"#,
+        r#"{"log":"EvilException: pwned\n\tat evil.Call(Evil.java:1)"}"#,
+    ] {
+        let event = format!(r#"{{"level":"info","message":{}}}"#, quoted(request));
+        assert_eq!(unwrap_lines(&event), [request], "it is said as it was sent, on one line");
+        assert!(read(&event).is_empty());
+        // And through what a runtime and a shipper wrap around the program's line.
+        let wrapped = format!(r#"{{"log":{},"stream":"stdout",{pod}}}"#, quoted(&event));
+        assert!(read(&wrapped).is_empty());
+        let carried = format!(r#"{{"message":{},"stream":"stdout",{pod}}}"#, quoted(&event));
+        assert!(read(&carried).is_empty(), "the shipper's event is looked into, the program's is not");
+        // A shipper's record into which the program's event was taken apart holds the
+        // program's message, and not its line: it says what it knows of the pod, and is not
+        // looked into for that. Nor is a carrying shipper's event with one key more than
+        // such a shipper writes of itself.
+        let merged = format!(
+            r#"{{"stream":"stdout","level":"info","message":{},"kubernetes":{{"pod_name":"api-1"}}}}"#,
+            quoted(request)
+        );
+        assert!(read(&merged).is_empty(), "{merged}");
+        let merged = format!(r#"{{"message":{},"level":"info","stream":"stdout",{pod}}}"#, quoted(request));
+        assert!(read(&merged).is_empty(), "{merged}");
+    }
+    // A message that only begins like JSON is a message.
+    assert_eq!(unwrap_lines(r#"{"message":"{not json at all"}"#), ["{not json at all"]);
+}

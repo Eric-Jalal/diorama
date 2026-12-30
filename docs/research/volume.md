@@ -124,7 +124,8 @@ changed count was a revision and each revision a new layout, at most once in 80 
   whose lines are not taken to say when.
 - Only faults are read out of these lines. The refused connections that break a link
   ([proof](../graphics/proof.md)) are read from the simulated cluster's logs, not from a file.
-- A stack that a logging library wrapped into one line of JSON is not understood.
+- ~~A stack that a logging library wrapped into one line of JSON is not understood.~~
+  Obsolete since 2026-12-29: it is read (D140 in [faults](../graphics/faults.md)).
 - One file is read by one thread. Two files are read by two.
 - A ledger never forgets, and a thing that is gone keeps its reader.
 - One run each, one machine, a small world of 151 solids. How a frame grows with the size
