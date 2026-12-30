@@ -178,8 +178,13 @@ impl Counting {
         let inner = rest.trim().strip_prefix("(count_over_time(").and_then(|rest| rest.strip_suffix("))"));
         let inner = inner.ok_or("parse error: count_over_time was expected")?;
         let open = inner.rfind('[').ok_or("parse error: over how long?")?;
-        let over = inner[open + 1..].trim_end_matches(']').trim_end_matches('s').parse::<i64>();
-        let over = over.map_err(|_| "parse error: a length of time in seconds was expected")? * 1_000_000_000;
+        // A length of time is a number and its unit: seconds or milliseconds.
+        let length = inner[open + 1..].trim_end_matches(']');
+        let (number, unit) = match length.strip_suffix("ms") {
+            Some(number) => (number, 1_000_000),
+            None => (length.trim_end_matches('s'), 1_000_000_000),
+        };
+        let over = number.parse::<i64>().map_err(|_| "parse error: a length of time was expected")? * unit;
         let by = by.split(',').map(|name| name.trim().to_string()).collect();
         Ok(Counting { by, lines: Lines::read(&inner[..open])?, over })
     }

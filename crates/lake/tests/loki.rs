@@ -262,6 +262,20 @@ fn a_count_asked_for_in_pieces_is_the_count_asked_for_at_once() {
         let in_pieces: Vec<(String, Nanos, u64)> =
             in_pieces.into_iter().map(|((key, at), count)| (key, at, count)).collect();
         assert_eq!(in_pieces, at_once, "in steps of {} s", step / SECOND);
+        // And cut at any millisecond, as a stretch that was asked for from any moment is: a
+        // piece shorter than a second is counted for its own length, and no more.
+        let mut to_the_milli: std::collections::BTreeMap<(String, Nanos), u64> = Default::default();
+        let mut from = START;
+        while from < end {
+            let to = (from + (1 + dice.roll(2900)) as Nanos * MILLI).min(end);
+            for (key, at, count) in reader.count(Slice { from, to }, step).unwrap().unwrap().of {
+                *to_the_milli.entry((key, at)).or_default() += count;
+            }
+            from = to;
+        }
+        let to_the_milli: Vec<(String, Nanos, u64)> =
+            to_the_milli.into_iter().map(|((key, at), count)| (key, at, count)).collect();
+        assert_eq!(to_the_milli, at_once, "cut at any millisecond, in steps of {} s", step / SECOND);
     }
 }
 
@@ -391,4 +405,39 @@ fn what_loki_itself_adds_to_a_stream_is_not_picked_by_and_what_was_asked_with_th
     assert!(body.windows(2).all(|pair| pair[0].at < pair[1].at));
     let asked = reader.wire().queries();
     assert_eq!(asked.last().unwrap(), r#"{container="app", namespace="shop", pod="cart-1"} != "healthz""#);
+}
+
+#[test]
+fn a_container_whose_lines_lie_in_several_streams_is_read_whole() {
+    // A shipper that makes a label of the level it reads out of each line. The line that
+    // says what was thrown has the word Error in it and lies in one stream; the calls under
+    // it say no level and lie in another. Picked by the level of the head, the calls would
+    // not come, and the head would be taken to announce nothing.
+    let mut loki = FakeLoki::default();
+    let mut lines: Vec<String> = Vec::new();
+    for round in 0..9 {
+        lines.extend([NODE, PYTHON, JAVA][round % 3].lines().map(String::from));
+        lines.extend(["INFO carried on", "GET /healthz 200 1ms"].map(String::from));
+    }
+    for (place, line) in lines.iter().enumerate() {
+        let level = match line.to_lowercase() {
+            said if said.contains("error") => "error",
+            said if said.contains("info") => "info",
+            _ => "unknown",
+        };
+        let labels = [("namespace", "shop"), ("pod", "cart-1"), ("container", "app"), ("level", level)];
+        loki.print(&labels, &[], START + SECOND + place as Nanos * MILLI, line);
+    }
+    let all = told(faults(&lines.join("\n")));
+    assert_eq!(all.iter().map(|fault| fault.4).collect::<Vec<_>>(), [3, 3, 3], "{all:?}");
+    let mut narrow = Narrow::new(reader(loki), Window::Between(START, START + 60 * SECOND)).lagging(0);
+    settle(&mut narrow, START + 120 * SECOND);
+    assert_eq!(told(narrow.faults("k8s/demo/pod/shop/cart-1")), all);
+    // What is read on from is the container, whatever level its lines were given.
+    let queries = narrow.lake_mut().wire().queries();
+    let read_on: Vec<&String> = queries.iter().filter(|query| !query.contains("|~")).collect();
+    assert!(
+        read_on.iter().all(|query| *query == r#"{container="app", namespace="shop", pod="cart-1"}"#),
+        "{read_on:?}"
+    );
 }

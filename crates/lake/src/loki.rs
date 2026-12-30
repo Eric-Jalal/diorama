@@ -6,7 +6,7 @@
 
 use crate::ask::{Template, brief, encoded};
 use crate::http::{Answer, Call, Wire};
-use crate::{Budget, Counted, Entry, Head, Heads, Lake, Nanos, SECOND, Slice, Spent};
+use crate::{Budget, Counted, Entry, Head, Heads, Lake, MILLI, Nanos, SECOND, Slice, Spent};
 use diorama_model::{CONTINUES, PHRASES, THROWN};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -249,7 +249,14 @@ impl<W: Wire> Loki<W> {
         };
         match indexed.filter(|indexed| !indexed.is_empty()) {
             Some(indexed) => {
-                let picked: Vec<String> = indexed.iter().map(pair).collect();
+                // Where everything the key is made of is indexed, the labels that tell a
+                // container pick all of it and nothing else, and no other label is picked
+                // by: one container's lines may lie in several streams, told apart by a
+                // label that differs from line to line, as a level that was made a label,
+                // and picked by that one only some of its lines would come.
+                let whole = names.iter().all(|name| indexed.contains_key(*name));
+                let picked: Vec<String> =
+                    indexed.iter().filter(|(name, _)| !whole || telling(name)).map(pair).collect();
                 format!("{{{}}}{steps}{}", picked.join(", "), filters(&|name| !indexed.contains_key(name)))
             }
             // Loki would not say what the stream is indexed under: the selector that was
@@ -264,9 +271,15 @@ impl<W: Wire> Loki<W> {
     /// asked for at its own end with its own length. Loki's documents do not say which end
     /// of that length it leaves out; whichever it is, it is the same for every piece, and
     /// the pieces lie end to end, so every line is counted in exactly one of them.
-    fn counting(&self, seconds: i64) -> String {
+    fn counting(&self, over: Nanos) -> String {
         let by: Vec<&str> = self.key.names();
-        format!("sum by ({}) (count_over_time({} [{seconds}s]))", by.join(", "), self.lines())
+        // In seconds where it is whole seconds, else to the millisecond: a stretch may be
+        // asked for from any moment.
+        let length = match over % SECOND {
+            0 => format!("{}s", over / SECOND),
+            _ => format!("{}ms", (over / MILLI).max(1)),
+        };
+        format!("sum by ({}) (count_over_time({} [{length}]))", by.join(", "), self.lines())
     }
 }
 
@@ -313,14 +326,14 @@ impl<W: Wire> Lake for Loki<W> {
         for at in [first, last] {
             let (begin, end) = within(at);
             if end - begin < step && !cut.contains(&at) {
-                let query = self.counting(((end - begin) / SECOND).max(1));
+                let query = self.counting(end - begin);
                 calls.push(self.call("/loki/api/v1/query", &[("query", query), ("time", end.to_string())]));
                 cut.push(at);
                 (from, to) = (from + (at == first) as i64, to - (at == last) as i64);
             }
         }
         if to >= from {
-            let query = self.counting(step / SECOND);
+            let query = self.counting(step);
             // Whole steps are asked for at their ends, which are multiples of the step: Loki
             // moves the beginning of such an asking down and its end up onto multiples of
             // the step by itself, so they are put there to begin with. The end is asked for
